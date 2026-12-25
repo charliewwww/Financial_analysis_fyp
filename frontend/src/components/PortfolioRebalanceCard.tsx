@@ -1742,11 +1742,7 @@ export function PortfolioRebalanceCard({
           <div
             data-testid="rebalance-undo-banner"
             role="status"
-            className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5 text-xs"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-bullish) 34%, var(--al-outline))",
-            }}
+            className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5 text-xs"
           >
             <div className="flex min-w-0 items-center gap-2">
               <CheckCircle2
@@ -2196,15 +2192,7 @@ export function PortfolioRebalanceCard({
       {/* Header Row */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2.5">
-          <div
-            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-              backgroundColor: "var(--al-gold-container)",
-              color: "var(--al-gold)",
-            }}
-          >
+          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
             <Scale className="size-4" aria-hidden="true" />
           </div>
           <div className="min-w-0 space-y-0.5">
@@ -2333,23 +2321,18 @@ export function PortfolioRebalanceCard({
                 className={cn(
                   "inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   isSelected
-                    ? "text-[var(--al-on-surface)]"
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
                 )}
-                style={
-                  isSelected
-                    ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                        backgroundColor: "var(--al-gold-container)",
-                      }
-                    : undefined
-                }
               >
                 <span>{sym}</span>
                 <span
-                  className="text-[10px] font-normal tabular-nums"
-                  style={{ color: "var(--al-on-surface-muted)" }}
+                  className={cn(
+                    "text-[10px] font-normal tabular-nums",
+                    isSelected
+                      ? "text-[#7c5a00] dark:text-[#f5d57a]"
+                      : "text-[var(--al-on-surface-muted)]",
+                  )}
                 >
                   {fmtShares(holding.shares)} sh
                 </span>
@@ -2371,17 +2354,13 @@ export function PortfolioRebalanceCard({
           aria-pressed={mode === "trim"}
           onClick={() => handleSwitchMode("trim")}
           className={cn(
-            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
             mode === "trim"
-              ? "bg-white dark:bg-[#161e2e] text-[var(--al-on-surface)] shadow-xs border border-[var(--al-outline)]"
-              : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)] border border-transparent",
+              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
           )}
         >
-          <ArrowDownRight
-            className="size-3.5 shrink-0"
-            style={mode === "trim" ? { color: "var(--al-gold)" } : undefined}
-            aria-hidden="true"
-          />
+          <ArrowDownRight className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">Trim (Lock Profit)</span>
         </button>
 
@@ -2391,17 +2370,13 @@ export function PortfolioRebalanceCard({
           aria-pressed={mode === "add"}
           onClick={() => handleSwitchMode("add")}
           className={cn(
-            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
             mode === "add"
-              ? "bg-white dark:bg-[#161e2e] text-[var(--al-on-surface)] shadow-xs border border-[var(--al-outline)]"
-              : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)] border border-transparent",
+              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
           )}
         >
-          <ArrowUpRight
-            className="size-3.5 shrink-0"
-            style={mode === "add" ? { color: "var(--al-gold)" } : undefined}
-            aria-hidden="true"
-          />
+          <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">Add (Average In)</span>
         </button>
       </div>
@@ -2585,8 +2560,8 @@ export function PortfolioRebalanceCard({
                 Math.abs(round1(resolvedLimit.deltaPct)) === 0
                   ? "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]"
                   : resolvedLimit.deltaPct > 0
-                    ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-300"
-                    : "border-amber-600/35 bg-amber-50 text-amber-800 dark:border-amber-400/35 dark:bg-[#241d0c] dark:text-amber-300",
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300",
               )}
             >
               {Math.abs(round1(resolvedLimit.deltaPct)) === 0
@@ -3003,12 +2978,10 @@ export function PortfolioRebalanceCard({
         <div
           data-testid="rebalance-concentration-warning"
           role="status"
-          className="flex min-w-0 items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
+          className="flex min-w-0 items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-800 px-3.5 py-2.5 text-xs font-medium"
           style={{
             backgroundColor: "var(--al-amber-bg)",
             color: "var(--al-amber-fg)",
-            borderColor:
-              "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
           }}
         >
           <AlertTriangle
@@ -3034,11 +3007,7 @@ export function PortfolioRebalanceCard({
         <div
           data-testid="rebalance-undo-banner"
           role="status"
-          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5 text-xs"
-          style={{
-            borderColor:
-              "color-mix(in srgb, var(--al-bullish) 34%, var(--al-outline))",
-          }}
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5 text-xs"
         >
           <div className="flex min-w-0 items-center gap-2">
             <CheckCircle2
@@ -3087,7 +3056,7 @@ export function PortfolioRebalanceCard({
             className={cn(
               "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
               orderCopied
-                ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-[#0d241b] dark:text-emerald-200"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
                 : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
               (!preview.canApply || preview.actionShares <= 0) &&
                 "cursor-not-allowed opacity-45",

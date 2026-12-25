@@ -1436,15 +1436,7 @@ export function PortfolioCatalystRadar({
       {/* Header Row */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2.5">
-          <div
-            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-              backgroundColor: "var(--al-gold-container)",
-              color: "var(--al-gold)",
-            }}
-          >
+          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
             <CalendarClock className="size-4" aria-hidden="true" />
           </div>
           <div className="min-w-0 space-y-1">
@@ -1456,12 +1448,10 @@ export function PortfolioCatalystRadar({
                 <span
                   data-testid="catalyst-radar-ambush-pill"
                   role="status"
-                  className="inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
+                  className="inline-flex max-w-full items-center gap-1 rounded-full border border-amber-300 dark:border-amber-800 px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
                   style={{
                     backgroundColor: "var(--al-amber-bg)",
                     color: "var(--al-amber-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
                   }}
                 >
                   <AlertTriangle
@@ -1496,14 +1486,16 @@ export function PortfolioCatalystRadar({
                   ? `Armed stop alerts for ${armedAllCount} visible holding${armedAllCount === 1 ? "" : "s"}`
                   : `Arm stop alerts for all ${unprotectedVisibleTickers.length} unprotected visible holding${unprotectedVisibleTickers.length === 1 ? "" : "s"}`
               }
-              className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                armedAllCount !== null &&
+                  "border-emerald-300 dark:border-emerald-800",
+              )}
               style={
                 armedAllCount !== null
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                     }
                   : undefined
               }
@@ -1567,14 +1559,15 @@ export function PortfolioCatalystRadar({
             disabled={visibleEvents.length === 0}
             onClick={() => void handleCopyBrief()}
             title="Copy visible holdings catalyst calendar as Markdown table"
-            className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50"
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50",
+              copiedBrief && "border-emerald-300 dark:border-emerald-800",
+            )}
             style={
               copiedBrief
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                   }
                 : undefined
             }
@@ -1601,14 +1594,15 @@ export function PortfolioCatalystRadar({
             data-testid="portfolio-catalyst-ics-btn"
             onClick={handleExportIcs}
             title="Download RFC-5545 Calendar (.ics) with 08:30 HKT morning reminders for your holdings catalysts"
-            className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              savedIcs && "border-emerald-300 dark:border-emerald-800",
+            )}
             style={
               savedIcs
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                   }
                 : undefined
             }
@@ -1773,12 +1767,12 @@ export function PortfolioCatalystRadar({
             <div
               key={`${event.ticker}-${event.type}`}
               data-testid={`catalyst-radar-row-${event.ticker}-${event.type}`}
-              className="flex min-w-0 max-w-full flex-col gap-2 rounded-xl border bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
-              style={{
-                borderColor: event.isAmbushRisk
-                  ? "color-mix(in srgb, var(--al-amber-bold) 36%, var(--al-outline))"
-                  : "var(--al-outline)",
-              }}
+              className={cn(
+                "flex min-w-0 max-w-full flex-col gap-2 rounded-xl border bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between",
+                event.isAmbushRisk
+                  ? "border-amber-300 dark:border-amber-800"
+                  : "border-[var(--al-outline)]",
+              )}
             >
               {/* Left: Ticker + Event Badge + Date + Stakes Caption */}
               <div className="min-w-0 flex-1 space-y-1">
@@ -1795,16 +1789,15 @@ export function PortfolioCatalystRadar({
                     data-ambush={event.isAmbushRisk ? "true" : "false"}
                     className={cn(
                       "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
-                      !event.isAmbushRisk &&
-                        "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
+                      event.isAmbushRisk
+                        ? "border-amber-300 dark:border-amber-800"
+                        : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
                     )}
                     style={
                       event.isAmbushRisk
                         ? {
                             backgroundColor: "var(--al-amber-bg)",
                             color: "var(--al-amber-fg)",
-                            borderColor:
-                              "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
                           }
                         : { color: "var(--al-on-surface-muted)" }
                     }
@@ -1821,12 +1814,10 @@ export function PortfolioCatalystRadar({
 
                   {event.hasStopArmed && (
                     <span
-                      className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-300 dark:border-emerald-800 px-1.5 py-0.5 font-mono text-[10px] font-semibold"
                       style={{
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 28%, transparent)",
                       }}
                     >
                       <ShieldCheck

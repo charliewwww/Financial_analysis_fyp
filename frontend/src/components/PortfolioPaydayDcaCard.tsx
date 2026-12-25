@@ -2018,15 +2018,7 @@ export function PortfolioPaydayDcaCard({
       {/* Header Row */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2.5">
-          <div
-            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-              backgroundColor: "var(--al-gold-container)",
-              color: "var(--al-gold)",
-            }}
-          >
+          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
             <CalendarCheck2 className="size-4" aria-hidden="true" />
           </div>
           <div className="min-w-0 space-y-0.5">
@@ -2157,14 +2149,15 @@ export function PortfolioPaydayDcaCard({
                 ? "Copied Payday Plan as Markdown"
                 : "Copy Payday Plan as Markdown"
             }
-            className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              copiedPlan && "border-emerald-300 dark:border-emerald-800",
+            )}
             style={
               copiedPlan
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                   }
                 : undefined
             }
@@ -2200,14 +2193,15 @@ export function PortfolioPaydayDcaCard({
                   ? `Saved ${topBuyRow.ticker} payday DCA plan summary to private ticker note`
                   : `Save ${topBuyRow.ticker} payday DCA plan summary to private ticker note`
               }
-              className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                isNoteSaved && "border-emerald-300 dark:border-emerald-800",
+              )}
               style={
                 isNoteSaved
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                     }
                   : undefined
               }
@@ -2238,11 +2232,9 @@ export function PortfolioPaydayDcaCard({
           data-testid="payday-undo-banner"
           role="status"
           aria-live="polite"
-          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 dark:border-emerald-800 px-3.5 py-2.5 text-xs"
           style={{
             backgroundColor: "var(--al-green-bg)",
-            borderColor:
-              "color-mix(in srgb, var(--al-bullish) 34%, var(--al-outline))",
           }}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -2687,12 +2679,10 @@ export function PortfolioPaydayDcaCard({
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 sm:justify-end sm:text-right">
                 {row.status === "buy" && (
                   <span
-                    className="inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1 font-mono text-xs font-bold tabular-nums"
+                    className="inline-flex shrink-0 items-center rounded-lg border border-emerald-300 dark:border-emerald-800 px-2.5 py-1 font-mono text-xs font-bold tabular-nums"
                     style={{
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 32%, transparent)",
                     }}
                   >
                     {buySizeText}
@@ -2700,15 +2690,7 @@ export function PortfolioPaydayDcaCard({
                 )}
 
                 {row.status === "save_for_lot" && (
-                  <span
-                    className="inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums"
-                    style={{
-                      backgroundColor: "var(--al-gold-container)",
-                      color: "var(--al-gold)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 35%, transparent)",
-                    }}
-                  >
+                  <span className="inline-flex shrink-0 items-center rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
                     Save for 1 {row.isHkex ? "lot" : "share"} (
                     {row.lotProgressPct ?? 0}%)
                   </span>
@@ -2716,12 +2698,10 @@ export function PortfolioPaydayDcaCard({
 
                 {row.status === "capped" && (
                   <span
-                    className="inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums"
+                    className="inline-flex shrink-0 items-center rounded-lg border border-amber-300 dark:border-amber-800 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums"
                     style={{
                       backgroundColor: "var(--al-amber-bg)",
                       color: "var(--al-amber-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
                     }}
                   >
                     Capped
@@ -2730,12 +2710,10 @@ export function PortfolioPaydayDcaCard({
 
                 {row.status === "skipped_bearish" && (
                   <span
-                    className="inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold"
+                    className="inline-flex shrink-0 items-center rounded-lg border border-rose-300 dark:border-rose-800 px-2.5 py-1 font-mono text-xs font-semibold"
                     style={{
                       backgroundColor: "var(--al-red-bg)",
                       color: "var(--al-red-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-red-bold) 32%, transparent)",
                     }}
                   >
                     Skipped · Bearish

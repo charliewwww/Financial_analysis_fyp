@@ -1129,15 +1129,7 @@ export function PortfolioExposureCard({
       {/* Header Row */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2.5">
-          <div
-            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-              backgroundColor: "var(--al-gold-container)",
-              color: "var(--al-gold)",
-            }}
-          >
+          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
             <PieChart className="size-4" aria-hidden="true" />
           </div>
           <div className="min-w-0">
@@ -1208,14 +1200,15 @@ export function PortfolioExposureCard({
                 ? "Copied exposure brief as Markdown"
                 : "Copy exposure brief as Markdown"
             }
-            className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className={cn(
+              "al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              copiedBrief && "border-emerald-300 dark:border-emerald-800",
+            )}
             style={
               copiedBrief
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                   }
                 : undefined
             }
@@ -1253,14 +1246,15 @@ export function PortfolioExposureCard({
                   ? `Saved ${exposure.maxHolding.ticker} exposure summary to private ticker note`
                   : `Save ${exposure.maxHolding.ticker} exposure summary to private ticker note`
               }
-              className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                isNoteSaved && "border-emerald-300 dark:border-emerald-800",
+              )}
               style={
                 isNoteSaved
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                     }
                   : undefined
               }
@@ -1287,14 +1281,15 @@ export function PortfolioExposureCard({
             type="button"
             data-testid="portfolio-share-card-btn"
             onClick={() => void handleShareHealthCard()}
-            className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className={cn(
+              "al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              savedPng && "border-emerald-300 dark:border-emerald-800",
+            )}
             style={
               savedPng
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                   }
                 : undefined
             }
@@ -1322,12 +1317,10 @@ export function PortfolioExposureCard({
             <div
               data-testid="exposure-concentration-warning"
               role="status"
-              className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold"
+              className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-800 px-3 py-1.5 text-xs font-semibold"
               style={{
                 backgroundColor: "var(--al-amber-bg)",
                 color: "var(--al-amber-fg)",
-                borderColor:
-                  "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
               }}
             >
               <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
@@ -1345,12 +1338,7 @@ export function PortfolioExposureCard({
                 data-testid="exposure-trim-sim-btn"
                 title={`Simulate trimming ${primaryOverCap.ticker} in Position Rebalance Simulator`}
                 onClick={() => handleSimulateTrimClick(primaryOverCap.ticker)}
-                className="al-chip-btn al-print-hide print:hidden whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                style={{
-                  borderColor:
-                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                  color: "var(--al-gold)",
-                }}
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
               >
                 <ArrowDownRight
                   className="size-3.5 shrink-0"
@@ -1561,24 +1549,22 @@ export function PortfolioExposureCard({
             role="status"
             className={cn(
               "inline-flex min-w-0 max-w-full items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
-              cashBuffer.status === "on_target"
-                ? "border-[var(--al-outline)] bg-slate-100 text-slate-700 dark:bg-[#0f172a] dark:text-slate-200"
-                : undefined,
+              cashBuffer.status === "surplus"
+                ? "border-emerald-300 dark:border-emerald-800"
+                : cashBuffer.status === "below_floor"
+                  ? "border-amber-300 dark:border-amber-800"
+                  : "border-[var(--al-outline)] bg-slate-100 text-slate-700 dark:bg-[#0f172a] dark:text-slate-200",
             )}
             style={
               cashBuffer.status === "surplus"
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                   }
                 : cashBuffer.status === "below_floor"
                   ? {
                       backgroundColor: "var(--al-amber-bg)",
                       color: "var(--al-amber-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
                     }
                   : undefined
             }
@@ -1766,12 +1752,12 @@ export function PortfolioExposureCard({
                 data-testid={`exposure-weight-${holding.ticker}`}
                 data-market={holding.market}
                 data-over-cap={holding.exceedsCap ? "true" : "false"}
-                className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border bg-slate-50 dark:bg-[#1e293b] px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
-                style={{
-                  borderColor: holding.exceedsCap
-                    ? "color-mix(in srgb, var(--al-amber-bold) 45%, transparent)"
-                    : "var(--al-outline)",
-                }}
+                className={cn(
+                  "inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border bg-slate-50 dark:bg-[#1e293b] px-2.5 py-1.5 font-mono text-[11px] tabular-nums",
+                  holding.exceedsCap
+                    ? "border-amber-300 dark:border-amber-800"
+                    : "border-[var(--al-outline)]",
+                )}
               >
                 <span
                   aria-hidden="true"
@@ -1802,7 +1788,7 @@ export function PortfolioExposureCard({
                 {holding.exceedsCap && (
                   <span
                     data-testid={`exposure-over-cap-badge-${holding.ticker}`}
-                    className="rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
+                    className="rounded-full border border-amber-300 dark:border-amber-800 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
                     style={{
                       backgroundColor: "var(--al-amber-bg)",
                       color: "var(--al-amber-fg)",

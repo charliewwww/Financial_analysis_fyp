@@ -3612,7 +3612,9 @@ describe("Track 36C — PortfolioRiskAllocator mobile unclipped layout & 1-click
     expect(armBtn).toHaveTextContent("Sized Stops Armed (2)");
     expect(armBtn).toHaveAttribute("data-armed", "true");
     expect(armBtn).toHaveAttribute("aria-pressed", "true");
-    expect(armBtn.style.borderColor).toBe("var(--al-gold)");
+    expect(armBtn.className).toContain("border-[var(--al-gold)]");
+    expect(armBtn.className).toContain("bg-[#fef9eb]");
+    expect(armBtn.className).toContain("dark:bg-[#241d0c]");
 
     const status = screen.getByTestId("allocator-arm-stops-status");
     expect(status).toHaveTextContent("Armed 2 stop alerts · synced to bell");
@@ -3956,8 +3958,9 @@ describe("Track 36C — PortfolioRiskAllocator mobile unclipped layout & 1-click
       "title",
       "Earnings on 2026-12-24 — consider smaller size for overnight gap risk",
     );
-    expect(nvdaBadge.style.backgroundColor).toBe("var(--al-amber-bg)");
-    expect(nvdaBadge.style.color).toBe("var(--al-amber-fg)");
+    expect(nvdaBadge.className).toContain("bg-amber-50");
+    expect(nvdaBadge.className).toContain("dark:bg-[#241d0c]");
+    expect(nvdaBadge.className).toContain("text-amber-900");
 
     const mobileCards = screen.getByTestId("allocator-mobile-cards");
     const nvdaMobileRow = within(mobileCards).getByTestId(

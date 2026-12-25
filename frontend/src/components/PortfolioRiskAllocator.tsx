@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type CSSProperties,
 } from "react";
 import {
   AlertTriangle,
@@ -3723,12 +3722,8 @@ export function PortfolioRiskAllocator({
   const inactivePresetPillClass =
     "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50";
 
-  const goldBadgeStyle: CSSProperties = {
-    borderColor: "color-mix(in srgb, var(--al-gold) 52%, var(--al-outline))",
-    backgroundColor:
-      "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))",
-    color: "var(--al-on-surface)",
-  };
+  const goldBadgeClass =
+    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
 
   return (
     <section
@@ -4921,13 +4916,7 @@ export function PortfolioRiskAllocator({
                             <span
                               data-testid={`allocator-earnings-badge-${row.ticker}`}
                               title={imminentEarnings.title}
-                              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                              style={{
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
-                                backgroundColor: "var(--al-amber-bg)",
-                                color: "var(--al-amber-fg)",
-                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
                             >
                               <Calendar
                                 className="size-2.5 shrink-0"
@@ -4939,12 +4928,13 @@ export function PortfolioRiskAllocator({
                             <span
                               data-testid={`allocator-dividend-badge-${row.ticker}`}
                               title={imminentDividend.title}
-                              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                              style={goldBadgeStyle}
+                              className={cn(
+                                "inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums",
+                                goldBadgeClass,
+                              )}
                             >
                               <Calendar
                                 className="size-2.5 shrink-0"
-                                style={{ color: "var(--al-gold)" }}
                                 aria-hidden="true"
                               />
                               <span>{imminentDividend.label}</span>
@@ -4954,14 +4944,10 @@ export function PortfolioRiskAllocator({
                             <span
                               data-testid={`allocator-earnings-haircut-badge-${row.ticker}`}
                               title="Target risk budget halved (0.5×) for imminent earnings risk"
-                              className="inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                              style={{
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-gold) 70%, var(--al-outline))",
-                                backgroundColor:
-                                  "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
-                                color: "var(--al-on-surface)",
-                              }}
+                              className={cn(
+                                "inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums",
+                                goldBadgeClass,
+                              )}
                             >
                               ½ Earnings
                             </span>
@@ -5244,13 +5230,7 @@ export function PortfolioRiskAllocator({
                               <span
                                 data-testid={`allocator-mobile-earnings-badge-${row.ticker}`}
                                 title={imminentEarnings.title}
-                                className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                                style={{
-                                  borderColor:
-                                    "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
-                                  backgroundColor: "var(--al-amber-bg)",
-                                  color: "var(--al-amber-fg)",
-                                }}
+                                className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
                               >
                                 <Calendar
                                   className="size-2.5 shrink-0"
@@ -5262,12 +5242,13 @@ export function PortfolioRiskAllocator({
                               <span
                                 data-testid={`allocator-mobile-dividend-badge-${row.ticker}`}
                                 title={imminentDividend.title}
-                                className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                                style={goldBadgeStyle}
+                                className={cn(
+                                  "inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums",
+                                  goldBadgeClass,
+                                )}
                               >
                                 <Calendar
                                   className="size-2.5 shrink-0"
-                                  style={{ color: "var(--al-gold)" }}
                                   aria-hidden="true"
                                 />
                                 <span>{imminentDividend.label}</span>
@@ -5277,14 +5258,10 @@ export function PortfolioRiskAllocator({
                               <span
                                 data-testid={`allocator-mobile-earnings-haircut-badge-${row.ticker}`}
                                 title="Target risk budget halved (0.5×) for imminent earnings risk"
-                                className="inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                                style={{
-                                  borderColor:
-                                    "color-mix(in srgb, var(--al-gold) 70%, var(--al-outline))",
-                                  backgroundColor:
-                                    "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
-                                  color: "var(--al-on-surface)",
-                                }}
+                                className={cn(
+                                  "inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums",
+                                  goldBadgeClass,
+                                )}
                               >
                                 ½ Earnings
                               </span>
@@ -5433,12 +5410,14 @@ export function PortfolioRiskAllocator({
               data-logged={showLoggedPlans ? "true" : "false"}
               onClick={handleLogSizedPlans}
               title={`Log all ${eligibleStopRows.length} sized ${eligibleStopRows.length === 1 ? "plan" : "plans"} to your personal trade journal`}
-              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className={cn(
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                showLoggedPlans &&
+                  "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+              )}
               style={
                 showLoggedPlans
                   ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
                     }
@@ -5481,17 +5460,12 @@ export function PortfolioRiskAllocator({
                   ? `All ${armedStopCount} sized hard stops are armed in your alerts bell`
                   : `Arm hard-stop price alerts for all ${eligibleStopRows.length} sized setups`
               }
-              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-              style={
+              className={cn(
+                "max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                 allStopsArmed
-                  ? {
-                      borderColor: "var(--al-gold)",
-                      backgroundColor:
-                        "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                      color: "var(--al-gold)",
-                    }
-                  : undefined
-              }
+                  ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                  : "al-chip-btn",
+              )}
             >
               {allStopsArmed ? (
                 <>
@@ -5573,12 +5547,14 @@ export function PortfolioRiskAllocator({
                   ? `Saved ${topSizedRow.ticker} risk allocation note`
                   : `Save ${topSizedRow.ticker} risk allocation note`
               }
-              className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                isNoteSaved &&
+                  "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+              )}
               style={
                 isNoteSaved
                   ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
                     }

@@ -226,37 +226,23 @@ function getThesisTagBadgeAppearance(tag: HoldingThesisTag): {
   switch (tag) {
     case "Compounder":
       return {
-        className: "",
-        style: {
-          backgroundColor: "var(--al-gold-container)",
-          color: "var(--al-gold)",
-          borderColor: "color-mix(in srgb, var(--al-gold) 35%, transparent)",
-        },
+        className:
+          "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
       };
     case "Swing":
       return {
-        className: "",
-        style: {
-          backgroundColor: "var(--al-amber-bg)",
-          color: "var(--al-amber-fg)",
-          borderColor:
-            "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
-        },
+        className:
+          "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300",
       };
     case "Dividend":
       return {
-        className: "",
-        style: {
-          backgroundColor: "var(--al-green-bg)",
-          color: "var(--al-green-fg)",
-          borderColor:
-            "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-        },
+        className:
+          "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
       };
     case "Turnaround":
       return {
         className:
-          "border-sky-500/35 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300",
+          "border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-300",
       };
     case "Hedge":
       return {
@@ -1447,16 +1433,15 @@ export function PortfolioCopilotPanel() {
           title={`View ${row.ticker} in Personal Trade Journal`}
           className={cn(
             "al-print-hide print:hidden inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-            !justLogged &&
-              "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+            justLogged
+              ? "border-emerald-300 dark:border-emerald-800"
+              : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
           )}
           style={
             justLogged
               ? {
                   backgroundColor: "var(--al-green-bg)",
                   color: "var(--al-green-fg)",
-                  borderColor:
-                    "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                 }
               : undefined
           }
@@ -2287,15 +2272,7 @@ export function PortfolioCopilotPanel() {
       <section className="rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-5 sm:p-6 shadow-xs space-y-5">
         <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-3">
-            <div
-              className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border"
-              style={{
-                borderColor:
-                  "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-                backgroundColor: "var(--al-gold-container)",
-                color: "var(--al-gold)",
-              }}
-            >
+            <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
               <Briefcase className="size-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
@@ -2386,6 +2363,7 @@ export function PortfolioCopilotPanel() {
               disabled={isEmpty}
               className={cn(
                 "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                savedCsv && "border-emerald-300 dark:border-emerald-800",
                 isEmpty && "cursor-not-allowed opacity-45",
               )}
               style={
@@ -2393,8 +2371,6 @@ export function PortfolioCopilotPanel() {
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                     }
                   : undefined
               }
@@ -2416,6 +2392,7 @@ export function PortfolioCopilotPanel() {
               disabled={isEmpty && recommendations.length === 0}
               className={cn(
                 "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                copiedPlan && "border-emerald-300 dark:border-emerald-800",
                 isEmpty &&
                   recommendations.length === 0 &&
                   "cursor-not-allowed opacity-45",
@@ -2425,8 +2402,6 @@ export function PortfolioCopilotPanel() {
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                     }
                   : undefined
               }
@@ -2795,12 +2770,10 @@ export function PortfolioCopilotPanel() {
               <div
                 data-testid="portfolio-concentration-alert"
                 role="status"
-                className="flex flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-2 rounded-xl border border-amber-300 dark:border-amber-800 px-3.5 py-2.5 text-xs font-medium"
                 style={{
                   backgroundColor: "var(--al-amber-bg)",
                   color: "var(--al-amber-fg)",
-                  borderColor:
-                    "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
                 }}
               >
                 <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
@@ -2841,7 +2814,7 @@ export function PortfolioCopilotPanel() {
                         className={cn(
                           "al-print-hide print:hidden inline-flex max-w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                           justArmedAllStops && unarmedStopRows.length === 0
-                            ? "al-chip-btn cursor-default"
+                            ? "al-chip-btn border-emerald-300 dark:border-emerald-800 cursor-default"
                             : "al-gold-gradient",
                         )}
                         style={
@@ -2849,8 +2822,6 @@ export function PortfolioCopilotPanel() {
                             ? {
                                 backgroundColor: "var(--al-green-bg)",
                                 color: "var(--al-green-fg)",
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                               }
                             : undefined
                         }
@@ -3246,14 +3217,16 @@ export function PortfolioCopilotPanel() {
                                   data-testid={`portfolio-arm-stop-${row.ticker}`}
                                   onClick={() => handleArmHoldingStop(row)}
                                   title={`Arm hard stop alert at ${fmtPrice(effectiveStop, row.currencyPrefix)}`}
-                                  className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                                  className={cn(
+                                    "al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                                    armed &&
+                                      "border-emerald-300 dark:border-emerald-800",
+                                  )}
                                   style={
                                     armed
                                       ? {
                                           backgroundColor: "var(--al-green-bg)",
                                           color: "var(--al-green-fg)",
-                                          borderColor:
-                                            "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                                         }
                                       : undefined
                                   }
@@ -3436,14 +3409,16 @@ export function PortfolioCopilotPanel() {
                             type="button"
                             data-testid={`portfolio-mobile-arm-stop-${row.ticker}`}
                             onClick={() => handleArmHoldingStop(row)}
-                            className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold"
+                            className={cn(
+                              "al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold",
+                              armed &&
+                                "border-emerald-300 dark:border-emerald-800",
+                            )}
                             style={
                               armed
                                 ? {
                                     backgroundColor: "var(--al-green-bg)",
                                     color: "var(--al-green-fg)",
-                                    borderColor:
-                                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                                   }
                                 : undefined
                             }
@@ -3811,14 +3786,16 @@ export function PortfolioCopilotPanel() {
                       type="button"
                       data-testid={`portfolio-rec-arm-${rec.ticker}`}
                       onClick={() => handleArmRecommendationPullback(rec)}
-                      className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      className={cn(
+                        "al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        pullbackArmed &&
+                          "border-emerald-300 dark:border-emerald-800",
+                      )}
                       style={
                         pullbackArmed
                           ? {
                               backgroundColor: "var(--al-green-bg)",
                               color: "var(--al-green-fg)",
-                              borderColor:
-                                "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                             }
                           : undefined
                       }
@@ -3898,15 +3875,7 @@ export function PortfolioCopilotPanel() {
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 items-start gap-2.5">
-                <div
-                  className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
-                  style={{
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-                    backgroundColor: "var(--al-gold-container)",
-                    color: "var(--al-gold)",
-                  }}
-                >
+                <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
                   <FileSpreadsheet className="size-4" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
@@ -3964,14 +3933,16 @@ export function PortfolioCopilotPanel() {
                   data-testid="portfolio-csv-template-btn"
                   onClick={handleDownloadCsvTemplate}
                   title="Download a ready-to-fill HKEX & US starter CSV template with board lots, stops, and thesis tags"
-                  className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap bg-white dark:bg-[#161e2e] px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className={cn(
+                    "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap bg-white dark:bg-[#161e2e] px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    savedTemplate &&
+                      "border-emerald-300 dark:border-emerald-800",
+                  )}
                   style={
                     savedTemplate
                       ? {
                           backgroundColor: "var(--al-green-bg)",
                           color: "var(--al-green-fg)",
-                          borderColor:
-                            "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                         }
                       : undefined
                   }

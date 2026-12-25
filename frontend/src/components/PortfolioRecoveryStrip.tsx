@@ -1279,15 +1279,7 @@ export function PortfolioRecoveryStrip({
       {/* Header Row */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2.5">
-          <div
-            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-              backgroundColor: "var(--al-gold-container)",
-              color: "var(--al-gold)",
-            }}
-          >
+          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
             <TrendingUp className="size-4" aria-hidden="true" />
           </div>
           <div className="min-w-0">
@@ -1309,12 +1301,10 @@ export function PortfolioRecoveryStrip({
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <span
             data-testid="recovery-underwater-count"
-            className="inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-bold tabular-nums"
+            className="inline-flex shrink-0 items-center rounded-full border border-rose-300 dark:border-rose-800 px-2.5 py-1 font-mono text-[11px] font-bold tabular-nums"
             style={{
               backgroundColor: "var(--al-red-bg)",
               color: "var(--al-red-fg)",
-              borderColor:
-                "color-mix(in srgb, var(--al-bearish) 32%, transparent)",
             }}
           >
             {underwaterRows.length} underwater
@@ -1384,14 +1374,15 @@ export function PortfolioRecoveryStrip({
                 ? "Copied recovery plan as Markdown"
                 : "Copy recovery plan as Markdown"
             }
-            className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              copiedPlan && "border-emerald-300 dark:border-emerald-800",
+            )}
             style={
               copiedPlan
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                   }
                 : undefined
             }
@@ -1432,17 +1423,12 @@ export function PortfolioRecoveryStrip({
               onClick={() =>
                 handleTargetFractionChange(DEFAULT_HALVE_BREAKEVEN_FRACTION)
               }
-              className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-              style={
+              className={cn(
+                "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                 isHalveMode
-                  ? {
-                      backgroundColor: "var(--al-gold-container)",
-                      color: "var(--al-gold)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                    }
-                  : undefined
-              }
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+              )}
             >
               Halve Rebound (-50%)
             </button>
@@ -1453,17 +1439,12 @@ export function PortfolioRecoveryStrip({
               onClick={() =>
                 handleTargetFractionChange(TRIM_ONE_THIRD_PAIN_FRACTION)
               }
-              className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-              style={
+              className={cn(
+                "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                 !isHalveMode
-                  ? {
-                      backgroundColor: "var(--al-gold-container)",
-                      color: "var(--al-gold)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                    }
-                  : undefined
-              }
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+              )}
             >
               Trim 1/3 Pain
             </button>
@@ -1662,12 +1643,10 @@ export function PortfolioRecoveryStrip({
 
                   <span
                     data-testid={`recovery-drawdown-${row.ticker}`}
-                    className="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums"
+                    className="inline-flex items-center rounded-full border border-rose-300 dark:border-rose-800 px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums"
                     style={{
                       backgroundColor: "var(--al-red-bg)",
                       color: "var(--al-red-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bearish) 32%, transparent)",
                     }}
                   >
                     {row.drawdownPct.toFixed(1)}%
@@ -1675,13 +1654,7 @@ export function PortfolioRecoveryStrip({
 
                   <span
                     data-testid={`recovery-needed-${row.ticker}`}
-                    className="inline-flex items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
-                    style={{
-                      backgroundColor: "var(--al-gold-container)",
-                      color: "var(--al-gold)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 38%, transparent)",
-                    }}
+                    className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   >
                     <AnimatedNumber
                       value={row.requiredRallyPct}
@@ -1722,7 +1695,7 @@ export function PortfolioRecoveryStrip({
                     data-testid={`recovery-avgdown-math-${row.ticker}`}
                     className={`flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] leading-snug tabular-nums ${
                       showUnstoppedCaution
-                        ? ""
+                        ? "border-amber-300 dark:border-amber-800"
                         : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]"
                     }`}
                     style={
@@ -1730,8 +1703,6 @@ export function PortfolioRecoveryStrip({
                         ? {
                             backgroundColor: "var(--al-amber-bg)",
                             color: "var(--al-amber-fg)",
-                            borderColor:
-                              "color-mix(in srgb, var(--al-amber-bold) 36%, transparent)",
                           }
                         : { color: "var(--al-on-surface-muted)" }
                     }
@@ -1802,12 +1773,7 @@ export function PortfolioRecoveryStrip({
                   type="button"
                   data-testid={`recovery-avg-down-${row.ticker}`}
                   onClick={() => handleAvgDownClick(row.ticker)}
-                  className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  style={{
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-                    color: "var(--al-gold)",
-                  }}
+                  className="inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] whitespace-nowrap transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
                 >
                   <Calculator className="size-3 shrink-0" aria-hidden="true" />
                   <span>Avg-Down Sim</span>

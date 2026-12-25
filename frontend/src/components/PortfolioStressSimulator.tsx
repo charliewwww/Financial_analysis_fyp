@@ -1376,17 +1376,9 @@ export function PortfolioStressSimulator({
       className="al-print-hide print:hidden min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-xs space-y-4"
     >
       {/* Header Row */}
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+      <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2.5">
-          <div
-            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-              backgroundColor: "var(--al-gold-container)",
-              color: "var(--al-gold)",
-            }}
-          >
+          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
             <Activity className="size-4" aria-hidden="true" />
           </div>
           <div className="min-w-0">
@@ -1426,14 +1418,16 @@ export function PortfolioStressSimulator({
                 ? "Copied Portfolio Stress Report as Markdown"
                 : "Copy Portfolio Stress Report as Markdown"
             }
-            className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              copiedReport &&
+                "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+            )}
             style={
               copiedReport
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                   }
                 : undefined
             }
@@ -1491,14 +1485,16 @@ export function PortfolioStressSimulator({
                 ? "Saved Portfolio Stress-Test Survival Card PNG"
                 : "Export Portfolio Stress-Test Survival Card PNG"
             }
-            className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              savedShareCard &&
+                "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+            )}
             style={
               savedShareCard
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                   }
                 : undefined
             }
@@ -1531,7 +1527,7 @@ export function PortfolioStressSimulator({
       </div>
 
       {/* 5 Instant Real-World Shock Presets */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
         {SHOCK_PRESETS.map((preset) => {
           const isActive =
             Math.abs(effectiveUsShock - preset.value) < FLOAT_EPSILON &&
@@ -1921,15 +1917,7 @@ export function PortfolioStressSimulator({
             <span
               key={`breach-${item.ticker}`}
               data-testid={`portfolio-stress-breach-${item.ticker}`}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums",
-              )}
-              style={{
-                backgroundColor: "var(--al-red-bg)",
-                color: "var(--al-red-fg)",
-                borderColor:
-                  "color-mix(in srgb, var(--al-bearish) 28%, transparent)",
-              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
             >
               <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
               <span>
@@ -1942,13 +1930,7 @@ export function PortfolioStressSimulator({
             <span
               key={`nostop-${item.ticker}`}
               data-testid={`portfolio-stress-nostop-${item.ticker}`}
-              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-medium tabular-nums"
-              style={{
-                backgroundColor: "var(--al-amber-bg)",
-                color: "var(--al-amber-fg)",
-                borderColor:
-                  "color-mix(in srgb, var(--al-amber-bold) 28%, transparent)",
-              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 font-mono text-[11px] font-medium tabular-nums text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
             >
               <span>{item.ticker} — no stop set</span>
             </span>
@@ -1966,14 +1948,16 @@ export function PortfolioStressSimulator({
                   ? `Armed ${armedUnprotectedCount} protective hard-stop ${armedUnprotectedCount === 1 ? "alert" : "alerts"}`
                   : `Arm ${stress.noStopHoldings.length} missing protective ${stress.noStopHoldings.length === 1 ? "stop" : "stops"} at -6%`
               }
-              className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                armedUnprotectedCount !== null &&
+                  "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+              )}
               style={
                 armedUnprotectedCount !== null
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                     }
                   : undefined
               }
@@ -2039,14 +2023,16 @@ export function PortfolioStressSimulator({
                       ? `Saved stress note for ${savedNoteTicker}`
                       : `Save worst-hit stress summary for ${worstHitRow.ticker} to private ticker note`
                   }
-                  className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className={cn(
+                    "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    savedNoteTicker !== null &&
+                      "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+                  )}
                   style={
                     savedNoteTicker !== null
                       ? {
                           backgroundColor: "var(--al-green-bg)",
                           color: "var(--al-green-fg)",
-                          borderColor:
-                            "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                         }
                       : undefined
                   }

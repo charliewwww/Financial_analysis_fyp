@@ -973,17 +973,9 @@ export function PortfolioSectorBalanceStrip({
       className="al-magnetic-card min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-xs space-y-4"
     >
       {/* Header Row */}
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+      <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2.5">
-          <div
-            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-              backgroundColor: "var(--al-gold-container)",
-              color: "var(--al-gold)",
-            }}
-          >
+          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
             <Layers className="size-4" aria-hidden="true" />
           </div>
           <div className="min-w-0">
@@ -1011,19 +1003,10 @@ export function PortfolioSectorBalanceStrip({
             data-testid="sector-tech-cluster-metric"
             className={cn(
               "inline-flex max-w-full shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs tabular-nums",
-              !summary.hasTechClusterConcentration &&
-                "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b]",
-            )}
-            style={
               summary.hasTechClusterConcentration
-                ? {
-                    backgroundColor: "var(--al-amber-bg)",
-                    color: "var(--al-amber-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
-                  }
-                : undefined
-            }
+                ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
+                : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b]",
+            )}
           >
             <span
               className="text-[11px] font-semibold"
@@ -1056,26 +1039,12 @@ export function PortfolioSectorBalanceStrip({
             title={`Effective independent sector bets (1 / Σ w²) — ${diversification.label}`}
             className={cn(
               "inline-flex max-w-full shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs tabular-nums",
-              diversification.tier === "moderate" &&
-                "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b]",
-            )}
-            style={
               diversification.tier === "diversified"
-                ? {
-                    backgroundColor: "var(--al-green-bg)",
-                    color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
-                  }
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                 : diversification.tier === "concentrated"
-                  ? {
-                      backgroundColor: "var(--al-amber-bg)",
-                      color: "var(--al-amber-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
-                    }
-                  : undefined
-            }
+                  ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
+                  : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b]",
+            )}
           >
             <span
               className="text-[11px] font-semibold"
@@ -1144,14 +1113,16 @@ export function PortfolioSectorBalanceStrip({
                 ? "Copied sector mix as Markdown"
                 : "Copy sector mix as Markdown"
             }
-            className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              copiedMix &&
+                "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+            )}
             style={
               copiedMix
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                   }
                 : undefined
             }
@@ -1187,14 +1158,16 @@ export function PortfolioSectorBalanceStrip({
                   ? `Saved ${leadTicker} sector mix summary to private ticker note`
                   : `Save ${leadTicker} sector mix summary to private ticker note`
               }
-              className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                isNoteSaved &&
+                  "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+              )}
               style={
                 isNoteSaved
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                     }
                   : undefined
               }
@@ -1226,13 +1199,7 @@ export function PortfolioSectorBalanceStrip({
             <div
               data-testid="sector-concentration-warning"
               role="status"
-              className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold"
-              style={{
-                backgroundColor: "var(--al-amber-bg)",
-                color: "var(--al-amber-fg)",
-                borderColor:
-                  "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
-              }}
+              className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
             >
               <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
               <span className="font-mono tabular-nums">{warningText}</span>
@@ -1241,12 +1208,7 @@ export function PortfolioSectorBalanceStrip({
             <Link
               href="/sectors"
               data-testid="sector-explore-link"
-              className="al-chip-btn al-print-hide print:hidden whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-              style={{
-                borderColor:
-                  "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                color: "var(--al-gold)",
-              }}
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
             >
               <span>Explore Sectors →</span>
             </Link>
@@ -1478,13 +1440,7 @@ export function PortfolioSectorBalanceStrip({
                   {selectedBucket.isTechCluster && (
                     <span
                       data-testid="sector-inspector-tech-badge"
-                      className="rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold"
-                      style={{
-                        backgroundColor: "var(--al-gold-container)",
-                        color: "var(--al-gold)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-gold) 35%, transparent)",
-                      }}
+                      className="rounded border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     >
                       Tech/AI Cluster
                     </span>
@@ -1496,16 +1452,10 @@ export function PortfolioSectorBalanceStrip({
                     <Link
                       href={`/tickers?ticker=${encodeURIComponent(selectedBucket.holdingDetails[0].ticker)}&compare=${encodeURIComponent(selectedBucket.holdingDetails[1].ticker)}`}
                       data-testid="sector-balance-compare-btn"
-                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 font-sans text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                      style={{
-                        backgroundColor: "var(--al-gold-container)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                      }}
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-sans text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                     >
                       <ArrowLeftRight
                         className="size-3 shrink-0"
-                        style={{ color: "var(--al-gold)" }}
                         aria-hidden="true"
                       />
                       <span>
