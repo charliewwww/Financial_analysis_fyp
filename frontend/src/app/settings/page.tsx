@@ -193,6 +193,17 @@ function isLocalEndpoint(baseUrl: string): boolean {
   }
 }
 
+function isOllamaLoopbackEndpoint(baseUrl: string): boolean {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return isLocalHostname(parsed.hostname) && parsed.port === "11434";
+  } catch {
+    return /(?:localhost|127\.0\.0\.1):11434\b/i.test(trimmed);
+  }
+}
+
 function isLocalModelId(model: string): boolean {
   const trimmed = model.trim().toLowerCase();
   if (!trimmed) return false;
@@ -706,11 +717,13 @@ export default function SettingsPage() {
   const [copiedOllamaEnv, setCopiedOllamaEnv] = useState(false);
   const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
   const [resetUiNotice, setResetUiNotice] = useState(false);
+  const [quickOllamaConfirmedModel, setQuickOllamaConfirmedModel] = useState<string | null>(null);
   const [activeAuditionCue, setActiveAuditionCue] = useState<AuditionCueId | null>(null);
   const [showMutedAuditionHint, setShowMutedAuditionHint] = useState(false);
   const copyOllamaEnvTimerRef = useRef<number | null>(null);
   const copyDiagnosticsTimerRef = useRef<number | null>(null);
   const resetUiTimerRef = useRef<number | null>(null);
+  const quickOllamaTimerRef = useRef<number | null>(null);
   const auditionCueTimerRef = useRef<number | null>(null);
   const tabButtonRefs = useRef<Record<SettingsTabId, HTMLButtonElement | null>>({
     engine: null,
@@ -735,6 +748,10 @@ export default function SettingsPage() {
       if (resetUiTimerRef.current != null) {
         window.clearTimeout(resetUiTimerRef.current);
         resetUiTimerRef.current = null;
+      }
+      if (quickOllamaTimerRef.current != null) {
+        window.clearTimeout(quickOllamaTimerRef.current);
+        quickOllamaTimerRef.current = null;
       }
       if (auditionCueTimerRef.current != null) {
         window.clearTimeout(auditionCueTimerRef.current);
@@ -984,6 +1001,9 @@ export default function SettingsPage() {
             hint: "No health response returned.",
           },
         );
+        if (fresh?.ok) {
+          playDeskSound("complete");
+        }
       }
     } catch (err) {
       if (mountedRef.current) {
@@ -1017,6 +1037,34 @@ export default function SettingsPage() {
     applyTheme(nextTheme);
   }
 
+  function handleQuickUseLocalOllama() {
+    const ollamaPreset =
+      providerPresets.find((preset) => preset.id === "ollama") ??
+      PROVIDER_PRESETS.find((preset) => preset.id === "ollama")!;
+    const nextCreds: LlmCreds = {
+      apiKey: "",
+      baseUrl: ollamaPreset.baseUrl,
+      model: ollamaPreset.model,
+    };
+    writeLlmCreds(nextCreds);
+    notifyCredsChange();
+    setDraft(null);
+    setSelectedPresetId(null);
+    setReadiness(null);
+    setSavedNotice(true);
+    setQuickOllamaConfirmedModel(ollamaPreset.model);
+    playDeskSound("complete");
+    if (quickOllamaTimerRef.current != null) {
+      window.clearTimeout(quickOllamaTimerRef.current);
+    }
+    quickOllamaTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setQuickOllamaConfirmedModel(null);
+      }
+      quickOllamaTimerRef.current = null;
+    }, 3500);
+  }
+
   function handleSave() {
     writeLlmCreds(creds);
     notifyCredsChange();
@@ -1034,6 +1082,7 @@ export default function SettingsPage() {
     setSelectedPresetId(null);
     setSavedNotice(false);
     setReadiness(null);
+    setQuickOllamaConfirmedModel(null);
   }
 
   function handleToggleDeskAudio() {
@@ -1163,6 +1212,39 @@ export default function SettingsPage() {
     engineHealth && Number.isFinite(engineHealth.latency_ms)
       ? `${Math.round(engineHealth.latency_ms)} ms`
       : null;
+
+  const liveEngineState: "checking" | "ready" | "offline" | "unavailable" =
+    testingEngine
+      ? "checking"
+      : engineHealth
+        ? engineHealth.ok
+          ? "ready"
+          : "offline"
+        : !canProbePipelineHealth
+          ? "unavailable"
+          : pipelineHealthQuery.isPending
+            ? "checking"
+            : "offline";
+
+  const liveReadyPillText = useMemo(() => {
+    if (!engineHealth?.ok) return "Engine Ready";
+    const parts: string[] = ["Engine Ready"];
+    const provider = engineHealth.provider?.trim();
+    if (provider) parts.push(provider);
+    if (Number.isFinite(engineHealth.latency_ms) && engineHealth.latency_ms > 0) {
+      parts.push(`${Math.round(engineHealth.latency_ms)}ms`);
+    }
+    return parts.join(" · ");
+  }, [engineHealth]);
+
+  const liveOfflineHint = engineHealth?.hint?.trim() ?? "";
+  const liveOfflinePillText = liveOfflineHint
+    ? `Engine Offline · ${liveOfflineHint}`
+    : "Engine Offline";
+
+  const showQuickOllamaBtn =
+    liveEngineState === "offline" &&
+    !isOllamaLoopbackEndpoint(savedCreds.baseUrl);
 
   return (
     <div className="mx-auto w-full max-w-2xl min-w-0 space-y-5 overflow-x-clip">
@@ -1438,6 +1520,84 @@ export default function SettingsPage() {
                 Built-in routing active. Select a preset below.
               </p>
             )}
+
+            {/* Live Engine Quick-Recovery Strip */}
+            <div
+              data-testid="settings-live-recovery-strip"
+              className="mt-3 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-3"
+            >
+              <span
+                data-testid="settings-live-engine-pill"
+                data-status={liveEngineState}
+                role="status"
+                aria-live="polite"
+                className={cn(
+                  "inline-flex min-w-0 max-w-full items-center gap-1.5 break-words rounded-full border px-2.5 py-1 text-xs font-semibold leading-snug",
+                  liveEngineState === "ready"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : liveEngineState === "offline"
+                      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
+                      : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200",
+                )}
+              >
+                {liveEngineState === "checking"
+                  ? "Checking engine…"
+                  : liveEngineState === "ready"
+                    ? liveReadyPillText
+                    : liveEngineState === "offline"
+                      ? liveOfflinePillText
+                      : "Engine probe unavailable"}
+              </span>
+
+              <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                {quickOllamaConfirmedModel ? (
+                  <span
+                    data-testid="settings-quick-ollama-confirmed"
+                    role="status"
+                    aria-live="polite"
+                    className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                  >
+                    <Check className="size-3 shrink-0" aria-hidden />
+                    <span className="truncate">
+                      Local Ollama active · {quickOllamaConfirmedModel}
+                    </span>
+                  </span>
+                ) : null}
+
+                {showQuickOllamaBtn ? (
+                  <button
+                    type="button"
+                    data-testid="settings-quick-ollama-btn"
+                    onClick={handleQuickUseLocalOllama}
+                    className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#123326]"
+                  >
+                    <Cpu className="size-3.5 shrink-0" aria-hidden />
+                    <span>Use Local Ollama ($0)</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  data-testid="settings-live-probe-btn"
+                  aria-busy={testingEngine}
+                  disabled={!canProbePipelineHealth || testingEngine}
+                  onClick={() => void handleTestEngineConnection()}
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+                >
+                  {testingEngine ? (
+                    <>
+                      <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+                      <span>Testing…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Activity className="size-3.5 shrink-0" aria-hidden />
+                      <span>Test Live Engine</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
           </section>
 
           {/* Active Server Runtime & Local Ollama Probe */}

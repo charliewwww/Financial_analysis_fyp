@@ -1110,6 +1110,15 @@ export interface ObservabilitySummary {
   avg_same_ticker_share: number | null;
   accuracy: { horizon_days: number; direction: string | null; n: number; correct: number }[];
   empty: boolean;
+  total_stage_runs?: number;
+  total_stage_failures?: number;
+  stage_reliability_pct?: number | null;
+  top_failing_stage?: {
+    node_name: string;
+    failures: number;
+    n: number;
+    failure_rate_pct: number;
+  } | null;
 }
 
 export function fetchObservability(): Promise<ObservabilitySummary> {

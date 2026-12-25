@@ -82,8 +82,39 @@ async def observability_summary(db: DB, user: CurrentUser) -> dict[str, Any]:
             )
         )
     ).mappings().all()
+    stage_dicts = [dict(row) for row in stages]
+    total_stage_runs = sum(int(s.get("n") or 0) for s in stage_dicts)
+    total_stage_failures = sum(int(s.get("failures") or 0) for s in stage_dicts)
+    stage_reliability_pct = (
+        round((max(0, total_stage_runs - total_stage_failures) / total_stage_runs) * 100, 1)
+        if total_stage_runs > 0
+        else None
+    )
+    top_failing_stage: dict[str, Any] | None = None
+    if total_stage_failures > 0:
+        failing_candidates: list[dict[str, Any]] = []
+        for s in stage_dicts:
+            failures = int(s.get("failures") or 0)
+            if failures <= 0:
+                continue
+            n = int(s.get("n") or 0)
+            failure_rate_pct = round((failures / n) * 100, 1) if n > 0 else 0.0
+            failing_candidates.append(
+                {
+                    "node_name": str(s.get("node_name") or ""),
+                    "failures": failures,
+                    "n": n,
+                    "failure_rate_pct": failure_rate_pct,
+                }
+            )
+        if failing_candidates:
+            failing_candidates.sort(
+                key=lambda item: (-item["failures"], -item["failure_rate_pct"], item["node_name"])
+            )
+            top_failing_stage = failing_candidates[0]
+
     return {
-        "stages": [dict(row) for row in stages],
+        "stages": stage_dicts,
         "runs": len(stats_rows),
         "refetch_count": refetch,
         "refetch_rate": round(refetch / len(stats_rows), 4) if stats_rows else None,
@@ -92,6 +123,10 @@ async def observability_summary(db: DB, user: CurrentUser) -> dict[str, Any]:
         "avg_same_ticker_share": round(sum(shares) / len(shares), 4) if shares else None,
         "accuracy": [dict(row) for row in accuracy],
         "empty": not stages and not stats_rows,
+        "total_stage_runs": total_stage_runs,
+        "total_stage_failures": total_stage_failures,
+        "stage_reliability_pct": stage_reliability_pct,
+        "top_failing_stage": top_failing_stage,
     }
 
 

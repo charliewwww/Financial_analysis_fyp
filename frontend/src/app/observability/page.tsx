@@ -273,6 +273,85 @@ function num(value: number | null | undefined, digits = 1): string {
   return value.toFixed(digits);
 }
 
+type StageReliabilityTone = "emerald" | "gold" | "rose";
+
+interface TopFailingStageInfo {
+  node_name: string;
+  failures: number;
+  n: number;
+  failure_rate_pct: number;
+}
+
+function formatCompactPct(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+}
+
+function resolveStageReliabilityPct(summary: ObservabilitySummary): number | null {
+  if (
+    typeof summary.stage_reliability_pct === "number" &&
+    Number.isFinite(summary.stage_reliability_pct)
+  ) {
+    return Math.max(0, Math.min(100, Math.round(summary.stage_reliability_pct * 10) / 10));
+  }
+  const totalRuns =
+    typeof summary.total_stage_runs === "number" && Number.isFinite(summary.total_stage_runs)
+      ? Math.max(0, summary.total_stage_runs)
+      : summary.stages.reduce((sum, s) => sum + Math.max(0, s.n ?? 0), 0);
+  if (totalRuns <= 0) return null;
+  const totalFailures =
+    typeof summary.total_stage_failures === "number" &&
+    Number.isFinite(summary.total_stage_failures)
+      ? Math.max(0, summary.total_stage_failures)
+      : summary.stages.reduce((sum, s) => sum + Math.max(0, s.failures ?? 0), 0);
+  return Math.round((Math.max(0, totalRuns - totalFailures) / totalRuns) * 1000) / 10;
+}
+
+function stageReliabilityToneFor(pct: number): StageReliabilityTone {
+  if (pct >= 95) return "emerald";
+  if (pct >= 85) return "gold";
+  return "rose";
+}
+
+function resolveTopFailingStage(summary: ObservabilitySummary): TopFailingStageInfo | null {
+  const provided = summary.top_failing_stage;
+  if (provided && provided.node_name && provided.failures > 0) {
+    const rate = Number.isFinite(provided.failure_rate_pct)
+      ? Math.round(provided.failure_rate_pct * 10) / 10
+      : provided.n > 0
+        ? Math.round((provided.failures / provided.n) * 1000) / 10
+        : 0;
+    return {
+      node_name: provided.node_name,
+      failures: provided.failures,
+      n: provided.n,
+      failure_rate_pct: rate,
+    };
+  }
+  const candidates: TopFailingStageInfo[] = [];
+  for (const stage of summary.stages) {
+    const failures = Math.max(0, stage.failures ?? 0);
+    if (failures <= 0) continue;
+    const n = Math.max(0, stage.n ?? 0);
+    const failure_rate_pct = n > 0 ? Math.round((failures / n) * 1000) / 10 : 0;
+    candidates.push({
+      node_name: stage.node_name,
+      failures,
+      n,
+      failure_rate_pct,
+    });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    if (b.failures !== a.failures) return b.failures - a.failures;
+    if (b.failure_rate_pct !== a.failure_rate_pct) {
+      return b.failure_rate_pct - a.failure_rate_pct;
+    }
+    return a.node_name.localeCompare(b.node_name);
+  });
+  return candidates[0] ?? null;
+}
+
 function hitRateVisual(pct: number | null): {
   barColor: string;
   fgColor: string;
@@ -921,6 +1000,10 @@ export default function ObservabilityPage() {
   const totalAvgDuration = stages.reduce((sum, s) => sum + (s.avg_seconds ?? 0), 0);
   const totalSlotWaitMs = stages.reduce((sum, s) => sum + (s.avg_slot_wait_ms ?? 0), 0);
   const totalFailures = stages.reduce((sum, s) => sum + (s.failures ?? 0), 0);
+  const stageReliabilityPct = resolveStageReliabilityPct(data);
+  const stageReliabilityTone =
+    stageReliabilityPct != null ? stageReliabilityToneFor(stageReliabilityPct) : null;
+  const topFailingStage = resolveTopFailingStage(data);
 
   let bottleneckNode: string | null = null;
   if (maxStageSeconds > 0) {
@@ -1167,6 +1250,45 @@ export default function ObservabilityPage() {
           <p className="mt-1.5 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
             Live pipeline health, stage latency, and retrieval telemetry.
           </p>
+          {stageReliabilityPct != null || topFailingStage != null ? (
+            <div className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              {stageReliabilityPct != null && stageReliabilityTone != null ? (
+                <span
+                  data-testid="observability-stage-reliability-pill"
+                  data-tone={stageReliabilityTone}
+                  className={cn(
+                    "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold tabular-nums",
+                    stageReliabilityTone === "emerald"
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                      : stageReliabilityTone === "gold"
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200",
+                  )}
+                >
+                  {stageReliabilityTone === "emerald" ? (
+                    <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{formatCompactPct(stageReliabilityPct)} stage reliability</span>
+                </span>
+              ) : null}
+              {topFailingStage != null ? (
+                <span
+                  data-testid="observability-top-failing-stage-pill"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-rose-300 bg-rose-50 px-2.5 py-0.5 text-xs font-bold tabular-nums text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+                >
+                  <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    Top failing stage: {formatStageLabel(topFailingStage.node_name)} (
+                    {topFailingStage.failures.toLocaleString("en-US")}/
+                    {topFailingStage.n.toLocaleString("en-US")} ·{" "}
+                    {formatCompactPct(topFailingStage.failure_rate_pct)})
+                  </span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
