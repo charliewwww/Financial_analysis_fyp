@@ -24,6 +24,9 @@ import time as _time
 import random as _random
 from contextlib import contextmanager
 from dataclasses import dataclass
+from urllib.parse import urlparse
+
+import httpx
 from config.settings import (
     LLM_API_KEY, LLM_BASE_URL, REASONING_MODEL, FAST_MODEL, LLM_PROVIDER,
     LANGFUSE_ENABLED, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_HOST,
@@ -576,16 +579,35 @@ def _retry_delay(attempt: int, exc: Exception | None = None) -> float:
 # ── Health check ──────────────────────────────────────────────────
 
 _HEALTH_CACHE_TTL = 30.0
+_HEALTH_NEGATIVE_CACHE_TTL = 10.0
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
 _health_cache_lock = threading.Lock()
 _health_cache: dict[tuple[str, str, str], float] = {}
+_health_error_cache: dict[tuple[str, str, str], tuple[float, str]] = {}
 _health_cache_client_id: dict[tuple[str, str, str], int] = {}
 
 
+def _health_probe_timeout(base_url: str, total_timeout: float) -> httpx.Timeout:
+    """Return an httpx.Timeout with a tight TCP connect cap for loopback hosts.
+
+    On Windows, connecting to a stopped localhost port hits a ~2s TCP SYN
+    retransmission timeout unless the connect phase is capped tightly.
+    """
+    total = float(total_timeout)
+    host = (urlparse(str(base_url or "")).hostname or "").lower()
+    connect_cap = 0.75 if host in _LOOPBACK_HOSTS else 3.0
+    return httpx.Timeout(total, connect=min(total, connect_cap))
+
+
 def clear_llm_health_cache() -> None:
-    """Clear the thread-safe LLM health check TTL cache (primarily for tests)."""
+    """Clear the thread-safe LLM health check positive & negative TTL caches."""
     with _health_cache_lock:
         _health_cache.clear()
+        _health_error_cache.clear()
         _health_cache_client_id.clear()
+
+
+clear_health_cache = clear_llm_health_cache
 
 
 class LLMHealthCheckError(Exception):
@@ -594,7 +616,7 @@ class LLMHealthCheckError(Exception):
 
 
 def check_llm_health(
-    timeout: int = 15,
+    timeout: int | float = 15,
     *,
     api_key: str = "",
     base_url: str = "",
@@ -611,8 +633,9 @@ def check_llm_health(
     Respects per-request BYO credentials (api_key/base_url/model), avoids
     acquiring the global inference semaphore (preventing slot deadlocks while
     analyst jobs are active), disables OpenAI SDK automatic retry/backoff loops
-    (``max_retries=0``) so connection-refused errors fail fast (<50ms), and
-    caches healthy responses for 30s unless ``force=True``.
+    (``max_retries=0``) with a fast loopback connect timeout (0.75s loopback /
+    3.0s remote), caches healthy responses for 30s, and caches failures for
+    10s unless ``force=True``.
 
     Returns True if healthy. Raises LLMHealthCheckError if not.
     """
@@ -634,21 +657,24 @@ def check_llm_health(
 
     client_cls_id = id(OpenAI)
     if not force:
+        now_mono = _time.monotonic()
         with _health_cache_lock:
             cached_ts = _health_cache.get(cache_key)
+            cached_err = _health_error_cache.get(cache_key)
             cached_cls_id = _health_cache_client_id.get(cache_key)
-        if (
-            cached_ts is not None
-            and (cached_cls_id is None or cached_cls_id == client_cls_id)
-            and (_time.monotonic() - cached_ts) < _HEALTH_CACHE_TTL
-        ):
-            return True
+        if cached_cls_id is None or cached_cls_id == client_cls_id:
+            if cached_ts is not None and (now_mono - cached_ts) < _HEALTH_CACHE_TTL:
+                return True
+            if cached_err is not None:
+                err_ts, err_msg = cached_err
+                if (now_mono - err_ts) < _HEALTH_NEGATIVE_CACHE_TTL:
+                    raise LLMHealthCheckError(err_msg)
 
     try:
         client = OpenAI(
             api_key=effective_api_key,
             base_url=effective_base_url,
-            timeout=timeout,
+            timeout=_health_probe_timeout(effective_base_url, timeout),
             max_retries=0,
         )
         # GLM-4.7-Flash (and similar reasoning models) consume "reasoning
@@ -678,9 +704,6 @@ def check_llm_health(
             choices = getattr(response, "choices", None) or []
             content = (choices[0].message.content or "").strip() if choices else ""
         if not content:
-            with _health_cache_lock:
-                _health_cache.pop(cache_key, None)
-                _health_cache_client_id.pop(cache_key, None)
             raise LLMHealthCheckError(
                 f"LLM returned empty response during health check.\n"
                 f"  Provider: {effective_provider} | Model: {effective_model}\n"
@@ -689,25 +712,29 @@ def check_llm_health(
             )
         with _health_cache_lock:
             _health_cache[cache_key] = _time.monotonic()
+            _health_error_cache.pop(cache_key, None)
             _health_cache_client_id[cache_key] = client_cls_id
         logger.info("LLM health check passed (%s via %s)", effective_model, effective_provider)
         return True
-    except LLMHealthCheckError:
+    except LLMHealthCheckError as err:
         with _health_cache_lock:
             _health_cache.pop(cache_key, None)
-            _health_cache_client_id.pop(cache_key, None)
+            _health_error_cache[cache_key] = (_time.monotonic(), str(err))
+            _health_cache_client_id[cache_key] = client_cls_id
         raise
     except Exception as e:
-        with _health_cache_lock:
-            _health_cache.pop(cache_key, None)
-            _health_cache_client_id.pop(cache_key, None)
         classified = classify_llm_error(e)
-        raise LLMHealthCheckError(
+        err_msg = (
             f"Cannot reach LLM at {effective_base_url}.\n"
             f"  Provider: {effective_provider} | Model: {effective_model}\n"
             f"  Error: {e}\n"
             f"  Hint: {classified['hint']}"
-        ) from e
+        )
+        with _health_cache_lock:
+            _health_cache.pop(cache_key, None)
+            _health_error_cache[cache_key] = (_time.monotonic(), err_msg)
+            _health_cache_client_id[cache_key] = client_cls_id
+        raise LLMHealthCheckError(err_msg) from e
 
 
 # ── Main LLM call ─────────────────────────────────────────────────

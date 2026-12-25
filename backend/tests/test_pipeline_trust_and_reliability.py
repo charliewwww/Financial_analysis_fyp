@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
@@ -32,6 +33,7 @@ from agents.llm_client import (
     LLMHealthCheckError,
     check_llm_health,
     classify_llm_error,
+    clear_health_cache,
     clear_llm_health_cache,
 )
 from app.api.routes import pipeline as pipeline_routes
@@ -248,7 +250,7 @@ class TestCheckLlmHealthHardening:
         mock_openai_cls.assert_called_once_with(
             api_key="sk-byo-secret",
             base_url="https://custom.provider.example/v1",
-            timeout=7,
+            timeout=httpx.Timeout(7.0, connect=3.0),
             max_retries=0,
         )
         assert mock_client.chat.completions.create.call_args.kwargs["model"] == "custom/fast-v1"
@@ -313,7 +315,8 @@ class TestCheckLlmHealthHardening:
         assert check_llm_health() is True
         assert mock_client.chat.completions.create.call_count == 4
 
-        # 6. Failure on force=True evicts cache entry so next non-forced call retries network
+        # 6. Failure on force=True evicts positive cache & caches negative error for 10s,
+        # then once the 10s negative TTL expires, non-forced call retries network cleanly.
         mock_client.chat.completions.create.side_effect = RuntimeError("Connection refused")
         with pytest.raises(LLMHealthCheckError):
             check_llm_health(force=True)
@@ -321,6 +324,11 @@ class TestCheckLlmHealthHardening:
 
         mock_client.chat.completions.create.side_effect = None
         mock_client.chat.completions.create.return_value = _mock_chat_response("OK")
+        with pytest.raises(LLMHealthCheckError):
+            check_llm_health(force=False)
+        assert mock_client.chat.completions.create.call_count == 5
+
+        now[0] += 10.5
         assert check_llm_health(force=False) is True
         assert mock_client.chat.completions.create.call_count == 6
 
@@ -344,7 +352,7 @@ class TestCheckLlmHealthHardening:
         mock_openai_cls.assert_called_once_with(
             api_key="ollama",
             base_url="http://localhost:11434/v1",
-            timeout=8,
+            timeout=httpx.Timeout(8.0, connect=0.75),
             max_retries=0,
         )
 
@@ -455,6 +463,198 @@ class TestCheckLlmHealthHardening:
         assert attempts == 1
         assert elapsed_ms < 500
         assert classify_llm_error(exc_info.value)["category"] == "provider_offline"
+
+    @patch("agents.llm_client.OpenAI")
+    def test_fast_connect_timeout_for_loopback_and_remote_hosts(
+        self,
+        mock_openai_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Loopback hosts cap TCP connect timeout <= 0.75s; remote hosts cap <= 3.0s."""
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "sk-timeout-test")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = _mock_chat_response("OK")
+        mock_openai_cls.return_value = mock_client
+
+        for loopback_url in (
+            "http://127.0.0.1:11434/v1",
+            "http://localhost:11434/v1",
+            "http://[::1]:11434/v1",
+            "http://0.0.0.0:11434/v1",
+        ):
+            mock_openai_cls.reset_mock()
+            assert check_llm_health(timeout=15, base_url=loopback_url, force=True) is True
+            passed_timeout = mock_openai_cls.call_args.kwargs["timeout"]
+            assert isinstance(passed_timeout, httpx.Timeout)
+            assert passed_timeout.connect is not None and passed_timeout.connect <= 0.75
+            assert passed_timeout.connect == pytest.approx(0.75)
+            assert passed_timeout.read == pytest.approx(15.0)
+
+        # Remote cloud endpoints receive connect cap <= 3.0s
+        for remote_url in (
+            "https://openrouter.ai/api/v1",
+            "https://api.openai.com/v1",
+        ):
+            mock_openai_cls.reset_mock()
+            assert check_llm_health(timeout=15, base_url=remote_url, force=True) is True
+            passed_timeout = mock_openai_cls.call_args.kwargs["timeout"]
+            assert isinstance(passed_timeout, httpx.Timeout)
+            assert passed_timeout.connect is not None and passed_timeout.connect <= 3.0
+            assert passed_timeout.connect == pytest.approx(3.0)
+            assert passed_timeout.read == pytest.approx(15.0)
+
+        # Respects tighter caller total_timeout below cap
+        assert llm_client._health_probe_timeout("http://127.0.0.1:11434/v1", 0.4).connect == pytest.approx(0.4)
+        assert llm_client._health_probe_timeout("https://openrouter.ai/api/v1", 1.5).connect == pytest.approx(1.5)
+
+    @patch("agents.llm_client.OpenAI")
+    def test_negative_health_cache_short_circuits_failures_within_10s(
+        self,
+        mock_openai_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Offline failures are cached for 10s so non-forced polls fail in <1ms without re-probing."""
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        now = [5000.0]
+        monkeypatch.setattr(llm_client._time, "monotonic", lambda: now[0])
+
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.side_effect = ConnectionRefusedError(
+            "[WinError 10061] Connection refused"
+        )
+        mock_openai_cls.return_value = mock_client
+
+        # 1. Cold failure invokes OpenAI once and stores error in negative cache
+        with pytest.raises(LLMHealthCheckError) as first_err:
+            check_llm_health(timeout=8, force=False)
+        assert mock_openai_cls.call_count == 1
+        assert classify_llm_error(first_err.value)["category"] == "provider_offline"
+
+        # 2. Second non-forced call within 10s raises cached error without instantiating OpenAI
+        now[0] += 4.5
+        with pytest.raises(LLMHealthCheckError) as second_err:
+            check_llm_health(timeout=8, force=False)
+        assert mock_openai_cls.call_count == 1
+        assert str(second_err.value) == str(first_err.value)
+        assert classify_llm_error(second_err.value)["category"] == "provider_offline"
+
+        # 3. Past 10s negative TTL -> performs fresh network probe
+        now[0] += 6.0  # total elapsed 10.5s >= 10.0s
+        with pytest.raises(LLMHealthCheckError):
+            check_llm_health(timeout=8, force=False)
+        assert mock_openai_cls.call_count == 2
+
+    @patch("agents.llm_client.OpenAI")
+    def test_force_true_bypasses_negative_cache_and_recovers_immediately(
+        self,
+        mock_openai_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """check_llm_health(force=True) bypasses 10s negative cache and succeeds when engine returns."""
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        now = [6000.0]
+        monkeypatch.setattr(llm_client._time, "monotonic", lambda: now[0])
+
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.side_effect = ConnectionRefusedError("Connection refused")
+        mock_openai_cls.return_value = mock_client
+
+        with pytest.raises(LLMHealthCheckError):
+            check_llm_health(timeout=8, force=False)
+        assert mock_openai_cls.call_count == 1
+
+        # Engine comes back online within the 10s window
+        mock_client.chat.completions.create.side_effect = None
+        mock_client.chat.completions.create.return_value = _mock_chat_response("OK")
+        now[0] += 2.0
+
+        # Non-forced call still returns cached failure without probing
+        with pytest.raises(LLMHealthCheckError):
+            check_llm_health(timeout=8, force=False)
+        assert mock_openai_cls.call_count == 1
+
+        # force=True bypasses negative cache, succeeds immediately, and promotes positive cache
+        assert check_llm_health(timeout=8, force=True) is True
+        assert mock_openai_cls.call_count == 2
+
+        # Next non-forced call hits positive cache (no extra OpenAI call)
+        now[0] += 1.0
+        assert check_llm_health(timeout=8, force=False) is True
+        assert mock_openai_cls.call_count == 2
+
+    def test_clear_health_cache_and_monkeypatched_openai_invalidate_negative_cache(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Both clear_health_cache() and swapping OpenAI invalidate negative health cache entries."""
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        now = [7000.0]
+        monkeypatch.setattr(llm_client._time, "monotonic", lambda: now[0])
+
+        calls_a = 0
+        fail_a = True
+
+        class ClientA:
+            def __init__(self, **_kwargs: Any) -> None:
+                nonlocal calls_a
+                calls_a += 1
+                self.chat = MagicMock()
+                if fail_a:
+                    self.chat.completions.create.side_effect = ConnectionRefusedError("refused")
+                else:
+                    self.chat.completions.create.return_value = _mock_chat_response("OK")
+
+        monkeypatch.setattr(llm_client, "OpenAI", ClientA)
+
+        # Populate negative cache
+        with pytest.raises(LLMHealthCheckError):
+            check_llm_health(timeout=8, force=False)
+        assert calls_a == 1
+        assert len(llm_client._health_error_cache) == 1
+
+        # 1. clear_health_cache() clears _health_error_cache so next call probes live
+        fail_a = False
+        clear_health_cache()
+        assert llm_client._health_error_cache == {}
+        assert check_llm_health(timeout=8, force=False) is True
+        assert calls_a == 2
+
+        # Re-populate negative cache with ClientA failing again
+        fail_a = True
+        with pytest.raises(LLMHealthCheckError):
+            check_llm_health(timeout=8, force=True)
+        assert calls_a == 3
+        assert len(llm_client._health_error_cache) == 1
+
+        # 2. Monkeypatching OpenAI to a new class invalidates negative cache automatically
+        calls_b = 0
+
+        class ClientB:
+            def __init__(self, **_kwargs: Any) -> None:
+                nonlocal calls_b
+                calls_b += 1
+                self.chat = MagicMock()
+                self.chat.completions.create.return_value = _mock_chat_response("OK")
+
+        monkeypatch.setattr(llm_client, "OpenAI", ClientB)
+        now[0] += 1.0
+        assert check_llm_health(timeout=8, force=False) is True
+        assert calls_b == 1
 
 
 # ══════════════════════════════════════════════════════════════════

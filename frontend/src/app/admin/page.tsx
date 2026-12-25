@@ -5,19 +5,19 @@ const SECTIONS = [
   {
     href: "/admin/access",
     title: "Access management",
-    blurb: "Approve waitlisted people, manage invites, and suspend accounts.",
+    blurb: "Approve waitlists, invites, and user accounts.",
     icon: Users,
   },
   {
     href: "/admin/pipeline",
     title: "Pipeline",
-    blurb: "Trigger a sector run and watch the LangGraph stream live.",
+    blurb: "Trigger sector runs and watch live streams.",
     icon: Workflow,
   },
   {
     href: "/admin/system",
     title: "System health",
-    blurb: "LLM provider, vector store, and external API configuration.",
+    blurb: "LLM provider, vector store, and API status.",
     icon: Activity,
   },
 ] as const;
@@ -36,7 +36,7 @@ const RELATED_TOOLS = [
 export default function AdminHome() {
   return (
     <div className="min-w-0 max-w-full space-y-6">
-      <header className="min-w-0">
+      <header className="min-w-0 max-w-full">
         <div className="al-eyebrow">Operator console</div>
         <h1 className="font-heading text-2xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
           Admin
@@ -45,8 +45,7 @@ export default function AdminHome() {
           className="mt-1 text-sm"
           style={{ color: "var(--al-on-surface-muted)" }}
         >
-          Tools that are intentionally hidden from normal users. Everything
-          here is read-mostly, but actions taken affect production data.
+          Operator console for access, pipeline, and health.
         </p>
       </header>
 

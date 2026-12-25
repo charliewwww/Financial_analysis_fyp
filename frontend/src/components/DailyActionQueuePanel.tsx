@@ -40,7 +40,7 @@ import {
   openEvidenceChat,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
-import { stripCitationTags } from "@/lib/citations";
+import { sanitizeThesisPreview } from "@/lib/citations";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   computeDisciplineStreak,
@@ -842,13 +842,15 @@ function rankTopSetupCandidates(
     );
     const leadCard = leadPool[0] ?? sorted[0];
 
-    const rawThesis =
-      (leadCard.one_line?.trim() ? leadCard.one_line : null) ??
-      leadPool.find((c) => c.one_line?.trim())?.one_line ??
-      deskCards.find((c) => c.one_line?.trim())?.one_line ??
-      "";
     const thesisPreview =
-      stripCitationTags(rawThesis) || "4-analyst consensus read ready.";
+      sanitizeThesisPreview(
+        leadCard.one_line,
+        ...leadPool.map((c) => c.one_line),
+        ...deskCards.map((c) => c.one_line),
+        leadCard.key_catalyst,
+        ...leadPool.map((c) => c.key_catalyst),
+        ...deskCards.map((c) => c.key_catalyst),
+      ) || "4-analyst consensus read ready.";
 
     candidates.push({
       ticker,
@@ -975,7 +977,7 @@ export function buildDailyQueueSetupNoteSummary(
       ? `${evidPart} ${deskPart}`
       : evidPart || deskPart;
 
-  const cleanThesis = stripCitationTags(setup.thesisPreview ?? "")
+  const cleanThesis = sanitizeThesisPreview(setup.thesisPreview ?? "")
     .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -1077,7 +1079,7 @@ export function buildStep2AskChatPrompt(setup: {
 
   const basePrompt = `Challenge the ${signal} setup on ${ticker}: what is the cleanest entry trigger, primary invalidation risk, and position-sizing caveat today?`;
 
-  const cleanThesis = stripCitationTags(setup.thesisPreview ?? "")
+  const cleanThesis = sanitizeThesisPreview(setup.thesisPreview ?? "")
     .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();

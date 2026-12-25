@@ -45,6 +45,7 @@ import {
 } from "lucide-react";
 
 import * as api from "@/lib/api";
+import { sanitizeThesisPreview } from "@/lib/citations";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
@@ -5639,7 +5640,10 @@ function QuoteLine({
         spotPrice={row.price}
         changePct={row.change_1d_pct}
         thesis={
-          desk?.latestCard?.one_line || desk?.latestCard?.key_catalyst || null
+          sanitizeThesisPreview(
+            desk?.latestCard?.one_line,
+            desk?.latestCard?.key_catalyst,
+          ) || null
         }
         deskSummary={formatDeskSummary(desk)}
         className="block min-w-0 flex-1"

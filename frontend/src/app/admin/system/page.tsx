@@ -1,19 +1,29 @@
 "use client";
 
 import * as React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, RotateCw, X } from "lucide-react";
 
+import { PipelineTrustBar } from "@/components/PipelineTrustBar";
 import { ErrorState } from "@/components/StateMessage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { fetchSystemHealth, type SystemHealth } from "@/lib/api";
+import * as api from "@/lib/api";
+import type { SystemHealth } from "@/lib/api";
 import { playDeskSound } from "@/lib/desk-audio";
 import { formatClock } from "@/lib/format";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
+
+function hasApiExport(name: keyof typeof api): boolean {
+  try {
+    return typeof api[name] === "function";
+  } catch {
+    return false;
+  }
+}
 
 const EDITORIAL_CARD_CLASS =
   "min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white shadow-[var(--al-shadow-premium)] ring-0 dark:bg-[#161e2e]";
@@ -82,10 +92,14 @@ function StatusBadge({
 }
 
 export default function SystemHealthPage() {
+  const queryClient = useQueryClient();
+  const canMountPipelineTrustBar =
+    hasApiExport("fetchPipelineTrust") && hasApiExport("fetchPipelineHealth");
+
   const { data, error, isLoading, isError, isFetching, dataUpdatedAt, refetch } =
     useQuery({
       queryKey: ["system", "health"],
-      queryFn: fetchSystemHealth,
+      queryFn: () => api.fetchSystemHealth(),
       refetchInterval: 30_000,
     });
 
@@ -107,6 +121,10 @@ export default function SystemHealthPage() {
   const handleRefresh = () => {
     playDeskSound("tick");
     void refetch();
+    if (canMountPipelineTrustBar) {
+      void queryClient.invalidateQueries({ queryKey: ["pipeline-trust"] });
+      void queryClient.invalidateQueries({ queryKey: ["pipeline-health"] });
+    }
   };
 
   const handleCopyHealth = async () => {
@@ -137,8 +155,8 @@ export default function SystemHealthPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
+    <div className="min-w-0 max-w-full space-y-6">
+      <header className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="al-eyebrow">Operator console</div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -157,8 +175,8 @@ export default function SystemHealthPage() {
             className="text-sm"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            Live snapshot of LLM provider, vector store, and external API
-            configuration. Auto-refreshes every 30s.
+            <span>Live LLM, vector store, and API readiness.</span>{" "}
+            <span className="tabular-nums">Auto-refreshes every 30s.</span>
             {dataUpdatedAt ? (
               <span aria-live="polite" className="tabular-nums">
                 {" "}
@@ -227,6 +245,10 @@ export default function SystemHealthPage() {
           ) : null}
         </div>
       </header>
+
+      {canMountPipelineTrustBar ? (
+        <PipelineTrustBar compact showTelemetryLink />
+      ) : null}
 
       {isLoading ? (
         <div

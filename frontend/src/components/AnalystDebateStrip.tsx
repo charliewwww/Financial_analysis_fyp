@@ -24,7 +24,7 @@ import {
 
 import { Pill, type PillVariant } from "@/components/primitives";
 import { openEvidenceChat } from "@/lib/chat-events";
-import { stripCitationTags } from "@/lib/citations";
+import { sanitizeThesisPreview, stripCitationTags } from "@/lib/citations";
 import { playDeskSound } from "@/lib/desk-audio";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
@@ -39,6 +39,7 @@ export interface AnalystDebateItem {
   signal: string;
   conviction?: number | null;
   one_line?: string | null;
+  key_catalyst?: string | null;
   card_id?: number | null;
 }
 
@@ -134,6 +135,18 @@ function formatDeskCompact(analyst: AnalystDebateItem): string {
   return hasConv ? `${desk} (${numericConviction(analyst.conviction)}/5)` : desk;
 }
 
+function unquoteText(raw: string | null | undefined): string {
+  return (raw ?? "")
+    .trim()
+    .replace(/^["“”']+/, "")
+    .replace(/["“”']+$/, "")
+    .trim();
+}
+
+function resolveAnalystThesis(analyst: AnalystDebateItem): string {
+  return sanitizeThesisPreview(analyst.one_line, analyst.key_catalyst);
+}
+
 function pickStrongestOverall(
   analysts: AnalystDebateItem[],
 ): AnalystDebateItem | null {
@@ -144,7 +157,7 @@ function pickStrongestOverall(
     const hasConv =
       typeof analyst.conviction === "number" && Number.isFinite(analyst.conviction);
     const conv = hasConv ? numericConviction(analyst.conviction) : -1;
-    const hasThesis = Boolean(collapseWhitespace(stripCitationTags(analyst.one_line)));
+    const hasThesis = Boolean(resolveAnalystThesis(analyst));
     if (
       best === null ||
       conv > bestConv ||
@@ -193,7 +206,7 @@ function pickStrongestBySignal(
     const hasConv =
       typeof analyst.conviction === "number" && Number.isFinite(analyst.conviction);
     const conv = hasConv ? numericConviction(analyst.conviction) : -1;
-    const hasThesis = Boolean(stripCitationTags(analyst.one_line));
+    const hasThesis = Boolean(resolveAnalystThesis(analyst));
     if (
       best === null ||
       conv > bestConv ||
@@ -220,8 +233,14 @@ function formatClashHeader(
     : `${prefix} · ${deskLabel}`;
 }
 
-function formatClashQuote(raw: string | null | undefined): string | null {
-  const cleaned = collapseWhitespace(stripCitationTags(raw))
+function formatClashQuote(
+  raw: string | null | undefined,
+  fallback?: string | null | undefined,
+): string | null {
+  const cleaned = sanitizeThesisPreview(
+    unquoteText(raw),
+    unquoteText(fallback),
+  )
     .replace(/^["“”']+/, "")
     .replace(/["“”']+$/, "")
     .trim();
@@ -238,7 +257,7 @@ function ClashCaseSide({
   const isBull = side === "bull";
   const Icon = isBull ? TrendingUp : TrendingDown;
   const header = formatClashHeader(side, analyst);
-  const quote = formatClashQuote(analyst.one_line);
+  const quote = formatClashQuote(analyst.one_line, analyst.key_catalyst);
   const hasLink = analyst.card_id != null;
 
   const sideClass = cn(
@@ -603,9 +622,11 @@ export function buildAnalystDebateMarkdown(
 
   if (topBull && topBear) {
     const bullQuote =
-      formatClashQuote(topBull.one_line) ?? "No concise thesis headline provided.";
+      formatClashQuote(topBull.one_line, topBull.key_catalyst) ??
+      "No concise thesis headline provided.";
     const bearQuote =
-      formatClashQuote(topBear.one_line) ?? "No concise thesis headline provided.";
+      formatClashQuote(topBear.one_line, topBear.key_catalyst) ??
+      "No concise thesis headline provided.";
     lines.push("");
     lines.push("## Bull vs Bear Clash");
     lines.push("");
@@ -623,8 +644,7 @@ export function buildAnalystDebateMarkdown(
       typeof analyst.conviction === "number" && Number.isFinite(analyst.conviction);
     const convText = hasConv ? `, ${numericConviction(analyst.conviction)}/5` : "";
     const cleanOneLine =
-      collapseWhitespace(stripCitationTags(analyst.one_line)) ||
-      "No thesis summary provided.";
+      resolveAnalystThesis(analyst) || "No thesis summary provided.";
     lines.push(`- **${agentName}** (${sig}${convText}): ${cleanOneLine}`);
   }
 
@@ -691,7 +711,7 @@ export function buildAnalystDebateNoteSummary(
         : [lead, ...analysts];
     for (const candidate of preferredOrder) {
       if (!candidate) continue;
-      const cleaned = collapseWhitespace(stripCitationTags(candidate.one_line));
+      const cleaned = resolveAnalystThesis(candidate);
       if (cleaned) {
         fallbackThesis = cleaned;
         break;
@@ -1185,6 +1205,7 @@ export function AnalystDebateStrip({
             !isStandardRoleName &&
             role.shortRole !== "Specialist" &&
             Boolean(analyst.agent_name.trim());
+          const cleanThesis = resolveAnalystThesis(analyst);
 
           const cardBody = (
             <div className="flex h-full flex-col justify-between gap-3">
@@ -1241,12 +1262,12 @@ export function AnalystDebateStrip({
                 <p
                   className={cn(
                     "mt-2.5 line-clamp-3 text-xs leading-relaxed",
-                    analyst.one_line?.trim()
+                    cleanThesis
                       ? "text-[var(--al-on-surface)]"
                       : "italic text-[var(--al-on-surface-muted)]",
                   )}
                 >
-                  {analyst.one_line?.trim() || "No thesis summary provided for this pass."}
+                  {cleanThesis || "No thesis summary provided for this pass."}
                 </p>
               </div>
 

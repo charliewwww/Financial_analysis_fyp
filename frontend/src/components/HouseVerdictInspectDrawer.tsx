@@ -22,7 +22,7 @@ import {
 
 import * as api from "@/lib/api";
 import { openEvidenceChat } from "@/lib/chat-events";
-import { stripCitationTags } from "@/lib/citations";
+import { sanitizeThesisPreview, stripCitationTags } from "@/lib/citations";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
@@ -77,6 +77,7 @@ interface AnalystSnapshotItem {
   stance?: string | null;
   conviction?: number | string | null;
   one_line?: string | null;
+  key_catalyst?: string | null;
 }
 
 export type ChiefVerdictWithSnapshot = ChiefVerdict & {
@@ -223,7 +224,7 @@ function normalizeAnalystVotes(
     const conviction = Number.isFinite(parsedConviction)
       ? Math.max(0, Math.min(5, Math.round(parsedConviction)))
       : null;
-    const oneLine = collapseWhitespace(stripCitationTags(asText(item.one_line)));
+    const oneLine = sanitizeThesisPreview(item.one_line, item.key_catalyst);
     return {
       key: `${item.agent_id ?? idx}-${name}`,
       name,
@@ -370,9 +371,7 @@ export function buildHouseVerdictAuditMarkdown(
     lines.push("");
   }
 
-  const cleanDecidingReason = collapseWhitespace(
-    stripCitationTags(verdict.deciding_reason),
-  );
+  const cleanDecidingReason = sanitizeThesisPreview(verdict.deciding_reason);
   lines.push("## Deciding Factor");
   lines.push("");
   lines.push(
@@ -380,7 +379,7 @@ export function buildHouseVerdictAuditMarkdown(
   );
   lines.push("");
 
-  const cleanSummary = collapseWhitespace(stripCitationTags(verdict.summary));
+  const cleanSummary = sanitizeThesisPreview(verdict.summary);
   if (cleanSummary) {
     lines.push("## Weighted Synthesis");
     lines.push("");
@@ -461,9 +460,10 @@ export function buildHouseVerdictNoteSummary(
   }
 
   const prefix = `[${parts.join(" · ")}]`;
-  const cleanBody =
-    collapseWhitespace(stripCitationTags(verdict.deciding_reason)) ||
-    collapseWhitespace(stripCitationTags(verdict.summary));
+  const cleanBody = sanitizeThesisPreview(
+    verdict.deciding_reason,
+    verdict.summary,
+  );
   const full = cleanBody ? `${prefix} ${cleanBody}` : prefix;
   return truncateToNoteLimit(full, TICKER_NOTE_MAX_LENGTH);
 }
@@ -642,8 +642,10 @@ export function HouseVerdictInspectDrawer({
   const verdictDate = formatVerdictDate(
     verdict?.generated_at || outcomeContext?.createdAt,
   );
-  const cleanDecidingReason = verdict ? stripCitationTags(verdict.deciding_reason) : "";
-  const cleanSummary = verdict ? stripCitationTags(verdict.summary) : "";
+  const cleanDecidingReason = verdict
+    ? sanitizeThesisPreview(verdict.deciding_reason)
+    : "";
+  const cleanSummary = verdict ? sanitizeThesisPreview(verdict.summary) : "";
   const cleanDissent = verdict ? stripCitationTags(verdict.dissent) : "";
   const cleanRiskAssessment = verdict ? stripCitationTags(verdict.risk_assessment) : "";
   const decisionDeskHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}`;

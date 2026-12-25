@@ -21,7 +21,7 @@ import {
 
 import * as api from "@/lib/api";
 import { openEvidenceChat } from "@/lib/chat-events";
-import { stripCitationTags } from "@/lib/citations";
+import { sanitizeThesisPreview, stripCitationTags } from "@/lib/citations";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { extractThesis } from "@/lib/parse-analysis";
@@ -138,6 +138,45 @@ function truncateToNoteLimit(
   return `${collapsed.slice(0, budget).trimEnd()}…`;
 }
 
+function extractSubstantiveAnalysisLines(
+  md: string | null | undefined,
+): string[] {
+  if (!md) return [];
+  const candidates: string[] = [];
+  const thesisBlock = md.match(/##\s*THESIS\s*\n+([\s\S]+?)(?:\n##|$)/i)?.[1];
+  if (thesisBlock) {
+    for (const line of thesisBlock.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed) candidates.push(trimmed);
+    }
+  }
+  for (const line of md.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^#{1,6}\s/.test(trimmed)) continue;
+    candidates.push(trimmed);
+    if (candidates.length >= 12) break;
+  }
+  return candidates;
+}
+
+function stripStrayLeadingAsterisks(raw: string): string {
+  return raw.replace(/^\*+(?=[A-Za-z0-9\u4e00-\u9fff][^*\n]*[:=])/, "");
+}
+
+function resolveSignalCardThesis(
+  card: Pick<SignalCard, "analysis_text" | "one_line" | "key_catalyst">,
+): string {
+  const extracted = stripStrayLeadingAsterisks(
+    extractThesis(card.analysis_text ?? ""),
+  );
+  return sanitizeThesisPreview(
+    extracted,
+    card.one_line,
+    ...extractSubstantiveAnalysisLines(card.analysis_text),
+    card.key_catalyst,
+  );
+}
+
 /**
  * Pure helper generating a crisp single-line private ticker note from a SignalCard
  * capped strictly at `TICKER_NOTE_MAX_LENGTH` (200 chars), cleanly truncated with `…`.
@@ -169,11 +208,7 @@ export function buildSignalInspectNoteSummary(
   }
 
   const prefix = `[${parts.join(" · ")}]`;
-  const rawThesis =
-    extractThesis(card.analysis_text ?? "") ||
-    asText(card.one_line) ||
-    asText(card.key_catalyst);
-  const cleanBody = collapseWhitespace(stripCitationTags(rawThesis));
+  const cleanBody = resolveSignalCardThesis(card);
   const full = cleanBody ? `${prefix} ${cleanBody}` : prefix;
   return truncateToNoteLimit(full, TICKER_NOTE_MAX_LENGTH);
 }
@@ -417,8 +452,7 @@ export function SignalQuickInspectDrawer({
 
   const cleanThesis = React.useMemo(() => {
     if (!card) return "";
-    const raw = extractThesis(card.analysis_text ?? "") || card.one_line || "";
-    return stripCitationTags(raw);
+    return resolveSignalCardThesis(card);
   }, [card]);
 
   const topCitations = React.useMemo(

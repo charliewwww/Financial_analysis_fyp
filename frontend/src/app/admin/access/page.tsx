@@ -30,6 +30,12 @@ const btnGhost =
   "rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 disabled:opacity-50 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]";
 const btnDanger =
   "rounded-full border border-rose-500/40 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-50 dark:bg-[#2a1219] dark:text-rose-300 dark:hover:bg-[#3a1822]";
+const tabActive =
+  "inline-flex items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]";
+const tabInactive =
+  "inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]";
+
+type UserStatusFilter = "all" | "active" | "suspended" | "admins";
 
 export default function AdminAccessPage() {
   const qc = useQueryClient();
@@ -52,6 +58,7 @@ export default function AdminAccessPage() {
 
   const [email, setEmail] = React.useState("");
   const [role, setRole] = React.useState<"user" | "admin">("user");
+  const [userFilter, setUserFilter] = React.useState<UserStatusFilter>("all");
   const [error, setError] = React.useState<string | null>(null);
 
   const onError = (e: unknown) =>
@@ -127,23 +134,31 @@ export default function AdminAccessPage() {
   const people = users.data ?? [];
   const suspendedCount = people.filter((u) => u.status === "suspended").length;
   const activeCount = people.length - suspendedCount;
+  const adminCount = people.filter((u) => u.role === "admin").length;
+  const filteredPeople =
+    userFilter === "active"
+      ? people.filter((u) => u.status !== "suspended")
+      : userFilter === "suspended"
+        ? people.filter((u) => u.status === "suspended")
+        : userFilter === "admins"
+          ? people.filter((u) => u.role === "admin")
+          : people;
 
   return (
     <div className="min-w-0 max-w-full space-y-8">
-      <header className="min-w-0">
+      <header className="min-w-0 max-w-full">
         <div className="al-eyebrow">Operator console</div>
         <h1 className="font-heading text-2xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
           Access management
         </h1>
         <p className="mt-1 text-sm" style={mutedStyle}>
-          Approve people into the private beta, manage invites, and suspend
-          accounts. Changes take effect immediately.
+          Manage waitlists, invites, and account access.
         </p>
       </header>
 
       <div
         data-testid="admin-access-summary"
-        className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+        className="grid min-w-0 max-w-full grid-cols-1 gap-3 sm:grid-cols-3"
       >
         <div className={summaryTileClass}>
           <div className="al-eyebrow">Pending Waitlist</div>
@@ -151,7 +166,7 @@ export default function AdminAccessPage() {
             {pending.length}
           </div>
           <div className="mt-1 text-xs" style={mutedStyle}>
-            {pending.length === 0 ? "Queue clear" : "Awaiting operator review"}
+            {pending.length === 0 ? "Queue clear" : "Awaiting review"}
           </div>
         </div>
 
@@ -161,7 +176,7 @@ export default function AdminAccessPage() {
             {invited.length}
           </div>
           <div className="mt-1 text-xs" style={mutedStyle}>
-            Pre-approved access entries
+            Pre-approved invite entries
           </div>
         </div>
 
@@ -182,7 +197,7 @@ export default function AdminAccessPage() {
         <div
           data-testid="admin-access-error"
           role="alert"
-          className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:bg-[#2a1219] dark:text-rose-200"
+          className="flex min-w-0 max-w-full items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:bg-[#2a1219] dark:text-rose-200"
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
@@ -265,7 +280,7 @@ export default function AdminAccessPage() {
       <section className={sectionClass}>
         <div className="al-section-title text-base">Invited emails</div>
         <form
-          className="flex flex-col gap-2 sm:flex-row"
+          className="flex min-w-0 max-w-full flex-col gap-2 sm:flex-row"
           onSubmit={(e) => {
             e.preventDefault();
             const normalized = email.trim().toLowerCase();
@@ -342,7 +357,45 @@ export default function AdminAccessPage() {
 
       {/* ── Users ─────────────────────────────────────────────── */}
       <section className={sectionClass}>
-        <div className="al-section-title text-base">Users</div>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+          <div className="al-section-title text-base">Users</div>
+          <div
+            role="tablist"
+            aria-label="Filter users by status"
+            data-testid="admin-access-user-filters"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {(
+              [
+                { id: "all", label: "All", count: people.length },
+                { id: "active", label: "Active", count: activeCount },
+                { id: "suspended", label: "Suspended", count: suspendedCount },
+                { id: "admins", label: "Admins", count: adminCount },
+              ] as const
+            ).map((tab) => {
+              const isActive = userFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  data-testid={`admin-access-filter-${tab.id}`}
+                  onClick={() => {
+                    playDeskSound("tick");
+                    setUserFilter(tab.id);
+                  }}
+                  className={isActive ? tabActive : tabInactive}
+                >
+                  <span>{tab.label}</span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-80">
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
         {users.isLoading ? (
           <p className="text-sm" style={mutedStyle}>
             Loading…
@@ -351,9 +404,13 @@ export default function AdminAccessPage() {
           <p className="text-sm" style={mutedStyle}>
             No users have signed in yet.
           </p>
+        ) : filteredPeople.length === 0 ? (
+          <p className="text-sm" style={mutedStyle}>
+            No users match this filter.
+          </p>
         ) : (
           <ul className="divide-y divide-[var(--al-outline)]">
-            {people.map((u) => (
+            {filteredPeople.map((u) => (
               <li
                 key={u.email}
                 className="flex flex-wrap items-center justify-between gap-3 py-3"

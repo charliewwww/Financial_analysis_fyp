@@ -40,7 +40,7 @@ import {
 } from "lucide-react";
 
 import * as api from "@/lib/api";
-import { stripCitationTags } from "@/lib/citations";
+import { sanitizeThesisPreview } from "@/lib/citations";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { armTickerPlanAlerts, useLevelAlerts } from "@/lib/level-alerts-store";
@@ -638,25 +638,22 @@ export function buildCommuteBriefRows(
         ? Math.round((convictionSum / convictionCount) * 10) / 10
         : null;
 
-    const rawThesis =
-      (leadCard.one_line?.trim() ? leadCard.one_line : null) ??
-      rankedPool.find((c) => c.one_line?.trim())?.one_line ??
-      deskCards.find((c) => c.one_line?.trim())?.one_line ??
-      (leadCard.key_catalyst?.trim() ? leadCard.key_catalyst : null) ??
-      rankedPool.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
-      "";
-
     const cleanBottomLine =
-      stripCitationTags(rawThesis) || "4-desk consensus ready to inspect.";
+      sanitizeThesisPreview(
+        leadCard.one_line,
+        ...rankedPool.map((c) => c.one_line),
+        ...deskCards.map((c) => c.one_line),
+        leadCard.key_catalyst,
+        ...rankedPool.map((c) => c.key_catalyst),
+        ...deskCards.map((c) => c.key_catalyst),
+      ) || "4-desk consensus ready to inspect.";
 
-    const rawCatalyst =
-      (leadCard.key_catalyst?.trim() ? leadCard.key_catalyst : null) ??
-      rankedPool.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
-      deskCards.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
-      null;
-    const cleanCatalyst = rawCatalyst
-      ? stripCitationTags(rawCatalyst) || null
-      : null;
+    const cleanCatalyst =
+      sanitizeThesisPreview(
+        leadCard.key_catalyst,
+        ...rankedPool.map((c) => c.key_catalyst),
+        ...deskCards.map((c) => c.key_catalyst),
+      ) || null;
 
     const seenRowCardIds = new Set<number>();
     const orderedRowCards: SignalCard[] = [];
@@ -960,7 +957,10 @@ export function formatCommuteDigestText(
     const split = `${row.bullish}B/${row.neutral}H/${row.bearish}S`;
     const evid =
       row.avgEvidencePct != null ? `${row.avgEvidencePct}% evid.` : "—";
-    return `- ${row.ticker}${namePart}${marketTag}${movePart} · ${row.consensusSignal} · ${split} · ${evid} — ${row.bottomLine}`;
+    const safeBottomLine =
+      sanitizeThesisPreview(row.bottomLine, row.catalyst) ||
+      "4-desk consensus ready to inspect.";
+    return `- ${row.ticker}${namePart}${marketTag}${movePart} · ${row.consensusSignal} · ${split} · ${evid} — ${safeBottomLine}`;
   };
 
   if (options.activeFilter === "gaps") {
@@ -2509,9 +2509,7 @@ export function buildMorningPacketMarkdown(
         formatKeyLevelsCell(levels, row.market),
       );
       const rawWatchpoint =
-        stripCitationTags(row.catalyst) ||
-        stripCitationTags(row.bottomLine) ||
-        "—";
+        sanitizeThesisPreview(row.catalyst, row.bottomLine) || "—";
       const catalystCell = escapeMarkdownTableCell(rawWatchpoint);
 
       lines.push(
