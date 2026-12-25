@@ -1030,7 +1030,8 @@ describe("PerformancePage Calls row Inspect button", () => {
 
     renderWithProviders(<PerformancePage />);
 
-    // Apply an active ticker cross-filter (NVDA) first
+    // Expand Deep Analytics drawer and apply an active ticker cross-filter (NVDA) first
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     const attrSection = await screen.findByTestId("ticker-attribution-section");
     const nvdaAttrRow = within(attrSection).getByTestId("ticker-attribution-row-NVDA");
     fireEvent.click(within(nvdaAttrRow).getByRole("button"));

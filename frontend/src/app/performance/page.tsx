@@ -1446,11 +1446,13 @@ function buildHouseCallOutcomeContext(
   };
 }
 
+const DEFAULT_VISIBLE_CALLS = 10;
+
 const BENCHMARK_PROOF_METRICS = [
   {
     label: "Active Dir. Hit",
     value: "80.0%",
-    sub: "Active directional calls",
+    sub: "Directional calls",
   },
   {
     label: "Wilson 95% CI",
@@ -1460,7 +1462,7 @@ const BENCHMARK_PROOF_METRICS = [
   {
     label: "Binomial p-value",
     value: "p = 0.0139",
-    sub: "Statistically significant",
+    sub: "Significant",
   },
   {
     label: "Excess vs Index",
@@ -1470,12 +1472,12 @@ const BENCHMARK_PROOF_METRICS = [
   {
     label: "Citation Grounding",
     value: "98.8%",
-    sub: "Source-verified claims",
+    sub: "Source-verified",
   },
   {
     label: "Lookahead Leaks",
     value: "0/32",
-    sub: "Strict cutoff enforced",
+    sub: "Strict cutoff",
   },
 ] as const;
 
@@ -1528,10 +1530,10 @@ function buildPerformanceAuditLedger(
   data: PerformanceReportWithHorizon,
   market: MarketId,
   now: Date = new Date(),
+  callsOverride?: PerformanceCall[],
 ): PerformanceAuditLedger {
-  const resolvedCalls: AuditLedgerResolvedCall[] = (
-    data.calls as AuditablePerformanceCall[]
-  )
+  const sourceCalls = (callsOverride ?? data.calls) as AuditablePerformanceCall[];
+  const resolvedCalls: AuditLedgerResolvedCall[] = sourceCalls
     .filter(
       (call): call is AuditablePerformanceCall & { correct: boolean } =>
         typeof call.correct === "boolean",
@@ -1547,6 +1549,9 @@ function buildPerformanceAuditLedger(
       source: call.source,
     }));
 
+  const isFilteredOverride =
+    callsOverride != null && callsOverride.length !== data.calls.length;
+
   return {
     exported_at: now.toISOString(),
     market,
@@ -1555,8 +1560,12 @@ function buildPerformanceAuditLedger(
       hit_rate: data.hit_rate ?? null,
       avg_followed_return_pct: data.avg_followed_return_pct ?? null,
       avg_excess_return_pct: data.avg_excess_followed_pct ?? null,
-      n_total: data.counts?.calls ?? data.calls.length,
-      n_scored: data.counts?.scored ?? resolvedCalls.length,
+      n_total: isFilteredOverride
+        ? sourceCalls.length
+        : (data.counts?.calls ?? data.calls.length),
+      n_scored: isFilteredOverride
+        ? resolvedCalls.length
+        : (data.counts?.scored ?? resolvedCalls.length),
     },
     resolved_calls: resolvedCalls,
   };
@@ -1577,6 +1586,7 @@ function csvEscape(
 function buildPerformanceAuditCsv(
   market: MarketId,
   data: PerformanceReportWithHorizon,
+  callsOverride?: PerformanceCall[],
 ): string {
   const activeMarket = market.trim().toLowerCase();
   const header = [
@@ -1591,7 +1601,7 @@ function buildPerformanceAuditCsv(
     "evaluated_at",
   ].join(",");
 
-  const rows = (data.calls as AuditablePerformanceCall[])
+  const rows = ((callsOverride ?? data.calls) as AuditablePerformanceCall[])
     .filter((call) => {
       if (
         activeMarket &&
@@ -1891,13 +1901,12 @@ function ZeroLookaheadBenchmarkProof({
   copyDisabled: boolean;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const magneticProofTileProps = useMagneticPointerProps<HTMLDivElement>();
 
   return (
     <section
       data-testid="benchmark-proof-card"
       aria-label="Zero-Lookahead Benchmark Proof"
-      className="al-print-block relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+      className="al-print-block relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 shadow-[var(--al-shadow-premium)] sm:px-5"
     >
       <div
         aria-hidden="true"
@@ -1908,32 +1917,29 @@ function ZeroLookaheadBenchmarkProof({
         }}
       />
 
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <ShieldCheck
-              className="size-3.5 shrink-0"
-              style={{ color: "var(--al-gold)" }}
-              aria-hidden="true"
-            />
-            <span className="al-eyebrow">Verified Evaluation Artifact</span>
-            <span
-              className="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold"
-              style={{
-                borderColor: "var(--al-outline)",
-                backgroundColor: "var(--al-surface-elevated)",
-                color: "var(--al-on-surface-muted)",
-              }}
-            >
-              32-Cell US + HKEX Eval
-            </span>
-          </div>
-          <h2 className="text-base font-bold text-[var(--al-on-surface)] sm:text-lg">
-            Zero-Lookahead Benchmark Proof
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <ShieldCheck
+            className="size-3.5 shrink-0"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden="true"
+          />
+          <h2 className="text-sm font-bold text-[var(--al-on-surface)]">
+            Zero-Lookahead Proof
           </h2>
+          <span
+            className="rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums"
+            style={{
+              borderColor: "var(--al-outline)",
+              backgroundColor: "var(--al-surface-elevated)",
+              color: "var(--al-on-surface-muted)",
+            }}
+          >
+            80.0% Hit · 0/32 Leaks
+          </span>
         </div>
 
-        <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
+        <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden">
           <button
             type="button"
             onClick={() => setDetailsOpen((prev) => !prev)}
@@ -2039,7 +2045,56 @@ function ZeroLookaheadBenchmarkProof({
         </div>
       </div>
 
-      <div className="mt-3.5 grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+      {detailsOpen ? (
+        <div
+          className="mt-2.5 rounded-xl border px-3.5 py-2 text-xs leading-5"
+          style={{
+            borderColor: "var(--al-outline)",
+            backgroundColor: "var(--al-surface-elevated)",
+            color: "var(--al-on-surface-muted)",
+          }}
+        >
+          32-cell US + HKEX matrix with strict as-of cutoffs on prices, news,
+          filings, and memory · T+5 closes vs SPY / ^HSI · 0/32 leaks.
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function ZeroLookaheadBenchmarkProofDetails() {
+  const magneticProofTileProps = useMagneticPointerProps<HTMLDivElement>();
+
+  return (
+    <section
+      data-testid="perf-benchmark-proof-details"
+      aria-label="32-Cell Benchmark Eval Details"
+      className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <ShieldCheck
+            className="size-4 shrink-0"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden="true"
+          />
+          <h2 className="text-base font-bold text-[var(--al-on-surface)]">
+            Zero-Lookahead Benchmark Proof
+          </h2>
+        </div>
+        <span
+          className="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold"
+          style={{
+            borderColor: "var(--al-outline)",
+            backgroundColor: "var(--al-surface-elevated)",
+            color: "var(--al-on-surface-muted)",
+          }}
+        >
+          32-Cell US + HKEX Eval
+        </span>
+      </div>
+
+      <div className="grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
         {BENCHMARK_PROOF_METRICS.map((item) => (
           <div
             key={item.label}
@@ -2058,23 +2113,6 @@ function ZeroLookaheadBenchmarkProof({
           </div>
         ))}
       </div>
-
-      {detailsOpen ? (
-        <div
-          className="mt-3 rounded-xl border px-3.5 py-2.5 text-xs leading-5"
-          style={{
-            borderColor: "var(--al-outline)",
-            backgroundColor: "var(--al-surface-elevated)",
-            color: "var(--al-on-surface-muted)",
-          }}
-        >
-          Evaluated across a 32-cell historical US and HKEX matrix with strict
-          as-of temporal cutoffs enforced on price feeds, news retrieval,
-          PageIndex filings, and episodic memory. Active directional calls are
-          graded on T+5 trading-day forward closes relative to SPY (US) and
-          ^HSI (HKEX), with zero future data leakage (0/32 cells).
-        </div>
-      ) : null}
     </section>
   );
 }
@@ -2140,6 +2178,10 @@ export default function PerformancePage() {
   const [recordCopied, setRecordCopied] = useState(false);
   const copyRecordTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const [showDeepAnalytics, setShowDeepAnalytics] = useState(false);
+  const [expandedCallsForFilter, setExpandedCallsForFilter] = useState<
+    string | null
+  >(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -2302,7 +2344,7 @@ export default function PerformancePage() {
     pinnedTickerSet,
   ]);
 
-  const visibleCalls = useMemo(() => {
+  const filteredCalls = useMemo(() => {
     const allCalls = reportCalls ?? [];
     const scopedCalls =
       effectiveMyBookOnly || effectivePinnedOnly
@@ -2330,6 +2372,17 @@ export default function PerformancePage() {
     pinnedTickerSet,
     effectiveSelectedTicker,
   ]);
+
+  const filterSignature = `${market}|${source}|${horizon}|${trimmedAgent}|${dateFrom}|${dateTo}|${effectiveMyBookOnly ? "1" : "0"}|${effectivePinnedOnly ? "1" : "0"}|${effectiveSelectedTicker ?? ""}`;
+  const showAllCalls = expandedCallsForFilter === filterSignature;
+  const visibleCalls = useMemo(
+    () =>
+      showAllCalls
+        ? filteredCalls
+        : filteredCalls.slice(0, DEFAULT_VISIBLE_CALLS),
+    [filteredCalls, showAllCalls],
+  );
+  const hasMoreCalls = filteredCalls.length > DEFAULT_VISIBLE_CALLS;
 
   if (report.isLoading) {
     return (
@@ -2410,7 +2463,12 @@ export default function PerformancePage() {
 
   const handleExportAuditLedger = () => {
     const now = new Date();
-    const payload = buildPerformanceAuditLedger(data, market, now);
+    const payload = buildPerformanceAuditLedger(
+      data,
+      market,
+      now,
+      filteredCalls,
+    );
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: "application/json;charset=utf-8",
     });
@@ -2439,7 +2497,7 @@ export default function PerformancePage() {
 
   const handleExportAuditCsv = () => {
     const now = new Date();
-    const csv = buildPerformanceAuditCsv(market, data);
+    const csv = buildPerformanceAuditCsv(market, data, filteredCalls);
     const blob = new Blob([csv], {
       type: "text/csv;charset=utf-8",
     });
@@ -2485,7 +2543,7 @@ export default function PerformancePage() {
       pinnedOnly: effectivePinnedOnly,
       dateFrom,
       dateTo,
-      visibleCalls,
+      visibleCalls: filteredCalls,
       tickerAttributionRows: visibleTickerAttributionRows,
     });
     if (!markdown) return;
@@ -2721,21 +2779,30 @@ export default function PerformancePage() {
       <div className="al-print-hide print:hidden">
         <HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />
       </div>
-      <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+      <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
-          <div className="al-eyebrow">Accountability · Verify Our Accuracy</div>
+          <div className="al-eyebrow">Track Record</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Performance</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            {horizon === "all"
-              ? "Each horizon is scored on its own close (5, 63, or 252 trading days)."
-              : horizon === "5"
-                ? "Short calls are scored on the close 5 trading days later."
-                : "Medium and long calls stay pending until that window closes."}{" "}
-            {market === "hk"
-              ? "Benchmarked against the Hang Seng Index (^HSI) for Hong Kong equities."
-              : "Benchmarked against SPY (S&P 500) for US equities."}{" "}
-            A number is treated as meaningful only after {data.meaningful_min} scored calls. This is a track
-            record, not financial advice.
+          <p
+            data-testid="perf-header-subtitle"
+            className="mt-1.5 text-sm leading-5"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {horizon === "5"
+              ? market === "hk"
+                ? "5-day scored calls vs ^HSI."
+                : "5-day scored calls vs SPY."
+              : horizon === "63"
+                ? market === "hk"
+                  ? "3-month scored calls vs ^HSI."
+                  : "3-month scored calls vs SPY."
+                : horizon === "252"
+                  ? market === "hk"
+                    ? "1-year scored calls vs ^HSI."
+                    : "1-year scored calls vs SPY."
+                  : market === "hk"
+                    ? "Scored calls vs ^HSI (Hang Seng)."
+                    : "Scored calls vs SPY (S&P 500)."}
           </p>
         </div>
         <button
@@ -2749,30 +2816,107 @@ export default function PerformancePage() {
       </header>
 
       {resolve.isError ? (
-        <p className="text-sm text-red-600">Scoring did not finish. Try again in a moment.</p>
+        <p className="text-sm text-red-600">Scoring failed. Try again.</p>
       ) : null}
       {resolve.data ? (
         <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-          Scored {resolve.data.predictions_resolved} analyst calls and {resolve.data.verdicts_resolved} house calls.
+          Scored {resolve.data.predictions_resolved} analyst · {resolve.data.verdicts_resolved} house calls.
         </p>
       ) : null}
 
-      <ZeroLookaheadBenchmarkProof
-        onExportAudit={handleExportAuditLedger}
-        auditExported={auditExported}
-        onExportCsv={handleExportAuditCsv}
-        csvExported={csvExported}
-        onPrintReport={handlePrintReport}
-        onCopyRecord={() => void handleCopyTrackRecord()}
-        recordCopied={recordCopied}
-        copyDisabled={report.isLoading || !report.data}
-      />
+      <section
+        aria-label="Key performance metrics"
+        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"
+      >
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="Active Dir. Hit"
+            hint="Directional BUY/SELL/BULLISH/BEARISH hit rate."
+            value={pct(data.directional_hit_rate ?? data.hit_rate)}
+            sub={
+              data.counts.directional_scored != null
+                ? `${data.counts.directional_correct ?? 0}/${data.counts.directional_scored} active`
+                : `${data.counts.correct}/${data.counts.scored} scored`
+            }
+          />
+        </div>
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="Coverage"
+            hint="Share of resolved calls taking an active direction."
+            value={pct(data.coverage_rate, 0)}
+            sub={
+              data.counts.abstained
+                ? `${data.counts.abstained} NO_EDGE · ${data.counts.neutral_scored ?? 0} hold`
+                : `${data.counts.neutral_scored ?? 0} hold`
+            }
+          />
+        </div>
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="Overall Hit"
+            value={pct(data.hit_rate)}
+            sub={`${data.counts.correct}/${data.counts.scored} total`}
+          />
+        </div>
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="95% interval"
+            value={data.wilson_low == null ? "—" : `${pct(data.wilson_low, 0)}–${pct(data.wilson_high, 0)}`}
+            sub={data.significant ? "Significant" : "Building sample"}
+          />
+        </div>
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="Followed return"
+            value={points(data.avg_followed_return_pct)}
+            sub="Avg per call"
+          />
+        </div>
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="Excess vs benchmark"
+            value={points(data.avg_excess_followed_pct)}
+            sub={`vs ${benchmarkSymbol}`}
+          />
+        </div>
+      </section>
 
       <section
         aria-label="Performance filters"
-        className="al-print-hide flex min-w-0 max-w-full flex-col gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 shadow-[var(--al-shadow-premium)] print:hidden"
+        className="al-print-hide flex min-w-0 max-w-full flex-col gap-2.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 shadow-[var(--al-shadow-premium)] print:hidden"
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-2.5">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-2">
           {/* Horizon filter group */}
           <div
             role="group"
@@ -2960,149 +3104,64 @@ export default function PerformancePage() {
         </div>
       </section>
 
-      {!data.meaningful ? (
-        <p className="rounded-xl border px-4 py-3 text-sm" style={{ borderColor: "var(--al-outline)" }}>
-          {data.counts.scored} scored call{data.counts.scored === 1 ? "" : "s"} so far
-          {data.counts.pending ? `, ${data.counts.pending} still inside the horizon` : ""}. Hit rate is shown,
-          and it is not treated as a stable edge until {data.meaningful_min} calls have matured.
-        </p>
-      ) : null}
-
-      {data.alerts.map((alert) => (
-        <p key={alert} className="rounded-xl border px-4 py-3 text-sm text-amber-700 dark:text-amber-300" style={{ borderColor: "var(--al-outline)" }}>
-          {alert}
-        </p>
-      ))}
-
-      <section
-        aria-label="Key performance metrics"
-        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"
-      >
-        <div
-          data-testid="performance-kpi-tile"
-          {...magneticKpiProps}
-          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
-        >
-          <MetricChip
-            className="h-full border-0 bg-transparent"
-            label="Active Dir. Hit"
-            hint="Hit rate on active directional BUY/SELL/BULLISH/BEARISH calls only — excludes flat HOLD/NEUTRAL and NO_EDGE abstentions."
-            value={pct(data.directional_hit_rate ?? data.hit_rate)}
-            sub={
-              data.counts.directional_scored != null
-                ? `${data.counts.directional_correct ?? 0}/${data.counts.directional_scored} active`
-                : `${data.counts.correct}/${data.counts.scored} scored`
-            }
-          />
-        </div>
-        <div
-          data-testid="performance-kpi-tile"
-          {...magneticKpiProps}
-          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
-        >
-          <MetricChip
-            className="h-full border-0 bg-transparent"
-            label="Coverage"
-            hint="Share of resolved calls where the analyst took an active directional view vs holding or abstaining."
-            value={pct(data.coverage_rate, 0)}
-            sub={
-              data.counts.abstained
-                ? `${data.counts.abstained} NO_EDGE · ${data.counts.neutral_scored ?? 0} hold`
-                : `${data.counts.neutral_scored ?? 0} range-bound`
-            }
-          />
-        </div>
-        <div
-          data-testid="performance-kpi-tile"
-          {...magneticKpiProps}
-          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
-        >
-          <MetricChip
-            className="h-full border-0 bg-transparent"
-            label="Overall Hit"
-            value={pct(data.hit_rate)}
-            sub={`${data.counts.correct}/${data.counts.scored} total`}
-          />
-        </div>
-        <div
-          data-testid="performance-kpi-tile"
-          {...magneticKpiProps}
-          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
-        >
-          <MetricChip
-            className="h-full border-0 bg-transparent"
-            label="95% interval"
-            value={data.wilson_low == null ? "—" : `${pct(data.wilson_low, 0)}–${pct(data.wilson_high, 0)}`}
-            sub={data.significant ? "Differs from a coin flip" : "Not yet significant"}
-          />
-        </div>
-        <div
-          data-testid="performance-kpi-tile"
-          {...magneticKpiProps}
-          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
-        >
-          <MetricChip
-            className="h-full border-0 bg-transparent"
-            label="Followed return"
-            value={points(data.avg_followed_return_pct)}
-            sub="Average, long or short the call"
-          />
-        </div>
-        <div
-          data-testid="performance-kpi-tile"
-          {...magneticKpiProps}
-          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
-        >
-          <MetricChip
-            className="h-full border-0 bg-transparent"
-            label="Excess vs benchmark"
-            value={points(data.avg_excess_followed_pct)}
-            sub="Same window as the index"
-          />
-        </div>
-      </section>
-
       <ActiveFilterBanner
         chips={activeFilterChips}
         isUpdating={report.isFetching && !report.isLoading}
         onResetAll={handleResetAllFilters}
       />
 
-      <div className="grid gap-4 xl:grid-cols-2">
-        <section className="min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <LineChart className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
-              <h2 className="text-lg">Baselines</h2>
-            </div>
-            <span
-              className="rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-semibold"
-              style={{ borderColor: "var(--al-outline)", color: "var(--al-on-surface-muted)" }}
-            >
-              Benchmark move {points(data.baselines.benchmark_avg_pct)}
-            </span>
-          </div>
-          <BaselineComparisonChart
-            activeHitRate={data.directional_hit_rate ?? null}
-            overallHitRate={data.hit_rate}
-            wilsonLow={data.directional_wilson_low ?? data.wilson_low}
-            wilsonHigh={data.directional_wilson_high ?? data.wilson_high}
-            baselines={data.baselines}
-            significant={data.significant}
-            meaningful={data.meaningful}
-          />
-        </section>
+      {!data.meaningful ? (
+        <p
+          className="rounded-xl border px-3.5 py-2 text-xs tabular-nums"
+          style={{
+            borderColor: "var(--al-outline)",
+            color: "var(--al-on-surface-muted)",
+          }}
+        >
+          {data.counts.scored}/{data.meaningful_min} scored calls toward threshold
+          {data.counts.pending ? ` · ${data.counts.pending} pending` : ""}.
+        </p>
+      ) : null}
 
-        <section className="min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
-          <div className="space-y-1">
+      {data.alerts.map((alert) => (
+        <p
+          key={alert}
+          className="rounded-xl border px-3.5 py-2 text-xs text-amber-700 dark:text-amber-300"
+          style={{ borderColor: "var(--al-outline)" }}
+        >
+          {alert}
+        </p>
+      ))}
+
+      <ZeroLookaheadBenchmarkProof
+        onExportAudit={handleExportAuditLedger}
+        auditExported={auditExported}
+        onExportCsv={handleExportAuditCsv}
+        csvExported={csvExported}
+        onPrintReport={handlePrintReport}
+        onCopyRecord={() => void handleCopyTrackRecord()}
+        recordCopied={recordCopied}
+        copyDisabled={report.isLoading || !report.data}
+      />
+
+      {/* Core Proof Visuals */}
+      <div className="grid gap-4 xl:grid-cols-2">
+        <section className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
+          <div className="space-y-0.5">
             <h2 className="text-lg">House paper portfolio</h2>
-            <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-              Equal weight on each house call, in order. Buy and sell calls pay 10 bps. Ending equity{" "}
-              <span className="tabular-nums font-mono font-semibold" style={{ color: "var(--al-on-surface)" }}>
+            <p
+              className="text-xs leading-5 tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Ending{" "}
+              <span
+                className="font-mono font-semibold"
+                style={{ color: "var(--al-on-surface)" }}
+              >
                 {lastEquity.toFixed(3)}×
-              </span>
-              , max drawdown {data.max_drawdown_pct.toFixed(1)}%, trades {data.turnover}
-              {data.sharpe != null ? `, Sharpe ${data.sharpe.toFixed(2)}` : ""}.
+              </span>{" "}
+              · Max DD {data.max_drawdown_pct.toFixed(1)}% · {data.turnover} trades
+              {data.sharpe != null ? ` · Sharpe ${data.sharpe.toFixed(2)}` : ""}
             </p>
           </div>
           <EquityCurveChart
@@ -3112,123 +3171,36 @@ export default function PerformancePage() {
             market={market}
           />
         </section>
-      </div>
 
-      <div
-        className={
-          byHorizonRows.length > 0
-            ? "grid gap-4 lg:grid-cols-3"
-            : "grid gap-4 lg:grid-cols-2"
-        }
-      >
-        <BreakdownTable
-          title="By analyst"
-          rows={data.by_agent}
-          activeKey={trimmedAgent || undefined}
-          onSelect={(key) => {
-            playDeskSound("tick");
-            const isClearing =
-              trimmedAgent.toLowerCase() === key.trim().toLowerCase();
-            if (isClearing) {
-              clearAnalystFromLocation();
-              setAgent("");
-            } else {
-              setAgent(key);
-            }
-          }}
-          testId="breakdown-by-agent"
-        />
-        <BreakdownTable
-          title="House vs analysts"
-          rows={data.by_source}
-          activeKey={source === "all" ? undefined : source}
-          onSelect={(key) => {
-            const normalized = key.trim().toLowerCase();
-            if (normalized !== "analyst" && normalized !== "house") return;
-            playDeskSound("tick");
-            setSource((prev) => (prev === normalized ? "all" : normalized));
-          }}
-          testId="breakdown-by-source"
-        />
-        {byHorizonRows.length > 0 ? (
-          <BreakdownTable
-            title="By horizon"
-            rows={byHorizonRows}
-            activeKey={activeHorizonRowKey}
-            onSelect={(key) => {
-              const mapped = normalizeHorizonKey(key);
-              if (!mapped) return;
-              playDeskSound("tick");
-              setHorizon((prev) => (prev === mapped ? "all" : mapped));
-            }}
-            testId="breakdown-by-horizon"
-          />
-        ) : null}
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section className="flex min-w-0 max-w-full flex-col justify-between space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
-          <div className="space-y-1">
-            <h2 className="text-lg">Calibration</h2>
-            <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-              Brier score {data.brier_score ?? "—"}. Information coefficient {data.information_coefficient ?? "—"}.
-              {data.cost_per_correct_usd != null
-                ? ` About $${data.cost_per_correct_usd.toFixed(3)} of recorded model cost per correct call.`
-                : " Model cost appears here once runs record token totals. The Spend page has the full bill."}
-            </p>
+        <section className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg">Recent outcome streak</h2>
+            {effectiveSelectedTicker || effectiveMyBookOnly || effectivePinnedOnly ? (
+              <span
+                className="tabular-nums text-xs font-medium"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Showing {filteredCalls.length} of {data.calls.length} calls
+              </span>
+            ) : null}
           </div>
-          <CalibrationPlot
-            buckets={data.calibration}
-            brierScore={data.brier_score}
+          <OutcomeStreakRibbon
+            calls={filteredCalls}
+            activeFilterLabel={
+              effectiveSelectedTicker ??
+              (effectiveMyBookOnly && effectivePinnedOnly
+                ? "My Book · Pinned"
+                : effectiveMyBookOnly
+                  ? "My Book"
+                  : effectivePinnedOnly
+                    ? "Pinned"
+                    : null)
+            }
           />
         </section>
-        <MarketEvaluationSnapshot
-          data={data}
-          market={market}
-          horizon={horizon}
-        />
       </div>
 
-      <PerformanceEquitySimulator calls={visibleCalls} market={market} />
-
-      <PerTickerAttribution
-        rows={visibleTickerAttributionRows}
-        selectedTicker={effectiveSelectedTicker}
-        ownedTickerSet={ownedTickerSet}
-        myBookOnly={effectiveMyBookOnly}
-        pinnedTickerSet={pinnedTickerSet}
-        pinnedOnly={effectivePinnedOnly}
-        onToggleTicker={handleToggleTicker}
-        onClearTicker={() => setTickerSelection(null)}
-      />
-
-      <section className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg">Recent outcome streak</h2>
-          {effectiveSelectedTicker || effectiveMyBookOnly || effectivePinnedOnly ? (
-            <span
-              className="tabular-nums text-xs font-medium"
-              style={{ color: "var(--al-on-surface-muted)" }}
-            >
-              Showing {visibleCalls.length} of {data.calls.length} calls
-            </span>
-          ) : null}
-        </div>
-        <OutcomeStreakRibbon
-          calls={visibleCalls}
-          activeFilterLabel={
-            effectiveSelectedTicker ??
-            (effectiveMyBookOnly && effectivePinnedOnly
-              ? "My Book · Pinned"
-              : effectiveMyBookOnly
-                ? "My Book"
-                : effectivePinnedOnly
-                  ? "Pinned"
-                  : null)
-          }
-        />
-      </section>
-
+      {/* Paginated Calls Ledger */}
       <section
         data-testid="scored-calls-section"
         className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
@@ -3248,7 +3220,7 @@ export default function PerformancePage() {
                   color: "var(--al-on-surface)",
                 }}
               >
-                {effectiveSelectedTicker} · {visibleCalls.length} of {data.calls.length}
+                {effectiveSelectedTicker} · {filteredCalls.length} of {data.calls.length}
               </span>
             ) : effectiveMyBookOnly || effectivePinnedOnly ? (
               <>
@@ -3257,7 +3229,7 @@ export default function PerformancePage() {
                     data-testid="calls-my-book-badge"
                     className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   >
-                    My Book · {visibleCalls.length} of {data.calls.length}
+                    My Book · {filteredCalls.length} of {data.calls.length}
                   </span>
                 ) : null}
                 {effectivePinnedOnly ? (
@@ -3265,7 +3237,7 @@ export default function PerformancePage() {
                     data-testid="calls-pinned-badge"
                     className="inline-flex items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   >
-                    ★ Pinned · {visibleCalls.length} of {data.calls.length}
+                    ★ Pinned · {filteredCalls.length} of {data.calls.length}
                   </span>
                 ) : null}
               </>
@@ -3284,8 +3256,8 @@ export default function PerformancePage() {
           {visibleCalls.length === 0 ? (
             <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
               {effectiveSelectedTicker
-                ? `No calls for ${effectiveSelectedTicker} in this filter yet.`
-                : "No directional calls in this filter yet."}
+                ? `No calls for ${effectiveSelectedTicker} in this filter.`
+                : "No directional calls in this filter."}
             </p>
           ) : (
             visibleCalls.map((call, index) => {
@@ -3341,6 +3313,7 @@ export default function PerformancePage() {
               return (
                 <div
                   key={rowKey}
+                  data-testid="perf-call-row"
                   className="al-row-interactive flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl border px-3.5 py-2.5 sm:flex-nowrap"
                   style={{ borderColor: "var(--al-outline)" }}
                 >
@@ -3418,6 +3391,215 @@ export default function PerformancePage() {
             })
           )}
         </div>
+
+        {hasMoreCalls ? (
+          <div
+            data-testid="perf-calls-pagination-bar"
+            className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2.5 text-xs text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden"
+          >
+            <span className="font-mono font-semibold tabular-nums">
+              Showing {visibleCalls.length} of {filteredCalls.length}
+            </span>
+            <button
+              type="button"
+              data-testid="perf-calls-toggle-all"
+              aria-expanded={showAllCalls}
+              onClick={() => {
+                playDeskSound("tick");
+                setExpandedCallsForFilter((prev) =>
+                  prev === filterSignature ? null : filterSignature,
+                );
+              }}
+              className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-white px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#faf0cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#171207] dark:text-[#f5d57a] dark:hover:bg-[#312610]"
+            >
+              <span>
+                {showAllCalls
+                  ? `Show top ${DEFAULT_VISIBLE_CALLS}`
+                  : `Show all ${filteredCalls.length} calls`}
+              </span>
+              <ChevronDown
+                className={cn(
+                  "size-3.5 shrink-0 transition-transform duration-150",
+                  showAllCalls && "rotate-180",
+                )}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        ) : null}
+      </section>
+
+      {/* Expandable Deep Analytics & Simulator Drawer */}
+      <section
+        data-testid="perf-deep-analytics-section"
+        aria-label="Deep Analytics & Simulator"
+        className="min-w-0 max-w-full space-y-4"
+      >
+        <button
+          type="button"
+          data-testid="perf-deep-analytics-toggle"
+          aria-expanded={showDeepAnalytics}
+          onClick={() => {
+            playDeskSound("tick");
+            setShowDeepAnalytics((prev) => !prev);
+          }}
+          className={cn(
+            "al-print-hide flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 rounded-[var(--al-radius-card)] border px-4 py-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:px-5 print:hidden",
+            showDeepAnalytics
+              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)] hover:border-[var(--al-gold)]/60",
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <LineChart
+              className="size-4 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 truncate text-sm font-semibold">
+              Deep Analytics &amp; Simulator · Breakdowns, Calibration &amp; Equity Sim
+            </span>
+          </div>
+          <span
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold",
+              showDeepAnalytics
+                ? "border-[var(--al-gold)] bg-white text-[#7c5a00] dark:bg-[#171207] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+            )}
+          >
+            <span>{showDeepAnalytics ? "Hide" : "Expand"}</span>
+            <ChevronDown
+              className={cn(
+                "size-3.5 shrink-0 transition-transform duration-150",
+                showDeepAnalytics && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+
+        {showDeepAnalytics ? (
+          <div
+            data-testid="perf-deep-analytics-content"
+            className="min-w-0 max-w-full space-y-5"
+          >
+            <PerformanceEquitySimulator calls={filteredCalls} market={market} />
+
+            <div className="grid gap-4 xl:grid-cols-2">
+              <section className="min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <LineChart className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
+                    <h2 className="text-lg">Baselines</h2>
+                  </div>
+                  <span
+                    className="rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-semibold"
+                    style={{ borderColor: "var(--al-outline)", color: "var(--al-on-surface-muted)" }}
+                  >
+                    Benchmark move {points(data.baselines.benchmark_avg_pct)}
+                  </span>
+                </div>
+                <BaselineComparisonChart
+                  activeHitRate={data.directional_hit_rate ?? null}
+                  overallHitRate={data.hit_rate}
+                  wilsonLow={data.directional_wilson_low ?? data.wilson_low}
+                  wilsonHigh={data.directional_wilson_high ?? data.wilson_high}
+                  baselines={data.baselines}
+                  significant={data.significant}
+                  meaningful={data.meaningful}
+                />
+              </section>
+
+              <section className="flex min-w-0 max-w-full flex-col justify-between space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
+                <div className="space-y-0.5">
+                  <h2 className="text-lg">Calibration</h2>
+                  <p className="text-xs leading-5 tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
+                    Brier {data.brier_score ?? "—"} · IC {data.information_coefficient ?? "—"}
+                    {data.cost_per_correct_usd != null
+                      ? ` · $${data.cost_per_correct_usd.toFixed(3)}/hit`
+                      : ""}
+                  </p>
+                </div>
+                <CalibrationPlot
+                  buckets={data.calibration}
+                  brierScore={data.brier_score}
+                />
+              </section>
+            </div>
+
+            <div
+              className={
+                byHorizonRows.length > 0
+                  ? "grid gap-4 lg:grid-cols-3"
+                  : "grid gap-4 lg:grid-cols-2"
+              }
+            >
+              <BreakdownTable
+                title="By analyst"
+                rows={data.by_agent}
+                activeKey={trimmedAgent || undefined}
+                onSelect={(key) => {
+                  playDeskSound("tick");
+                  const isClearing =
+                    trimmedAgent.toLowerCase() === key.trim().toLowerCase();
+                  if (isClearing) {
+                    clearAnalystFromLocation();
+                    setAgent("");
+                  } else {
+                    setAgent(key);
+                  }
+                }}
+                testId="breakdown-by-agent"
+              />
+              <BreakdownTable
+                title="House vs analysts"
+                rows={data.by_source}
+                activeKey={source === "all" ? undefined : source}
+                onSelect={(key) => {
+                  const normalized = key.trim().toLowerCase();
+                  if (normalized !== "analyst" && normalized !== "house") return;
+                  playDeskSound("tick");
+                  setSource((prev) => (prev === normalized ? "all" : normalized));
+                }}
+                testId="breakdown-by-source"
+              />
+              {byHorizonRows.length > 0 ? (
+                <BreakdownTable
+                  title="By horizon"
+                  rows={byHorizonRows}
+                  activeKey={activeHorizonRowKey}
+                  onSelect={(key) => {
+                    const mapped = normalizeHorizonKey(key);
+                    if (!mapped) return;
+                    playDeskSound("tick");
+                    setHorizon((prev) => (prev === mapped ? "all" : mapped));
+                  }}
+                  testId="breakdown-by-horizon"
+                />
+              ) : null}
+            </div>
+
+            <MarketEvaluationSnapshot
+              data={data}
+              market={market}
+              horizon={horizon}
+            />
+
+            <PerTickerAttribution
+              rows={visibleTickerAttributionRows}
+              selectedTicker={effectiveSelectedTicker}
+              ownedTickerSet={ownedTickerSet}
+              myBookOnly={effectiveMyBookOnly}
+              pinnedTickerSet={pinnedTickerSet}
+              pinnedOnly={effectivePinnedOnly}
+              onToggleTicker={handleToggleTicker}
+              onClearTicker={() => setTickerSelection(null)}
+            />
+
+            <ZeroLookaheadBenchmarkProofDetails />
+          </div>
+        ) : null}
       </section>
 
       <SignalQuickInspectDrawer

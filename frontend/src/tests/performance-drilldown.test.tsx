@@ -269,6 +269,7 @@ describe("PerformancePage interactive cross-filtering & per-ticker attribution",
 
     renderPage();
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     const agentTable = await screen.findByTestId("breakdown-by-agent");
     expect(within(agentTable).getByText("Click any row to cross-filter")).toBeInTheDocument();
     expect(within(agentTable).getByText("Filter")).toBeInTheDocument();
@@ -347,6 +348,7 @@ describe("PerformancePage interactive cross-filtering & per-ticker attribution",
 
     renderPage();
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     const horizonTable = await screen.findByTestId("breakdown-by-horizon");
     const fiveDayBtn = within(horizonTable).getByRole("button", { name: /5d/i });
     fireEvent.click(fiveDayBtn);
@@ -390,6 +392,7 @@ describe("PerformancePage interactive cross-filtering & per-ticker attribution",
 
     renderPage();
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     const attrSection = await screen.findByTestId("ticker-attribution-section");
 
     // Deterministic order: NVDA (3 scored, 66.7%), LLY (2 scored, 100.0%), MSFT (2 scored, 50.0%)
@@ -541,6 +544,7 @@ describe("PerformancePage interactive cross-filtering & per-ticker attribution",
 
     renderPage();
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     const attrSection = await screen.findByTestId("ticker-attribution-section");
     const tencentRow = within(attrSection).getByTestId("ticker-attribution-row-0700.HK");
     expect(tencentRow).toHaveTextContent("Tencent 騰訊");
@@ -562,6 +566,7 @@ describe("PerformancePage interactive cross-filtering & per-ticker attribution",
 
     renderPage();
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     const agentTable = await screen.findByTestId("breakdown-by-agent");
     // Apply analyst, source, start date, end date, and ticker filters simultaneously
     fireEvent.click(within(agentTable).getByRole("button", { name: /Value Analyst/i }));
@@ -650,6 +655,7 @@ describe("PerformancePage interactive cross-filtering & per-ticker attribution",
     );
 
     // Breakdown table row & calls section reflect the hydrated Risk Analyst filter
+    fireEvent.click(screen.getByTestId("perf-deep-analytics-toggle"));
     const agentTable = screen.getByTestId("breakdown-by-agent");
     expect(
       within(agentTable).getByRole("button", { name: /Risk Analyst/i }),
@@ -686,10 +692,8 @@ describe("PerformancePage interactive cross-filtering & per-ticker attribution",
     const usHeading = await screen.findByRole("heading", { name: "Performance" });
     const usHeader = usHeading.closest("header");
     expect(usHeader).not.toBeNull();
-    expect(usHeader!).toHaveTextContent("Benchmarked against SPY (S&P 500) for US equities.");
-    expect(usHeader!).not.toHaveTextContent(
-      "Benchmarked against the Hang Seng Index (^HSI) for Hong Kong equities.",
-    );
+    expect(usHeader!).toHaveTextContent("Scored calls vs SPY (S&P 500).");
+    expect(usHeader!).not.toHaveTextContent("^HSI");
     expect(usHeader!).not.toHaveTextContent(/Hang Seng for US names/i);
 
     // 2. HKEX mode
@@ -703,11 +707,9 @@ describe("PerformancePage interactive cross-filtering & per-ticker attribution",
 
     renderPage();
 
-    const hkIntro = await screen.findByText(
-      /Benchmarked against the Hang Seng Index \(\^HSI\) for Hong Kong equities\./,
-    );
+    const hkIntro = await screen.findByText(/Scored calls vs \^HSI \(Hang Seng\)\./);
     expect(hkIntro).toBeInTheDocument();
-    expect(hkIntro).not.toHaveTextContent("Benchmarked against SPY (S&P 500) for US equities.");
+    expect(hkIntro).not.toHaveTextContent("SPY");
     expect(hkIntro).not.toHaveTextContent(/Hang Seng for US names/i);
   });
 });

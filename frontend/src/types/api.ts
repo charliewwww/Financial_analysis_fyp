@@ -340,6 +340,67 @@ export interface RunFanoutResponse {
   runs: RunFanoutItem[];
 }
 
+// ── Pipeline Trust & Health ──────────────────────────────────────────────────
+
+export interface PipelineFailureBucket {
+  category: string;
+  label: string;
+  count: number;
+  hint: string;
+}
+
+export interface PipelineTrustSummary {
+  judgement_rate_pct: number | null;
+  judged_runs: number;
+  completed_runs: number;
+  directional_rate_pct: number | null;
+  directional_cards: number;
+  total_cards: number;
+  reliability_pct: number | null;
+  terminal_runs: number;
+  failed_runs: number;
+  active_runs: number;
+  accuracy_pct: number | null;
+  accuracy_correct: number;
+  accuracy_scored: number;
+  accuracy_pending: number;
+  avg_excess_return_pct: number | null;
+  top_failures: PipelineFailureBucket[];
+  recent_failed_run_ids: string[];
+  provider_name: string;
+  provider_model: string;
+}
+
+export interface PipelineHealthResponse {
+  ok: boolean;
+  provider: string;
+  model: string;
+  latency_ms: number;
+  category?: string | null;
+  label: string;
+  hint: string;
+}
+
+export interface RetryFailedRunsRequest {
+  run_ids?: string[];
+  limit?: number;
+  dry_run?: boolean;
+  api_key?: string;
+  base_url?: string;
+  model?: string;
+}
+
+export interface RetryFailedRunsResponse {
+  retried_count: number;
+  skipped_count: number;
+  runs: Array<{
+    run_id: string;
+    ticker: string;
+    agent_id: number | null;
+    agent_name: string | null;
+  }>;
+}
+
 // ── Agents ──────────────────────────────────────────────────────────────────
 
 export interface AgentSummary {

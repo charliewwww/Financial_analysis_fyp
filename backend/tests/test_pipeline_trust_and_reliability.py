@@ -1,0 +1,1279 @@
+"""
+Tests for Cycle 194A — Backend pipeline reliability hardening + unified
+/api/v1/pipeline/trust, /api/v1/pipeline/health, and /api/v1/pipeline/runs/retry-failed APIs.
+
+Covers:
+  - agents.llm_client.classify_llm_error across all 7 categories + cause unwrapping
+  - agents.llm_client._RETRYABLE_ERRORS / _is_retryable transient network/HTTP coverage
+  - agents.llm_client.check_llm_health BYO creds, no _llm_slot deadlock, 30s TTL cache, eviction, force
+  - pipeline._ensure_llm_ready BYO credential forwarding + signature compatibility
+  - pipeline._execute_batch terminal failure status propagation (300-char truncation)
+  - GET /api/v1/pipeline/trust aggregates, user scoping, US/HK market filtering, fallback accuracy
+  - GET /api/v1/pipeline/health OK & failure structured HTTP 200 payloads
+  - POST /api/v1/pipeline/runs/retry-failed deduplication, run_ids filtering, dry_run, quota, BYO creds
+"""
+
+from __future__ import annotations
+
+import threading
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+import pytest_asyncio
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+import agents.llm_client as llm_client
+from agents.llm_client import (
+    LLMHealthCheckError,
+    check_llm_health,
+    classify_llm_error,
+    clear_llm_health_cache,
+)
+from app.api.routes import pipeline as pipeline_routes
+from app.db.repositories import agents as agent_repo
+from app.services import batches as batch_svc
+
+TEST_USER = "analyst@example.com"
+OTHER_USER = "other@example.com"
+
+
+def _mock_chat_response(content: str = "OK") -> MagicMock:
+    choice = MagicMock()
+    choice.message.content = content
+    resp = MagicMock()
+    resp.choices = [choice]
+    return resp
+
+
+# ══════════════════════════════════════════════════════════════════
+# 1. classify_llm_error & _RETRYABLE_ERRORS
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestClassifyLlmError:
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "Connection refused to http://localhost:11434/v1",
+            "[WinError 10061] No connection could be made",
+            "Cannot reach LLM endpoint",
+            "httpx.ConnectError: All connection attempts failed",
+            "Connection error while contacting provider",
+            "Temporary failure in name resolution",
+            "ollama daemon not running",
+        ],
+    )
+    def test_provider_offline(self, raw: str) -> None:
+        info = classify_llm_error(raw)
+        assert info == {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "Error code: 429 - Too Many Requests",
+            "Rate limit exceeded for model",
+            "OpenRouter rate-limit hit",
+            "Monthly quota reached",
+            "Error code: 403 - Key limit exceeded",
+            "Insufficient credit balance",
+            "Model overloaded right now",
+        ],
+    )
+    def test_rate_limit(self, raw: str) -> None:
+        info = classify_llm_error(raw)
+        assert info == {
+            "category": "rate_limit",
+            "label": "Rate limit / quota",
+            "hint": "Wait 30s or switch to a free/local model.",
+        }
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "Error code: 401 - Unauthorized",
+            "HTTP 403 Forbidden",
+            "Invalid API key supplied",
+            "OPENROUTER_API_KEY is not set",
+            "Invalid key provided",
+            "Authentication failed against upstream",
+        ],
+    )
+    def test_auth(self, raw: str) -> None:
+        info = classify_llm_error(raw)
+        assert info == {
+            "category": "auth",
+            "label": "Auth / API key",
+            "hint": "Verify your API key in Settings.",
+        }
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "APITimeoutError: Request timed out",
+            "Read timeout waiting for completion",
+            "Deadline exceeded on inference call",
+            "LLM call failed (qwen3 via ollama): timed out after 120s",
+        ],
+    )
+    def test_timeout(self, raw: str) -> None:
+        info = classify_llm_error(raw)
+        assert info == {
+            "category": "timeout",
+            "label": "Model timeout",
+            "hint": "Retry or choose a faster model.",
+        }
+
+    def test_data_fetch_validation_and_fallback(self) -> None:
+        for raw in (
+            "yfinance download timed out for NVDA",
+            "Yahoo Finance returned empty history",
+            "SEC EDGAR request failed",
+            "SEC filing parse error",
+            "Market data unavailable",
+            "Fetch failed for ticker 0700.HK",
+        ):
+            assert classify_llm_error(raw) == {
+                "category": "data_fetch",
+                "label": "Market data fetch",
+                "hint": "Upstream quote or news feed timed out; retry.",
+            }
+
+        for raw in (
+            "Validation failed on 3 numerical claims",
+            "Card held as needs_review",
+            "Claim check rejected inconsistent EPS figure",
+        ):
+            assert classify_llm_error(raw) == {
+                "category": "validation",
+                "label": "Claim validation",
+                "hint": "Verification flagged numbers; rerun to refresh.",
+            }
+
+        for raw in (None, "", "Unexpected KeyError: 'foo'"):
+            assert classify_llm_error(raw) == {
+                "category": "other",
+                "label": "Pipeline error",
+                "hint": "Retry failed runs or check engine health.",
+            }
+
+    def test_unwraps_chained_exception_cause(self) -> None:
+        root = TimeoutError("Read timed out after 8s")
+        wrapped = LLMHealthCheckError("Cannot reach LLM at http://localhost:11434/v1")
+        wrapped.__cause__ = root
+        info = classify_llm_error(wrapped)
+        assert info["category"] == "timeout"
+        assert info["label"] == "Model timeout"
+
+
+class TestRetryableErrors:
+    @pytest.mark.parametrize(
+        "msg",
+        [
+            "HTTP 500 error",
+            "Internal Server Error from gateway",
+            "502 Bad Gateway",
+            "Service Unavailable",
+            "SSL read error on socket",
+            "httpx.RemoteProtocolError: incomplete chunked read",
+            "ConnectError: failed to establish connection",
+            "APIConnectionError during request",
+            "Connection reset by peer",
+            "Broken pipe while streaming",
+            "Resource temporarily unavailable",
+            "Peer closed connection without sending complete message body",
+            "Unexpected EOF occurred in violation of protocol",
+        ],
+    )
+    def test_transient_errors_are_retryable(self, msg: str) -> None:
+        assert llm_client._is_retryable(RuntimeError(msg)) is True
+
+    def test_retryable_matches_exception_class_name_and_rejects_auth(self) -> None:
+        class RemoteProtocolError(Exception):
+            pass
+
+        assert llm_client._is_retryable(RemoteProtocolError("")) is True
+        assert llm_client._is_retryable(RuntimeError("401 Unauthorized: invalid api key")) is False
+
+
+# ══════════════════════════════════════════════════════════════════
+# 2. check_llm_health hardening (BYO creds, no slot deadlock, 30s TTL)
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestCheckLlmHealthHardening:
+    @pytest.fixture(autouse=True)
+    def _clear_cache(self) -> None:
+        clear_llm_health_cache()
+        yield
+        clear_llm_health_cache()
+
+    @patch("agents.llm_client.OpenAI")
+    def test_byo_credentials_bypass_openrouter_env_guard(
+        self,
+        mock_openai_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "openrouter")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "https://openrouter.ai/api/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "server/default-fast")
+
+        # Without BYO key, openrouter guard fails immediately.
+        with pytest.raises(LLMHealthCheckError, match="OPENROUTER_API_KEY"):
+            check_llm_health()
+
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = _mock_chat_response("OK")
+        mock_openai_cls.return_value = mock_client
+
+        # With BYO credentials, guard is skipped and BYO key/url/model are used.
+        assert (
+            check_llm_health(
+                timeout=7,
+                api_key="sk-byo-secret",
+                base_url="https://custom.provider.example/v1",
+                model="custom/fast-v1",
+            )
+            is True
+        )
+        mock_openai_cls.assert_called_once_with(
+            api_key="sk-byo-secret",
+            base_url="https://custom.provider.example/v1",
+            timeout=7,
+        )
+        assert mock_client.chat.completions.create.call_args.kwargs["model"] == "custom/fast-v1"
+
+    @patch("agents.llm_client.OpenAI")
+    def test_does_not_acquire_llm_slot_preventing_deadlock(
+        self,
+        mock_openai_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "sk-test-noslot")
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = _mock_chat_response("OK")
+        mock_openai_cls.return_value = mock_client
+
+        class ExhaustedSlot:
+            def acquire(self, timeout: float = 0.0) -> bool:
+                raise AssertionError("check_llm_health must not acquire _llm_slots")
+
+            def release(self) -> None:
+                raise AssertionError("check_llm_health must not release _llm_slots")
+
+        monkeypatch.setattr(llm_client, "_llm_slots", ExhaustedSlot())
+        assert check_llm_health(timeout=5) is True
+
+    @patch("agents.llm_client.OpenAI")
+    def test_ttl_cache_hit_force_bypass_key_isolation_and_eviction(
+        self,
+        mock_openai_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "sk-server-key")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "https://openrouter.ai/api/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "fast-model")
+
+        now = [1000.0]
+        monkeypatch.setattr(llm_client._time, "monotonic", lambda: now[0])
+
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = _mock_chat_response("OK")
+        mock_openai_cls.return_value = mock_client
+
+        # 1. Cold call -> hits network
+        assert check_llm_health() is True
+        assert mock_client.chat.completions.create.call_count == 1
+
+        # 2. Within 30s -> served from cache (no network call)
+        now[0] += 10.0
+        assert check_llm_health() is True
+        assert mock_client.chat.completions.create.call_count == 1
+
+        # 3. force=True -> bypasses cache and refreshes timestamp
+        assert check_llm_health(force=True) is True
+        assert mock_client.chat.completions.create.call_count == 2
+
+        # 4. Different BYO credential tuple -> distinct cache key
+        assert check_llm_health(api_key="sk-user-byo", model="other-model") is True
+        assert mock_client.chat.completions.create.call_count == 3
+
+        # 5. Advancing past 30s TTL expires original server cache key
+        now[0] += 31.0
+        assert check_llm_health() is True
+        assert mock_client.chat.completions.create.call_count == 4
+
+        # 6. Failure on force=True evicts cache entry so next non-forced call retries network
+        mock_client.chat.completions.create.side_effect = RuntimeError("Connection refused")
+        with pytest.raises(LLMHealthCheckError):
+            check_llm_health(force=True)
+        assert mock_client.chat.completions.create.call_count == 5
+
+        mock_client.chat.completions.create.side_effect = None
+        mock_client.chat.completions.create.return_value = _mock_chat_response("OK")
+        assert check_llm_health(force=False) is True
+        assert mock_client.chat.completions.create.call_count == 6
+
+
+# ══════════════════════════════════════════════════════════════════
+# 3. _ensure_llm_ready compatibility & _execute_batch failure fix
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestEnsureLlmReadyAndBatchFailure:
+    @pytest.mark.asyncio
+    async def test_ensure_llm_ready_forwards_byo_and_handles_simple_mock(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: list[dict[str, Any]] = []
+
+        def full_mock(
+            timeout: int = 15,
+            *,
+            api_key: str = "",
+            base_url: str = "",
+            model: str = "",
+            force: bool = False,
+        ) -> bool:
+            captured.append(
+                {
+                    "timeout": timeout,
+                    "api_key": api_key,
+                    "base_url": base_url,
+                    "model": model,
+                    "force": force,
+                }
+            )
+            return True
+
+        monkeypatch.setattr(llm_client, "check_llm_health", full_mock)
+
+        # No BYO creds -> only timeout=10 passed
+        await pipeline_routes._ensure_llm_ready()
+        assert captured[-1] == {
+            "timeout": 10,
+            "api_key": "",
+            "base_url": "",
+            "model": "",
+            "force": False,
+        }
+
+        # BYO creds -> forwarded cleanly
+        await pipeline_routes._ensure_llm_ready(
+            api_key="sk-user",
+            base_url="https://api.example/v1",
+            model="my-model",
+        )
+        assert captured[-1]["api_key"] == "sk-user"
+        assert captured[-1]["base_url"] == "https://api.example/v1"
+        assert captured[-1]["model"] == "my-model"
+
+        # Simple legacy monkeypatch lambda that only accepts timeout=10 still works!
+        simple_calls: list[int] = []
+        monkeypatch.setattr(
+            llm_client,
+            "check_llm_health",
+            lambda timeout=10: simple_calls.append(timeout) or True,
+        )
+        await pipeline_routes._ensure_llm_ready(
+            api_key="sk-user", base_url="https://api.example/v1", model="my-model"
+        )
+        assert simple_calls == [10]
+
+    @pytest.mark.asyncio
+    async def test_execute_batch_marks_item_failed_when_all_runs_fail(
+        self,
+        engine: AsyncEngine,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async with engine.begin() as conn:
+            await agent_repo.ensure_builtin_agents(conn)
+            agents = await agent_repo.list_agents(conn, user_email=TEST_USER)
+            agent_ids = [agents[0].id, agents[1].id]
+            record = await batch_svc.create_batch(
+                conn,
+                user_email=TEST_USER,
+                tickers=["NVDA"],
+                agent_ids=agent_ids,
+                skip_hours=0,
+            )
+
+        long_error = "Error code: 429 - Rate limit exceeded: " + ("x" * 400)
+
+        async def fake_launch_run(run_id: str, **_: Any) -> None:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "UPDATE pipeline_runs SET status = 'failed', error = :err WHERE run_id = :rid"
+                    ),
+                    {"err": long_error, "rid": run_id},
+                )
+
+        monkeypatch.setattr("app.db.engine.get_engine", lambda: engine)
+        monkeypatch.setattr(pipeline_routes.runner, "launch_run", fake_launch_run)
+
+        await pipeline_routes._execute_batch(
+            record["id"],
+            TEST_USER,
+            {"agent_ids": agent_ids, "dry_run": False},
+        )
+
+        async with engine.begin() as conn:
+            after = await batch_svc.get_batch(conn, record["id"])
+
+        nvda = next(item for item in after["items"] if item["ticker"] == "NVDA")
+        assert nvda["status"] == "failed"
+        assert nvda["error"] == long_error[:300]
+        assert len(nvda["error"]) == 300
+        assert after["failed_count"] == 1
+        assert after["done_count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_execute_batch_marks_item_completed_on_partial_success(
+        self,
+        engine: AsyncEngine,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async with engine.begin() as conn:
+            await agent_repo.ensure_builtin_agents(conn)
+            agents = await agent_repo.list_agents(conn, user_email=TEST_USER)
+            agent_ids = [agents[0].id, agents[1].id]
+            record = await batch_svc.create_batch(
+                conn,
+                user_email=TEST_USER,
+                tickers=["AMD"],
+                agent_ids=agent_ids,
+                skip_hours=0,
+            )
+
+        counter = {"n": 0}
+
+        async def fake_launch_run(run_id: str, **_: Any) -> None:
+            counter["n"] += 1
+            status_val = "failed" if counter["n"] == 1 else "completed"
+            err_val = "Transient timeout" if status_val == "failed" else None
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "UPDATE pipeline_runs SET status = :st, error = :err WHERE run_id = :rid"
+                    ),
+                    {"st": status_val, "err": err_val, "rid": run_id},
+                )
+
+        monkeypatch.setattr("app.db.engine.get_engine", lambda: engine)
+        monkeypatch.setattr(pipeline_routes.runner, "launch_run", fake_launch_run)
+
+        await pipeline_routes._execute_batch(
+            record["id"],
+            TEST_USER,
+            {"agent_ids": agent_ids, "dry_run": False},
+        )
+
+        async with engine.begin() as conn:
+            after = await batch_svc.get_batch(conn, record["id"])
+
+        amd = next(item for item in after["items"] if item["ticker"] == "AMD")
+        assert amd["status"] == "completed"
+        assert amd["error"] is None
+        assert after["done_count"] == 1
+        assert after["failed_count"] == 0
+
+
+# ══════════════════════════════════════════════════════════════════
+# 4. Route integration tests backed by real in-memory SQLite engine
+# ══════════════════════════════════════════════════════════════════
+
+
+@pytest.fixture
+def api_client(engine: AsyncEngine):
+    """FastAPI TestClient wired to the per-test real SQLite AsyncEngine."""
+    with (
+        patch("app.main.init_engine", return_value=None),
+        patch("app.main.create_all_tables", new_callable=AsyncMock),
+        patch(
+            "app.main.agent_repo.ensure_builtin_agents_for_engine",
+            new_callable=AsyncMock,
+        ),
+        patch("app.main._reconcile_orphaned_runs", new_callable=AsyncMock),
+        patch("app.main.dispose_engine", new_callable=AsyncMock),
+        patch("app.main.start_scheduler"),
+        patch("app.main.stop_scheduler"),
+        patch("app.api.routes.pipeline.settings.daily_run_quota", 0),
+        patch("app.db.engine.get_engine", return_value=engine),
+    ):
+        from app.core.auth import get_current_user, require_admin
+        from app.db.engine import get_db
+        from app.main import app
+
+        async def _override_db():
+            async with engine.begin() as conn:
+                yield conn
+
+        async def _override_user():
+            return TEST_USER
+
+        app.dependency_overrides[get_db] = _override_db
+        app.dependency_overrides[get_current_user] = _override_user
+        app.dependency_overrides[require_admin] = _override_user
+
+        with TestClient(app, raise_server_exceptions=True) as client:
+            yield client
+
+        app.dependency_overrides.clear()
+
+
+async def _insert_card(
+    engine: AsyncEngine,
+    *,
+    ticker: str,
+    signal: str,
+    status: str = "active",
+    user_email: str | None = TEST_USER,
+    run_id: str | None = None,
+    created_at: str | None = None,
+) -> int:
+    ts = created_at or datetime.now(timezone.utc).isoformat()
+    async with engine.begin() as conn:
+        res = await conn.execute(
+            text(
+                """
+                INSERT INTO signal_cards
+                    (ticker, run_id, signal, conviction, one_line, confidence, created_at, status, user_email)
+                VALUES
+                    (:ticker, :run_id, :signal, 4, 'verdict', 0.8, :created_at, :status, :user_email)
+                RETURNING id
+                """
+            ),
+            {
+                "ticker": ticker,
+                "run_id": run_id,
+                "signal": signal,
+                "created_at": ts,
+                "status": status,
+                "user_email": user_email,
+            },
+        )
+        return int(res.scalar_one())
+
+
+async def _insert_run(
+    engine: AsyncEngine,
+    *,
+    run_id: str,
+    ticker: str,
+    sector_id: str = "ai_semiconductors",
+    agent_id: int | None = 1,
+    agent_name: str | None = "Supply Chain Analyst",
+    status: str = "completed",
+    error: str | None = None,
+    signal_card_id: int | None = None,
+    user_email: str | None = TEST_USER,
+    created_at: str | None = None,
+) -> None:
+    ts = created_at or datetime.now(timezone.utc).isoformat()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO pipeline_runs
+                    (run_id, ticker, sector_id, agent_id, agent_name, status, error, signal_card_id, created_at, user_email)
+                VALUES
+                    (:run_id, :ticker, :sector_id, :agent_id, :agent_name, :status, :error, :signal_card_id, :created_at, :user_email)
+                """
+            ),
+            {
+                "run_id": run_id,
+                "ticker": ticker,
+                "sector_id": sector_id,
+                "agent_id": agent_id,
+                "agent_name": agent_name,
+                "status": status,
+                "error": error,
+                "signal_card_id": signal_card_id,
+                "created_at": ts,
+                "user_email": user_email,
+            },
+        )
+
+
+async def _insert_prediction(
+    engine: AsyncEngine,
+    *,
+    ticker: str,
+    ai_direction: str | None,
+    prediction_correct: int | None,
+    excess_return_5d: float | None = None,
+    user_email: str | None = TEST_USER,
+) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO predictions
+                    (ticker, ai_direction, prediction_correct, excess_return_5d, user_email)
+                VALUES
+                    (:ticker, :ai_direction, :prediction_correct, :excess_return_5d, :user_email)
+                """
+            ),
+            {
+                "ticker": ticker,
+                "ai_direction": ai_direction,
+                "prediction_correct": prediction_correct,
+                "excess_return_5d": excess_return_5d,
+                "user_email": user_email,
+            },
+        )
+
+
+class TestPipelineTrustEndpoint:
+    def test_empty_db_returns_zero_counts_and_null_percentages(
+        self, api_client: TestClient
+    ) -> None:
+        resp = api_client.get("/api/v1/pipeline/trust")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["completed_runs"] == 0
+        assert body["failed_runs"] == 0
+        assert body["active_runs"] == 0
+        assert body["terminal_runs"] == 0
+        assert body["reliability_pct"] is None
+        assert body["judged_runs"] == 0
+        assert body["judgement_rate_pct"] is None
+        assert body["total_cards"] == 0
+        assert body["directional_cards"] == 0
+        assert body["directional_rate_pct"] is None
+        assert body["accuracy_scored"] == 0
+        assert body["accuracy_correct"] == 0
+        assert body["accuracy_pending"] == 0
+        assert body["accuracy_pct"] is None
+        assert body["avg_excess_return_pct"] is None
+        assert body["top_failures"] == []
+        assert body["recent_failed_run_ids"] == []
+        assert isinstance(body["provider_name"], str) and body["provider_name"]
+        assert isinstance(body["provider_model"], str) and body["provider_model"]
+
+    @pytest.mark.asyncio
+    async def test_trust_computes_all_aggregates_and_top_failures(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        base_time = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+
+        # Signal cards: 2 directional active + 1 neutral active + 1 needs_review (excluded)
+        c1 = await _insert_card(engine, ticker="NVDA", signal="BULLISH", status="active")
+        c2 = await _insert_card(engine, ticker="AMD", signal="BEARISH", status="active")
+        c3 = await _insert_card(engine, ticker="MSFT", signal="NEUTRAL", status="active")
+        c4 = await _insert_card(engine, ticker="INTC", signal="BULLISH", status="needs_review")
+
+        # Completed runs: 5 total -> 3 produce actionable published cards (c1, c2, c3),
+        # 1 points to needs_review (c4), 1 has no signal_card_id.
+        await _insert_run(engine, run_id="ok-1", ticker="NVDA", status="completed", signal_card_id=c1)
+        await _insert_run(engine, run_id="ok-2", ticker="AMD", status="completed", signal_card_id=c2)
+        await _insert_run(engine, run_id="ok-3", ticker="MSFT", status="completed", signal_card_id=c3)
+        await _insert_run(engine, run_id="ok-4", ticker="INTC", status="completed", signal_card_id=c4)
+        await _insert_run(engine, run_id="ok-5", ticker="AVGO", status="completed", signal_card_id=None)
+
+        # Active runs: 1 pending + 1 running
+        await _insert_run(engine, run_id="act-1", ticker="NVDA", status="pending")
+        await _insert_run(engine, run_id="act-2", ticker="AMD", status="running")
+
+        # Failed runs: 14 total across 5 distinct error categories (to test top-4 cap and 12-id cap)
+        failure_specs = [
+            ("fail-1", "429 rate limit exceeded"),
+            ("fail-2", "429 rate limit exceeded"),
+            ("fail-3", "429 quota reached"),
+            ("fail-4", "Key limit exceeded"),
+            ("fail-5", "Connection refused to ollama"),
+            ("fail-6", "[WinError 10061] connection refused"),
+            ("fail-7", "ConnectError: ollama offline"),
+            ("fail-8", "Request timed out"),
+            ("fail-9", "Read timeout after 120s"),
+            ("fail-10", "401 Unauthorized invalid API key"),
+            ("fail-11", "403 authentication error"),
+            ("fail-12", "yfinance market data fetch failed"),
+            ("fail-13", "429 overloaded"),
+            ("fail-14", "Connection refused to ollama"),
+        ]
+        for idx, (rid, err) in enumerate(failure_specs):
+            ts = (base_time + timedelta(minutes=idx)).isoformat()
+            await _insert_run(
+                engine,
+                run_id=rid,
+                ticker="NVDA",
+                status="failed",
+                error=err,
+                created_at=ts,
+            )
+
+        # Predictions: 3 directional scored (2 correct, 1 wrong), 1 neutral scored (ignored when dir_scored>0), 2 pending
+        await _insert_prediction(engine, ticker="NVDA", ai_direction="BULLISH", prediction_correct=1, excess_return_5d=4.2)
+        await _insert_prediction(engine, ticker="AMD", ai_direction="BEARISH", prediction_correct=1, excess_return_5d=2.8)
+        await _insert_prediction(engine, ticker="MSFT", ai_direction="BULLISH", prediction_correct=0, excess_return_5d=-1.0)
+        await _insert_prediction(engine, ticker="AVGO", ai_direction="NEUTRAL", prediction_correct=1, excess_return_5d=0.0)
+        await _insert_prediction(engine, ticker="TSM", ai_direction="BULLISH", prediction_correct=None, excess_return_5d=None)
+        await _insert_prediction(engine, ticker="MU", ai_direction="BEARISH", prediction_correct=None, excess_return_5d=None)
+
+        resp = api_client.get("/api/v1/pipeline/trust")
+        assert resp.status_code == 200
+        body = resp.json()
+
+        assert body["completed_runs"] == 5
+        assert body["failed_runs"] == 14
+        assert body["active_runs"] == 2
+        assert body["terminal_runs"] == 19
+        assert body["reliability_pct"] == round((5 / 19) * 100, 1)
+
+        assert body["judged_runs"] == 3
+        assert body["judgement_rate_pct"] == 60.0
+
+        assert body["total_cards"] == 3
+        assert body["directional_cards"] == 2
+        assert body["directional_rate_pct"] == 66.7
+
+        assert body["accuracy_scored"] == 3
+        assert body["accuracy_correct"] == 2
+        assert body["accuracy_pending"] == 2
+        assert body["accuracy_pct"] == 66.7
+        # Average excess_return_5d across the 4 scored predictions: (4.2 + 2.8 - 1.0 + 0.0) / 4 = 1.5
+        assert body["avg_excess_return_pct"] == 1.5
+
+        # Top 4 failures sorted descending: rate_limit (5), provider_offline (4), auth (2), timeout (2)
+        assert len(body["top_failures"]) == 4
+        assert body["top_failures"][0]["category"] == "rate_limit"
+        assert body["top_failures"][0]["count"] == 5
+        assert body["top_failures"][1]["category"] == "provider_offline"
+        assert body["top_failures"][1]["count"] == 4
+        assert {f["category"] for f in body["top_failures"][2:]} == {"auth", "timeout"}
+        assert all(f["count"] == 2 for f in body["top_failures"][2:])
+
+        # Up to 12 most recent failed run IDs (newest first: fail-14 down to fail-3)
+        assert len(body["recent_failed_run_ids"]) == 12
+        assert body["recent_failed_run_ids"][0] == "fail-14"
+        assert body["recent_failed_run_ids"][-1] == "fail-3"
+
+    @pytest.mark.asyncio
+    async def test_trust_accuracy_fallback_when_zero_directional_scored(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        await _insert_prediction(engine, ticker="NVDA", ai_direction="NEUTRAL", prediction_correct=1, excess_return_5d=0.5)
+        await _insert_prediction(engine, ticker="AMD", ai_direction="NEUTRAL", prediction_correct=0, excess_return_5d=-0.5)
+
+        resp = api_client.get("/api/v1/pipeline/trust")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["accuracy_scored"] == 2
+        assert body["accuracy_correct"] == 1
+        assert body["accuracy_pct"] == 50.0
+        assert body["avg_excess_return_pct"] == 0.0
+
+    @pytest.mark.asyncio
+    async def test_trust_scopes_to_current_user_plus_legacy_null_rows(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        c_mine = await _insert_card(engine, ticker="NVDA", signal="BULLISH", user_email=TEST_USER)
+        c_legacy = await _insert_card(engine, ticker="AAPL", signal="BEARISH", user_email=None)
+        c_other = await _insert_card(engine, ticker="TSLA", signal="BULLISH", user_email=OTHER_USER)
+
+        await _insert_run(engine, run_id="mine-1", ticker="NVDA", status="completed", signal_card_id=c_mine, user_email=TEST_USER)
+        await _insert_run(engine, run_id="legacy-1", ticker="AAPL", status="completed", signal_card_id=c_legacy, user_email=None)
+        await _insert_run(engine, run_id="other-1", ticker="TSLA", status="completed", signal_card_id=c_other, user_email=OTHER_USER)
+        await _insert_run(engine, run_id="other-fail", ticker="TSLA", status="failed", error="429", user_email=OTHER_USER)
+
+        await _insert_prediction(engine, ticker="NVDA", ai_direction="BULLISH", prediction_correct=1, user_email=TEST_USER)
+        await _insert_prediction(engine, ticker="TSLA", ai_direction="BULLISH", prediction_correct=0, user_email=OTHER_USER)
+
+        resp = api_client.get("/api/v1/pipeline/trust")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["completed_runs"] == 2
+        assert body["failed_runs"] == 0
+        assert body["total_cards"] == 2
+        assert body["accuracy_scored"] == 1
+        assert body["accuracy_pct"] == 100.0
+        assert "other-fail" not in body["recent_failed_run_ids"]
+
+    @pytest.mark.asyncio
+    async def test_trust_market_filter_us_and_hk(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        c_us = await _insert_card(engine, ticker="NVDA", signal="BULLISH")
+        c_hk1 = await _insert_card(engine, ticker="0700.HK", signal="BULLISH")
+        c_hk2 = await _insert_card(engine, ticker="9988.hk", signal="NEUTRAL")
+
+        await _insert_run(engine, run_id="us-ok", ticker="NVDA", status="completed", signal_card_id=c_us)
+        await _insert_run(engine, run_id="us-fail", ticker="AAPL", status="failed", error="Request timed out")
+        await _insert_run(engine, run_id="hk-ok-1", ticker="0700.HK", status="completed", signal_card_id=c_hk1)
+        await _insert_run(engine, run_id="hk-ok-2", ticker="9988.hk", status="completed", signal_card_id=c_hk2)
+
+        await _insert_prediction(engine, ticker="NVDA", ai_direction="BULLISH", prediction_correct=1, excess_return_5d=3.0)
+        await _insert_prediction(engine, ticker="0700.HK", ai_direction="BULLISH", prediction_correct=0, excess_return_5d=-2.0)
+
+        hk = api_client.get("/api/v1/pipeline/trust?market=hk").json()
+        assert hk["completed_runs"] == 2
+        assert hk["failed_runs"] == 0
+        assert hk["reliability_pct"] == 100.0
+        assert hk["total_cards"] == 2
+        assert hk["directional_cards"] == 1
+        assert hk["directional_rate_pct"] == 50.0
+        assert hk["accuracy_scored"] == 1
+        assert hk["accuracy_pct"] == 0.0
+        assert hk["recent_failed_run_ids"] == []
+
+        us = api_client.get("/api/v1/pipeline/trust?market=us").json()
+        assert us["completed_runs"] == 1
+        assert us["failed_runs"] == 1
+        assert us["reliability_pct"] == 50.0
+        assert us["total_cards"] == 1
+        assert us["directional_cards"] == 1
+        assert us["accuracy_scored"] == 1
+        assert us["accuracy_pct"] == 100.0
+        assert us["recent_failed_run_ids"] == ["us-fail"]
+
+
+# ══════════════════════════════════════════════════════════════════
+# 5. GET /api/v1/pipeline/health
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestPipelineHealthEndpoint:
+    def test_health_ok_and_force_param(
+        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[dict[str, Any]] = []
+
+        def fake_health(timeout: int = 15, *, force: bool = False) -> bool:
+            calls.append({"timeout": timeout, "force": force})
+            return True
+
+        monkeypatch.setattr(llm_client, "check_llm_health", fake_health)
+
+        r1 = api_client.get("/api/v1/pipeline/health")
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["ok"] is True
+        assert b1["category"] is None
+        assert b1["label"] == "Engine ready"
+        assert b1["hint"] == ""
+        assert isinstance(b1["latency_ms"], int) and b1["latency_ms"] >= 0
+        assert b1["provider"]
+        assert b1["model"]
+        assert calls[-1] == {"timeout": 8, "force": False}
+
+        r2 = api_client.get("/api/v1/pipeline/health?force=true")
+        assert r2.status_code == 200
+        assert r2.json()["ok"] is True
+        assert calls[-1] == {"timeout": 8, "force": True}
+
+    def test_health_failure_returns_http_200_with_classified_error(
+        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def failing_health(timeout: int = 15, *, force: bool = False) -> bool:
+            cause = RuntimeError("Error code: 429 - Key limit exceeded")
+            err = LLMHealthCheckError("Cannot reach LLM")
+            err.__cause__ = cause
+            raise err
+
+        monkeypatch.setattr(llm_client, "check_llm_health", failing_health)
+
+        resp = api_client.get("/api/v1/pipeline/health?force=true")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is False
+        assert body["category"] == "rate_limit"
+        assert body["label"] == "Rate limit / quota"
+        assert body["hint"] == "Wait 30s or switch to a free/local model."
+        assert isinstance(body["latency_ms"], int) and body["latency_ms"] >= 0
+
+
+# ══════════════════════════════════════════════════════════════════
+# 6. POST /api/v1/pipeline/runs/retry-failed + BYO route forwarding
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestRetryFailedRunsEndpoint:
+    def test_retry_failed_when_none_exist_returns_zero(
+        self, api_client: TestClient
+    ) -> None:
+        with (
+            patch(
+                "app.api.routes.pipeline._ensure_llm_ready",
+                new_callable=AsyncMock,
+            ) as llm_mock,
+            patch(
+                "app.api.routes.pipeline.runner.launch_run",
+                new_callable=AsyncMock,
+            ) as launch_mock,
+        ):
+            resp = api_client.post("/api/v1/pipeline/runs/retry-failed", json={})
+
+        assert resp.status_code == 202
+        assert resp.json() == {"retried_count": 0, "skipped_count": 0, "runs": []}
+        llm_mock.assert_not_awaited()
+        launch_mock.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_retry_failed_deduplicates_and_scopes_to_user(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        async with engine.begin() as conn:
+            await agent_repo.ensure_builtin_agents(conn)
+            all_agents = await agent_repo.list_agents(conn, user_email=TEST_USER)
+        a1, a2 = all_agents[0], all_agents[1]
+
+        base_time = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
+        # Duplicate failed runs for (NVDA, a1, ai_semiconductors) -> only 1 should retry
+        await _insert_run(
+            engine,
+            run_id="dup-old",
+            ticker="NVDA",
+            sector_id="ai_semiconductors",
+            agent_id=a1.id,
+            agent_name=a1.name,
+            status="failed",
+            error="timeout",
+            created_at=base_time.isoformat(),
+        )
+        await _insert_run(
+            engine,
+            run_id="dup-new",
+            ticker="NVDA",
+            sector_id="ai_semiconductors",
+            agent_id=a1.id,
+            agent_name=a1.name,
+            status="failed",
+            error="timeout",
+            created_at=(base_time + timedelta(minutes=5)).isoformat(),
+        )
+        # Distinct failed run for (AMD, a2, ai_semiconductors)
+        await _insert_run(
+            engine,
+            run_id="amd-fail",
+            ticker="AMD",
+            sector_id="ai_semiconductors",
+            agent_id=a2.id,
+            agent_name=a2.name,
+            status="failed",
+            error="429",
+            created_at=(base_time + timedelta(minutes=3)).isoformat(),
+        )
+        # Completed run & other user's failed run must be ignored
+        await _insert_run(
+            engine,
+            run_id="done-run",
+            ticker="MSFT",
+            sector_id="general",
+            agent_id=a1.id,
+            status="completed",
+        )
+        await _insert_run(
+            engine,
+            run_id="other-user-fail",
+            ticker="TSLA",
+            sector_id="general",
+            agent_id=a1.id,
+            status="failed",
+            user_email=OTHER_USER,
+        )
+
+        with (
+            patch(
+                "app.api.routes.pipeline._ensure_llm_ready",
+                new_callable=AsyncMock,
+            ) as llm_mock,
+            patch(
+                "app.api.routes.pipeline.runner.launch_run",
+                new_callable=AsyncMock,
+            ) as launch_mock,
+        ):
+            resp = api_client.post("/api/v1/pipeline/runs/retry-failed", json={})
+
+        assert resp.status_code == 202
+        body = resp.json()
+        assert body["retried_count"] == 2
+        assert body["skipped_count"] == 1
+        assert len(body["runs"]) == 2
+        assert {(r["ticker"], r["agent_id"]) for r in body["runs"]} == {
+            ("NVDA", a1.id),
+            ("AMD", a2.id),
+        }
+        llm_mock.assert_awaited_once()
+        assert launch_mock.await_count == 2
+
+        # Verify the 2 new pending rows exist in pipeline_runs
+        async with engine.begin() as conn:
+            new_ids = [r["run_id"] for r in body["runs"]]
+            rows = (
+                await conn.execute(
+                    text("SELECT run_id, status FROM pipeline_runs WHERE status = 'pending'")
+                )
+            ).mappings().all()
+        assert {r["run_id"] for r in rows} == set(new_ids)
+
+    @pytest.mark.asyncio
+    async def test_retry_failed_explicit_run_ids_dry_run_and_quota(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        async with engine.begin() as conn:
+            await agent_repo.ensure_builtin_agents(conn)
+            all_agents = await agent_repo.list_agents(conn, user_email=TEST_USER)
+        a1 = all_agents[0]
+
+        await _insert_run(engine, run_id="target-1", ticker="NVDA", agent_id=a1.id, status="failed")
+        await _insert_run(engine, run_id="target-2", ticker="AMD", agent_id=a1.id, status="failed")
+
+        # 1. Explicit run_ids + dry_run=True skips LLM readiness and uses launch_dry_run
+        with (
+            patch(
+                "app.api.routes.pipeline._ensure_llm_ready",
+                new_callable=AsyncMock,
+            ) as llm_mock,
+            patch(
+                "app.api.routes.pipeline.runner.launch_dry_run",
+                new_callable=AsyncMock,
+            ) as dry_mock,
+        ):
+            resp = api_client.post(
+                "/api/v1/pipeline/runs/retry-failed",
+                json={"run_ids": ["target-1"], "dry_run": True},
+            )
+
+        assert resp.status_code == 202
+        body = resp.json()
+        assert body["retried_count"] == 1
+        assert body["runs"][0]["ticker"] == "NVDA"
+        llm_mock.assert_not_awaited()
+        dry_mock.assert_awaited_once()
+
+        # 2. Quota enforcement returns 429 before launching
+        with (
+            patch(
+                "app.api.routes.pipeline._enforce_run_quota",
+                new_callable=AsyncMock,
+                side_effect=HTTPException(status_code=429, detail="Quota hit"),
+            ),
+            patch(
+                "app.api.routes.pipeline.runner.launch_run",
+                new_callable=AsyncMock,
+            ) as launch_mock,
+        ):
+            over = api_client.post(
+                "/api/v1/pipeline/runs/retry-failed",
+                json={"run_ids": ["target-2"]},
+            )
+        assert over.status_code == 429
+        launch_mock.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_retry_failed_and_batch_forward_byo_credentials(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        async with engine.begin() as conn:
+            await agent_repo.ensure_builtin_agents(conn)
+            all_agents = await agent_repo.list_agents(conn, user_email=TEST_USER)
+        a1 = all_agents[0]
+        await _insert_run(engine, run_id="byo-fail", ticker="NVDA", agent_id=a1.id, status="failed")
+
+        with (
+            patch(
+                "app.api.routes.pipeline._ensure_llm_ready",
+                new_callable=AsyncMock,
+            ) as llm_mock,
+            patch(
+                "app.api.routes.pipeline.runner.launch_run",
+                new_callable=AsyncMock,
+            ) as launch_mock,
+        ):
+            resp = api_client.post(
+                "/api/v1/pipeline/runs/retry-failed",
+                json={
+                    "run_ids": ["byo-fail"],
+                    "api_key": "sk-byo-999",
+                    "base_url": "https://byo.example/v1",
+                    "model": "custom/byo-model",
+                },
+            )
+
+        assert resp.status_code == 202
+        llm_mock.assert_awaited_once_with(
+            api_key="sk-byo-999",
+            base_url="https://byo.example/v1",
+            model="custom/byo-model",
+        )
+        assert launch_mock.await_args.kwargs["llm_api_key"] == "sk-byo-999"
+        assert launch_mock.await_args.kwargs["llm_base_url"] == "https://byo.example/v1"
+        assert launch_mock.await_args.kwargs["model_override"] == "custom/byo-model"
+
+        # Batch route calls _ensure_llm_ready with BYO creds when dry_run=False, skips when dry_run=True
+        with (
+            patch(
+                "app.api.routes.pipeline._ensure_llm_ready",
+                new_callable=AsyncMock,
+            ) as batch_llm,
+            patch(
+                "app.api.routes.pipeline._execute_batch",
+                new_callable=AsyncMock,
+            ),
+        ):
+            r_live = api_client.post(
+                "/api/v1/pipeline/batches",
+                json={
+                    "tickers": ["NVDA"],
+                    "api_key": "sk-batch-key",
+                    "base_url": "https://batch.example/v1",
+                    "model": "custom/batch-model",
+                    "dry_run": False,
+                },
+            )
+            assert r_live.status_code == 202
+            batch_llm.assert_awaited_once_with(
+                api_key="sk-batch-key",
+                base_url="https://batch.example/v1",
+                model="custom/batch-model",
+            )
+
+            batch_llm.reset_mock()
+            r_dry = api_client.post(
+                "/api/v1/pipeline/batches",
+                json={"tickers": ["NVDA"], "dry_run": True},
+            )
+            assert r_dry.status_code == 202
+            batch_llm.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_all_trigger_routes_forward_byo_credentials_to_ensure_llm_ready(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        async with engine.begin() as conn:
+            await agent_repo.ensure_builtin_agents(conn)
+            all_agents = await agent_repo.list_agents(conn, user_email=TEST_USER)
+        a1 = all_agents[0]
+
+        byo = {
+            "api_key": "sk-route-byo",
+            "base_url": "https://route-byo.example/v1",
+            "model": "custom/route-model",
+        }
+        expected_kwargs = {
+            "api_key": "sk-route-byo",
+            "base_url": "https://route-byo.example/v1",
+            "model": "custom/route-model",
+        }
+
+        with (
+            patch(
+                "app.api.routes.pipeline._ensure_llm_ready",
+                new_callable=AsyncMock,
+            ) as llm_mock,
+            patch(
+                "app.api.routes.pipeline.runner.launch_run",
+                new_callable=AsyncMock,
+            ),
+        ):
+            r_single = api_client.post(
+                "/api/v1/pipeline/runs",
+                json={"ticker": "NVDA", "sector_id": "ai_semiconductors", **byo},
+            )
+            assert r_single.status_code == 202
+            assert llm_mock.await_args.kwargs == expected_kwargs
+
+            llm_mock.reset_mock()
+            r_fanout = api_client.post(
+                "/api/v1/pipeline/runs/fanout",
+                json={"ticker": "NVDA", "agent_ids": [a1.id], **byo},
+            )
+            assert r_fanout.status_code == 202
+            assert llm_mock.await_args.kwargs == expected_kwargs
+
+            llm_mock.reset_mock()
+            r_sec_fanout = api_client.post(
+                "/api/v1/pipeline/runs/sector-fanout",
+                json={
+                    "sector_id": "ai_semiconductors",
+                    "tickers": ["NVDA"],
+                    "agent_ids": [a1.id],
+                    **byo,
+                },
+            )
+            assert r_sec_fanout.status_code == 202
+            assert llm_mock.await_args.kwargs == expected_kwargs
+
+            llm_mock.reset_mock()
+            r_synth = api_client.post(
+                "/api/v1/pipeline/runs/sector-synthesis",
+                json={"sector_id": "ai_semiconductors", **byo},
+            )
+            assert r_synth.status_code == 202
+            assert llm_mock.await_args.kwargs == expected_kwargs
+
+    @pytest.mark.asyncio
+    async def test_retry_failed_handles_sector_synthesis_missing_agent_and_limit(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        base_time = datetime(2026, 12, 22, 9, 0, tzinfo=timezone.utc)
+        # 1. Sector synthesis failed run
+        await _insert_run(
+            engine,
+            run_id="synth-fail",
+            ticker="AI & SEMICONDUCTORS",
+            sector_id="ai_semiconductors",
+            agent_id=None,
+            agent_name="Sector Strategist",
+            status="failed",
+            error="timeout",
+            created_at=(base_time + timedelta(minutes=3)).isoformat(),
+        )
+        # 2. Failed run pointing to a non-existent/deleted agent -> skipped cleanly
+        await _insert_run(
+            engine,
+            run_id="orphan-agent-fail",
+            ticker="AAPL",
+            sector_id="general",
+            agent_id=99999,
+            agent_name="Deleted Custom Analyst",
+            status="failed",
+            error="timeout",
+            created_at=(base_time + timedelta(minutes=2)).isoformat(),
+        )
+        # 3. Extra older failed run to verify limit=2
+        await _insert_run(
+            engine,
+            run_id="older-fail",
+            ticker="NVDA",
+            sector_id="ai_semiconductors",
+            agent_id=1,
+            status="failed",
+            error="timeout",
+            created_at=(base_time + timedelta(minutes=1)).isoformat(),
+        )
+
+        with (
+            patch(
+                "app.api.routes.pipeline._ensure_llm_ready",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "app.api.routes.pipeline.runner.launch_run",
+                new_callable=AsyncMock,
+            ) as launch_mock,
+        ):
+            resp = api_client.post(
+                "/api/v1/pipeline/runs/retry-failed",
+                json={"limit": 2},
+            )
+
+        assert resp.status_code == 202
+        body = resp.json()
+        assert body["retried_count"] == 1
+        assert body["skipped_count"] == 1
+        assert body["runs"][0]["previous_run_id"] == "synth-fail"
+        assert body["runs"][0]["agent_name"] == "Sector Strategist"
+        assert launch_mock.await_args.kwargs["synthesis"] is True
+

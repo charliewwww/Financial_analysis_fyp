@@ -850,6 +850,7 @@ describe("PerformancePage Printable Track Record Audit", () => {
       );
 
       // Drill down to NVDA -> copied Markdown narrows KPIs & attribution to NVDA
+      fireEvent.click(screen.getByTestId("perf-deep-analytics-toggle"));
       const nvdaRow = screen.getByTestId("ticker-attribution-row-NVDA");
       fireEvent.click(within(nvdaRow).getByRole("button"));
       fireEvent.click(copyBtn);
@@ -880,6 +881,7 @@ describe("PerformancePage Printable Track Record Audit", () => {
       );
 
       const hkCopyBtn = await screen.findByTestId("performance-copy-record-btn");
+      fireEvent.click(screen.getByTestId("perf-deep-analytics-toggle"));
       await waitFor(() => {
         expect(screen.getByTestId("ticker-attribution-row-0700.HK")).toBeInTheDocument();
       });
@@ -949,6 +951,7 @@ describe("PerformancePage Opaque ActiveFilterBanner & Best-vs-Worst Compare Link
       </QueryClientProvider>,
     );
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     const attrSection = await screen.findByTestId("ticker-attribution-section");
     const compareLink = within(attrSection).getByTestId(
       "performance-best-vs-worst-link",
@@ -983,6 +986,7 @@ describe("PerformancePage Opaque ActiveFilterBanner & Best-vs-Worst Compare Link
       </QueryClientProvider>,
     );
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     const hkLink = await screen.findByTestId("performance-best-vs-worst-link");
     expect(hkLink).toHaveAttribute(
       "href",
@@ -1024,6 +1028,7 @@ describe("PerformancePage Opaque ActiveFilterBanner & Best-vs-Worst Compare Link
       </QueryClientProvider>,
     );
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     await screen.findByTestId("ticker-attribution-row-NVDA");
     expect(screen.getByTestId("ticker-attribution-row-TSLA")).toBeInTheDocument();
     expect(
@@ -1046,6 +1051,7 @@ describe("PerformancePage Opaque ActiveFilterBanner & Best-vs-Worst Compare Link
       </QueryClientProvider>,
     );
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     await screen.findByTestId("ticker-attribution-section");
     expect(
       screen.queryByTestId("performance-best-vs-worst-link"),

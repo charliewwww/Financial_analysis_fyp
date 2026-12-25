@@ -5,10 +5,14 @@ import type {
   ChiefVerdict,
   ChiefVerdictAccuracy,
   PaginatedResponse,
+  PipelineHealthResponse,
   PipelineRun,
+  PipelineTrustSummary,
   Prediction,
   ReportDetail,
   ReportSummary,
+  RetryFailedRunsRequest,
+  RetryFailedRunsResponse,
   RunFanoutRequest,
   RunFanoutResponse,
   RunRequest,
@@ -491,6 +495,31 @@ export function fetchRuns(
 
 export function fetchRun(runId: string): Promise<PipelineRun> {
   return apiFetch(`/pipeline/runs/${runId}`);
+}
+
+export function fetchPipelineTrust(
+  market?: string | null
+): Promise<PipelineTrustSummary> {
+  const normalized = market?.trim().toLowerCase();
+  const qs = normalized ? `?market=${encodeURIComponent(normalized)}` : "";
+  return apiFetch<PipelineTrustSummary>(`/pipeline/trust${qs}`);
+}
+
+export function fetchPipelineHealth(
+  force = false
+): Promise<PipelineHealthResponse> {
+  return apiFetch<PipelineHealthResponse>(
+    `/pipeline/health?force=${force ? "true" : "false"}`
+  );
+}
+
+export function retryFailedPipelineRuns(
+  body: RetryFailedRunsRequest = {}
+): Promise<RetryFailedRunsResponse> {
+  return apiFetch<RetryFailedRunsResponse>("/pipeline/runs/retry-failed", {
+    method: "POST",
+    body: JSON.stringify(withLlmCreds(body)),
+  });
 }
 
 /** Returns the full SSE URL for use with EventSource (not a fetch call). */

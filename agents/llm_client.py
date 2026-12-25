@@ -16,6 +16,7 @@ Observability:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import threading
@@ -403,11 +404,24 @@ _RETRYABLE_ERRORS = (
     "429",                # HTTP 429 status code in error string
     "timeout",
     "timed out",
+    "500",
+    "internal server error",
     "502",
+    "bad gateway",
     "503",
+    "service unavailable",
     "504",
     "overloaded",
     "connection",
+    "read error",
+    "remoteprotocolerror",
+    "connecterror",
+    "apiconnectionerror",
+    "reset by peer",
+    "broken pipe",
+    "temporarily unavailable",
+    "peer closed connection",
+    "eof",
     "empty choices",
     "empty answer",
     "has no len",
@@ -416,9 +430,129 @@ _RETRYABLE_ERRORS = (
 )
 
 
+def classify_llm_error(error: str | Exception | None) -> dict[str, str]:
+    """Classify a raw pipeline/LLM error into a user-actionable category."""
+    if isinstance(error, BaseException) and error.__cause__ is not None:
+        cause_info = classify_llm_error(error.__cause__)
+        if cause_info["category"] != "other":
+            return cause_info
+
+    if isinstance(error, BaseException):
+        msg = f"{type(error).__name__} {error}".strip().lower()
+    else:
+        msg = str(error or "").strip().lower()
+
+    if not msg:
+        return {
+            "category": "other",
+            "label": "Pipeline error",
+            "hint": "Retry failed runs or check engine health.",
+        }
+
+    if any(
+        kw in msg
+        for kw in (
+            "yfinance",
+            "yahoo",
+            "edgar",
+            "sec filing",
+            "market data",
+            "fetch failed",
+        )
+    ):
+        return {
+            "category": "data_fetch",
+            "label": "Market data fetch",
+            "hint": "Upstream quote or news feed timed out; retry.",
+        }
+
+    if any(
+        kw in msg
+        for kw in (
+            "validation failed",
+            "needs_review",
+            "claim check",
+        )
+    ):
+        return {
+            "category": "validation",
+            "label": "Claim validation",
+            "hint": "Verification flagged numbers; rerun to refresh.",
+        }
+
+    if any(
+        kw in msg
+        for kw in (
+            "429",
+            "rate limit",
+            "rate-limit",
+            "rate_limit",
+            "ratelimit",
+            "quota",
+            "key limit exceeded",
+            "credit",
+            "overloaded",
+        )
+    ):
+        return {
+            "category": "rate_limit",
+            "label": "Rate limit / quota",
+            "hint": "Wait 30s or switch to a free/local model.",
+        }
+
+    if any(
+        kw in msg
+        for kw in (
+            "401",
+            "403",
+            "unauthorized",
+            "api key",
+            "api_key",
+            "invalid key",
+            "authentication",
+        )
+    ):
+        return {
+            "category": "auth",
+            "label": "Auth / API key",
+            "hint": "Verify your API key in Settings.",
+        }
+
+    if any(kw in msg for kw in ("timeout", "timed out", "deadline")):
+        return {
+            "category": "timeout",
+            "label": "Model timeout",
+            "hint": "Retry or choose a faster model.",
+        }
+
+    if any(
+        kw in msg
+        for kw in (
+            "connection refused",
+            "winerror 10061",
+            "cannot reach",
+            "connecterror",
+            "connection error",
+            "name resolution",
+            "ollama",
+        )
+    ):
+        return {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
+    return {
+        "category": "other",
+        "label": "Pipeline error",
+        "hint": "Retry failed runs or check engine health.",
+    }
+
+
 def _is_retryable(exc: Exception) -> bool:
     """Check if an exception is transient and worth retrying."""
-    msg = str(exc).lower()
+    msg = f"{type(exc).__name__} {exc}".lower()
     return any(kw in msg for kw in _RETRYABLE_ERRORS)
 
 
@@ -441,12 +575,32 @@ def _retry_delay(attempt: int, exc: Exception | None = None) -> float:
 
 # ── Health check ──────────────────────────────────────────────────
 
+_HEALTH_CACHE_TTL = 30.0
+_health_cache_lock = threading.Lock()
+_health_cache: dict[tuple[str, str, str], float] = {}
+_health_cache_client_id: dict[tuple[str, str, str], int] = {}
+
+
+def clear_llm_health_cache() -> None:
+    """Clear the thread-safe LLM health check TTL cache (primarily for tests)."""
+    with _health_cache_lock:
+        _health_cache.clear()
+        _health_cache_client_id.clear()
+
+
 class LLMHealthCheckError(Exception):
     """Raised when the LLM is unreachable — fails fast before data fetch."""
     pass
 
 
-def check_llm_health(timeout: int = 15) -> bool:
+def check_llm_health(
+    timeout: int = 15,
+    *,
+    api_key: str = "",
+    base_url: str = "",
+    model: str = "",
+    force: bool = False,
+) -> bool:
     """
     Quick pre-flight check: can we reach the LLM?
 
@@ -454,19 +608,45 @@ def check_llm_health(timeout: int = 15) -> bool:
     pipeline should abort immediately instead of spending 3+ minutes
     fetching data that can never be analyzed.
 
+    Respects per-request BYO credentials (api_key/base_url/model), avoids
+    acquiring the global inference semaphore (preventing slot deadlocks while
+    analyst jobs are active), and caches healthy responses for 30s unless
+    ``force=True``.
+
     Returns True if healthy. Raises LLMHealthCheckError if not.
     """
-    if LLM_PROVIDER == "openrouter" and not LLM_API_KEY:
+    byo_key = (api_key or "").strip()
+    effective_api_key = byo_key or LLM_API_KEY
+    effective_base_url = (base_url or "").strip() or LLM_BASE_URL
+    effective_model = (model or "").strip() or FAST_MODEL
+    effective_provider = "custom" if byo_key else LLM_PROVIDER
+
+    if not byo_key and LLM_PROVIDER == "openrouter" and not LLM_API_KEY:
         raise LLMHealthCheckError(
             "OPENROUTER_API_KEY is not set. Add it to your .env file.\n"
             "  Get a free key at: https://openrouter.ai/keys\n"
             "  Or switch to local Ollama: set LLM_PROVIDER=ollama in .env"
         )
 
+    key_hash = hashlib.sha256((effective_api_key or "").encode("utf-8")).hexdigest()[:12]
+    cache_key = (effective_base_url, effective_model, key_hash)
+
+    client_cls_id = id(OpenAI)
+    if not force:
+        with _health_cache_lock:
+            cached_ts = _health_cache.get(cache_key)
+            cached_cls_id = _health_cache_client_id.get(cache_key)
+        if (
+            cached_ts is not None
+            and (cached_cls_id is None or cached_cls_id == client_cls_id)
+            and (_time.monotonic() - cached_ts) < _HEALTH_CACHE_TTL
+        ):
+            return True
+
     try:
         client = OpenAI(
-            api_key=LLM_API_KEY,
-            base_url=LLM_BASE_URL,
+            api_key=effective_api_key,
+            base_url=effective_base_url,
             timeout=timeout,
         )
         # GLM-4.7-Flash (and similar reasoning models) consume "reasoning
@@ -474,44 +654,57 @@ def check_llm_health(timeout: int = 15) -> bool:
         # A trivial prompt may use ~70-100 reasoning tokens, so we need
         # max_tokens >> expected content length.
         health_kwargs: dict = dict(
-            model=FAST_MODEL,
+            model=effective_model,
             messages=[{"role": "user", "content": "Reply with exactly: OK"}],
             max_tokens=300,
             temperature=0,
         )
-        health_kwargs.update(model_call_options(FAST_MODEL))
-        with _llm_slot(FAST_MODEL):
-            response = client.chat.completions.create(**health_kwargs)
-        content = (response.choices[0].message.content or "").strip()
+        health_kwargs.update(model_call_options(effective_model))
+        response = client.chat.completions.create(**health_kwargs)
+        choices = getattr(response, "choices", None) or []
+        content = (choices[0].message.content or "").strip() if choices else ""
         if not content:
             # One retry — sometimes the model needs a nudge
             retry_kwargs: dict = dict(
-                model=FAST_MODEL,
+                model=effective_model,
                 messages=[{"role": "user", "content": "Say hello"}],
                 max_tokens=500,
                 temperature=0.5,
             )
-            retry_kwargs.update(model_call_options(FAST_MODEL))
-            with _llm_slot(FAST_MODEL):
-                response = client.chat.completions.create(**retry_kwargs)
-            content = (response.choices[0].message.content or "").strip()
+            retry_kwargs.update(model_call_options(effective_model))
+            response = client.chat.completions.create(**retry_kwargs)
+            choices = getattr(response, "choices", None) or []
+            content = (choices[0].message.content or "").strip() if choices else ""
         if not content:
+            with _health_cache_lock:
+                _health_cache.pop(cache_key, None)
+                _health_cache_client_id.pop(cache_key, None)
             raise LLMHealthCheckError(
                 f"LLM returned empty response during health check.\n"
-                f"  Provider: {LLM_PROVIDER} | Model: {FAST_MODEL}\n"
+                f"  Provider: {effective_provider} | Model: {effective_model}\n"
                 f"  The model may be overloaded or quota exceeded.\n"
                 f"  Try again in a moment."
             )
-        logger.info("LLM health check passed (%s via %s)", FAST_MODEL, LLM_PROVIDER)
+        with _health_cache_lock:
+            _health_cache[cache_key] = _time.monotonic()
+            _health_cache_client_id[cache_key] = client_cls_id
+        logger.info("LLM health check passed (%s via %s)", effective_model, effective_provider)
         return True
     except LLMHealthCheckError:
+        with _health_cache_lock:
+            _health_cache.pop(cache_key, None)
+            _health_cache_client_id.pop(cache_key, None)
         raise
     except Exception as e:
+        with _health_cache_lock:
+            _health_cache.pop(cache_key, None)
+            _health_cache_client_id.pop(cache_key, None)
+        classified = classify_llm_error(e)
         raise LLMHealthCheckError(
-            f"Cannot reach LLM at {LLM_BASE_URL}.\n"
-            f"  Provider: {LLM_PROVIDER} | Model: {FAST_MODEL}\n"
+            f"Cannot reach LLM at {effective_base_url}.\n"
+            f"  Provider: {effective_provider} | Model: {effective_model}\n"
             f"  Error: {e}\n"
-            f"  {'Check your API key and internet connection.' if LLM_PROVIDER == 'openrouter' else 'Is Ollama running? Start with: ollama serve'}"
+            f"  Hint: {classified['hint']}"
         ) from e
 
 

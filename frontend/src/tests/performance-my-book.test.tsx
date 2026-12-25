@@ -260,6 +260,10 @@ function renderPerformancePage() {
   );
 }
 
+async function expandDeepAnalytics() {
+  fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   clearPortfolioState();
@@ -283,6 +287,7 @@ describe("Cycle 116A: /performance My Book Only filter & In Book micro-badges", 
 
     const { unmount } = renderPerformancePage();
 
+    await expandDeepAnalytics();
     await screen.findByTestId("ticker-attribution-section");
     expect(
       screen.queryByTestId("performance-my-book-filter-btn"),
@@ -300,6 +305,7 @@ describe("Cycle 116A: /performance My Book Only filter & In Book micro-badges", 
     upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 350 });
 
     renderPerformancePage();
+    await expandDeepAnalytics();
     await screen.findByTestId("ticker-attribution-section");
 
     expect(
@@ -319,6 +325,7 @@ describe("Cycle 116A: /performance My Book Only filter & In Book micro-badges", 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const myBookBtn = await screen.findByTestId("performance-my-book-filter-btn");
     expect(myBookBtn).toBeInTheDocument();
     expect(myBookBtn).toHaveTextContent("My Book (2)");
@@ -358,6 +365,7 @@ describe("Cycle 116A: /performance My Book Only filter & In Book micro-badges", 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const myBookBtn = await screen.findByTestId("performance-my-book-filter-btn");
     expect(myBookBtn).toHaveTextContent("My Book (3)");
 
@@ -401,6 +409,8 @@ describe("Cycle 116A: /performance My Book Only filter & In Book micro-badges", 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
+    soundSpy.mockClear();
     const myBookBtn = await screen.findByTestId("performance-my-book-filter-btn");
     const simulator = screen.getByTestId("performance-equity-simulator");
     expect(
@@ -453,6 +463,8 @@ describe("Cycle 116A: /performance My Book Only filter & In Book micro-badges", 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
+    soundSpy.mockClear();
     const myBookBtn = await screen.findByTestId("performance-my-book-filter-btn");
 
     // Toggle ON
@@ -506,6 +518,7 @@ describe("Cycle 116A: /performance My Book Only filter & In Book micro-badges", 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const llyRow = await screen.findByTestId("ticker-attribution-row-LLY");
     fireEvent.click(within(llyRow).getByRole("button"));
     expect(screen.getByTestId("calls-ticker-badge")).toHaveTextContent(
@@ -578,6 +591,7 @@ describe("Cycle 134B: /performance Pinned (N) filter & ★ Pinned micro-badges",
 
     const { unmount } = renderPerformancePage();
 
+    await expandDeepAnalytics();
     await screen.findByTestId("ticker-attribution-section");
     expect(screen.queryByTestId("perf-filter-pinned")).not.toBeInTheDocument();
     expect(screen.queryByTestId("perf-pinned-badge")).not.toBeInTheDocument();
@@ -588,6 +602,7 @@ describe("Cycle 134B: /performance Pinned (N) filter & ★ Pinned micro-badges",
     togglePinnedTicker("0700.HK");
 
     renderPerformancePage();
+    await expandDeepAnalytics();
     await screen.findByTestId("ticker-attribution-section");
 
     expect(screen.queryByTestId("perf-filter-pinned")).not.toBeInTheDocument();
@@ -600,6 +615,7 @@ describe("Cycle 134B: /performance Pinned (N) filter & ★ Pinned micro-badges",
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
     expect(pinnedBtn).toBeInTheDocument();
     expect(pinnedBtn).toHaveTextContent("Pinned (2)");
@@ -663,6 +679,7 @@ describe("Cycle 134B: /performance Pinned (N) filter & ★ Pinned micro-badges",
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
     expect(pinnedBtn).toHaveTextContent("Pinned (3)");
 
@@ -715,6 +732,8 @@ describe("Cycle 134B: /performance Pinned (N) filter & ★ Pinned micro-badges",
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
+    soundSpy.mockClear();
     const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
     expect(
       within(screen.getByTestId("performance-equity-simulator")).getByTestId(
@@ -843,6 +862,7 @@ describe("Cycle 134B: /performance Pinned (N) filter & ★ Pinned micro-badges",
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const myBookBtn = await screen.findByTestId("performance-my-book-filter-btn");
     const pinnedBtn = screen.getByTestId("perf-filter-pinned");
 
@@ -927,6 +947,7 @@ describe("Cycle 134B: /performance Pinned (N) filter & ★ Pinned micro-badges",
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
     fireEvent.click(pinnedBtn);
     expect(screen.getByTestId("active-filter-chip-pinned")).toBeInTheDocument();
@@ -971,6 +992,8 @@ describe("Cycle 134B: /performance Pinned (N) filter & ★ Pinned micro-badges",
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
+    soundSpy.mockClear();
     const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
     fireEvent.click(pinnedBtn);
     expect(pinnedBtn).toHaveAttribute("aria-pressed", "true");

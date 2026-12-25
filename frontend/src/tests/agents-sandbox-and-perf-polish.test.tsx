@@ -1468,6 +1468,7 @@ describe("PerformancePage Market & Evaluation Snapshot & Date Filter Polish", ()
 
     renderWithProviders(<PerformancePage />);
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     const snapshot = await screen.findByTestId("breakdown-by-market");
     expect(
       within(snapshot).getByRole("heading", {
@@ -1537,6 +1538,7 @@ describe("PerformancePage Market & Evaluation Snapshot & Date Filter Polish", ()
 
     renderWithProviders(<PerformancePage />);
 
+    fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
     const snapshot = await screen.findByTestId("breakdown-by-market");
     await waitFor(() => {
       expect(within(snapshot).getByText("^HSI")).toBeInTheDocument();

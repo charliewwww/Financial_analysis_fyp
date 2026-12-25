@@ -906,6 +906,9 @@ describe("PerformancePage integration & architecture invariants", () => {
       </QueryClientProvider>,
     );
 
+    const deepToggle = await screen.findByTestId("perf-deep-analytics-toggle");
+    fireEvent.click(deepToggle);
+
     const simulator = await screen.findByTestId("performance-equity-simulator");
     expect(simulator).toBeInTheDocument();
     expect(container.querySelector(".al-glass")).toBeNull();

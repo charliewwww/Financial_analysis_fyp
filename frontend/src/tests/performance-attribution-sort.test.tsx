@@ -245,6 +245,10 @@ function renderPerformancePage() {
   );
 }
 
+async function expandDeepAnalytics() {
+  fireEvent.click(await screen.findByTestId("perf-deep-analytics-toggle"));
+}
+
 function getRenderedAttributionTickers(): string[] {
   const section = screen.getByTestId("ticker-attribution-section");
   const rows = section.querySelectorAll<HTMLElement>(
@@ -297,6 +301,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
   it("preserves exact default Calls order on initial render (scored desc -> hitRate desc -> pending desc -> ticker asc)", async () => {
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     await screen.findByTestId("ticker-attribution-section");
     expect(getRenderedAttributionTickers()).toEqual([
       "NVDA",
@@ -311,6 +316,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const section = await screen.findByTestId("ticker-attribution-section");
     expect(
       within(section).getByText("No calls to attribute in this filter yet."),
@@ -341,6 +347,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const section = await screen.findByTestId("ticker-attribution-section");
     expect(getRenderedAttributionTickers()).toEqual(["NVDA"]);
     expect(
@@ -354,6 +361,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
   it("renders perf-attribution-sort-bar with radiogroup/radio WAI-ARIA, print:hidden, mobile-safe flex-wrap, and 3 tactile pills", async () => {
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const section = await screen.findByTestId("ticker-attribution-section");
     const sortBar = within(section).getByTestId("perf-attribution-sort-bar");
 
@@ -397,6 +405,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
   it("applies exact brushed-gold Light/Dark active styling and neutral inactive styling with zero .al-chip-btn clash", async () => {
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const callsPill = await screen.findByTestId("perf-attribution-sort-calls");
     const accuracyPill = screen.getByTestId("perf-attribution-sort-accuracy");
     const returnPill = screen.getByTestId("perf-attribution-sort-return");
@@ -450,6 +459,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
   it("reorders ticker attribution rows live across Calls, Hit Rate %, and Avg Return", async () => {
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const callsPill = await screen.findByTestId("perf-attribution-sort-calls");
     const accuracyPill = screen.getByTestId("perf-attribution-sort-accuracy");
     const returnPill = screen.getByTestId("perf-attribution-sort-return");
@@ -503,6 +513,8 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
+    soundSpy.mockClear();
     const callsPill = await screen.findByTestId("perf-attribution-sort-calls");
     const accuracyPill = screen.getByTestId("perf-attribution-sort-accuracy");
     const returnPill = screen.getByTestId("perf-attribution-sort-return");
@@ -576,6 +588,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     await screen.findByTestId("perf-attribution-sort-bar");
 
     // Calls: NVDA (1 scored, 100%) -> AAPL (1 scored, 0%) -> AMD (0 scored, 2 pending) -> META (0 scored, 1 pending)
@@ -650,6 +663,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     await screen.findByTestId("perf-attribution-sort-bar");
 
     // Hit Rate %:
@@ -678,6 +692,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
   it("keeps performance-best-vs-worst-link (computeBestVsWorstPair) intact regardless of active attribution sort mode", async () => {
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const compareLink = await screen.findByTestId(
       "performance-best-vs-worst-link",
     );
@@ -702,6 +717,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
   it("preserves active ticker drill-down selection and Show all tickers reset while switching sort modes", async () => {
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const nvdaRow = await screen.findByTestId("ticker-attribution-row-NVDA");
     fireEvent.click(within(nvdaRow).getByRole("button"));
 
@@ -753,6 +769,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const myBookBtn = await screen.findByTestId(
       "performance-my-book-filter-btn",
     );
@@ -798,6 +815,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const copyBtn = await screen.findByTestId("perf-attribution-copy-btn");
     expect(copyBtn).toHaveTextContent("Copy Matrix");
     expect(copyBtn.className).toContain("al-print-hide");
@@ -835,6 +853,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const copyBtn = await screen.findByTestId("perf-attribution-copy-btn");
 
     // 1. Hit Rate %
@@ -913,6 +932,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     await screen.findByTestId("ticker-attribution-row-0700.HK");
     fireEvent.click(screen.getByTestId("perf-attribution-sort-return"));
 
@@ -937,6 +957,8 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
+    soundSpy.mockClear();
     const copyBtn = await screen.findByTestId("perf-attribution-copy-btn");
     vi.useFakeTimers();
 
@@ -980,6 +1002,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
     const copyBtn = await screen.findByTestId("perf-attribution-copy-btn");
     vi.useFakeTimers();
 
@@ -1009,6 +1032,8 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     renderPerformancePage();
 
+    await expandDeepAnalytics();
+    soundSpy.mockClear();
     const copyBtn = await screen.findByTestId("perf-attribution-copy-btn");
     vi.useFakeTimers();
 
@@ -1051,6 +1076,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
 
     const { container, unmount } = renderPerformancePage();
 
+    await expandDeepAnalytics();
     const copyBtn = await screen.findByTestId("perf-attribution-copy-btn");
     const sortBar = screen.getByTestId("perf-attribution-sort-bar");
     vi.useFakeTimers();

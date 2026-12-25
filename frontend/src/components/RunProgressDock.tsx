@@ -11,7 +11,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Loader2,
   CheckCircle2,
@@ -24,8 +24,9 @@ import {
   ChevronDown,
   Copy,
   Check,
+  RotateCcw,
 } from "lucide-react";
-import { fetchRuns } from "@/lib/api";
+import * as api from "@/lib/api";
 import type { PipelineRun, RunStatus, RunSummary } from "@/types/api";
 import { cn } from "@/lib/utils";
 import { playDeskSound } from "@/lib/desk-audio";
@@ -335,6 +336,7 @@ export function filterDockTickerGroups(
 }
 
 export function RunProgressDock() {
+  const queryClient = useQueryClient();
   const [minimizedActiveScope, setMinimizedActiveScope] = useState<MinimizedActiveScope | null>(
     null,
   );
@@ -351,7 +353,13 @@ export function RunProgressDock() {
     {},
   );
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [retryingFailed, setRetryingFailed] = useState(false);
+  const [retryFeedback, setRetryFeedback] = useState<{
+    kind: "ok" | "error";
+    message: string;
+  } | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
   const fastPollUntilRef = useRef<number>(0);
   const wasActiveRef = useRef<boolean>(false);
@@ -364,12 +372,16 @@ export function RunProgressDock() {
         clearTimeout(copyResetTimerRef.current);
         copyResetTimerRef.current = null;
       }
+      if (retryResetTimerRef.current !== null) {
+        clearTimeout(retryResetTimerRef.current);
+        retryResetTimerRef.current = null;
+      }
     };
   }, []);
 
   const runs = useQuery({
     queryKey: ["runs", "dock"],
-    queryFn: () => fetchRuns({ page: 1, page_size: 48 }),
+    queryFn: () => api.fetchRuns({ page: 1, page_size: 48 }),
     retry: false,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? [];
@@ -398,9 +410,14 @@ export function RunProgressDock() {
       setStatusFilter("all");
       setShowAllTickers(false);
       setCopiedSummary(false);
+      setRetryFeedback(null);
       if (copyResetTimerRef.current !== null) {
         clearTimeout(copyResetTimerRef.current);
         copyResetTimerRef.current = null;
+      }
+      if (retryResetTimerRef.current !== null) {
+        clearTimeout(retryResetTimerRef.current);
+        retryResetTimerRef.current = null;
       }
       setNow(Date.now());
       setOptimisticLaunches((prev) => [
@@ -616,7 +633,11 @@ export function RunProgressDock() {
 
   const total = visible.length;
   const done = visible.filter((r) => r.status === "completed").length;
-  const failed = visible.filter((r) => r.status === "failed").length;
+  const failedRuns = useMemo(
+    () => visible.filter((r) => r.status === "failed"),
+    [visible],
+  );
+  const failed = failedRuns.length;
   const running = active.length;
   const hasActiveRuns = running > 0;
 
@@ -688,15 +709,68 @@ export function RunProgressDock() {
     setStatusFilter("all");
     setShowAllTickers(false);
     setCopiedSummary(false);
+    setRetryFeedback(null);
     if (copyResetTimerRef.current !== null) {
       clearTimeout(copyResetTimerRef.current);
       copyResetTimerRef.current = null;
+    }
+    if (retryResetTimerRef.current !== null) {
+      clearTimeout(retryResetTimerRef.current);
+      retryResetTimerRef.current = null;
     }
     setDismissedKeys((prev) => {
       const merged = Array.from(new Set([...prev, ...keysToDismiss])).slice(-MAX_DISMISSED_KEYS);
       writeDismissedKeys(merged);
       return merged;
     });
+  }
+
+  async function handleRetryFailed() {
+    if (retryingFailed || failedRuns.length === 0) return;
+    if (typeof api.retryFailedPipelineRuns !== "function") return;
+    playDeskSound("tick");
+    setRetryingFailed(true);
+    setRetryFeedback(null);
+    if (retryResetTimerRef.current !== null) {
+      clearTimeout(retryResetTimerRef.current);
+      retryResetTimerRef.current = null;
+    }
+    try {
+      const res = await api.retryFailedPipelineRuns({
+        run_ids: failedRuns.map((r) => r.run_id),
+      });
+      if (!isMountedRef.current) return;
+      const count = res?.retried_count ?? 0;
+      setRetryFeedback({
+        kind: "ok",
+        message:
+          count > 0
+            ? `Retried ${count} run${count === 1 ? "" : "s"}`
+            : "No failed runs eligible to retry",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["runs"] });
+      void queryClient.invalidateQueries({ queryKey: ["pipeline-trust"] });
+      retryResetTimerRef.current = setTimeout(() => {
+        retryResetTimerRef.current = null;
+        if (isMountedRef.current) {
+          setRetryFeedback(null);
+        }
+      }, 4000);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const detail =
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : "Could not retry failed runs. Check Model Settings.";
+      setRetryFeedback({
+        kind: "error",
+        message: detail,
+      });
+    } finally {
+      if (isMountedRef.current) {
+        setRetryingFailed(false);
+      }
+    }
   }
 
   async function handleCopySummary() {
@@ -1092,6 +1166,51 @@ export function RunProgressDock() {
                 <Settings2 className="size-3" aria-hidden />
                 Check Model Settings →
               </Link>
+            ) : null}
+          </div>
+        ) : null}
+
+        {failedRuns.length > 0 || retryFeedback !== null ? (
+          <div className="al-print-hide print:hidden mt-2 space-y-1.5">
+            {failedRuns.length > 0 ? (
+              <button
+                type="button"
+                data-testid="dock-retry-failed-btn"
+                disabled={retryingFailed}
+                onClick={() => void handleRetryFailed()}
+                className="al-print-hide print:hidden inline-flex w-full min-w-0 max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1.5 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+              >
+                {retryingFailed ? (
+                  <>
+                    <Loader2 className="size-3 shrink-0 animate-spin" aria-hidden />
+                    <span>Retrying…</span>
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="size-3 shrink-0" aria-hidden />
+                    <span>{`Retry Failed (${failedRuns.length})`}</span>
+                  </>
+                )}
+              </button>
+            ) : null}
+            {retryFeedback?.kind === "ok" ? (
+              <div
+                data-testid="dock-retry-feedback"
+                className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+              >
+                <Check className="size-3 shrink-0" aria-hidden />
+                <span className="truncate">{retryFeedback.message}</span>
+              </div>
+            ) : null}
+            {retryFeedback?.kind === "error" ? (
+              <div
+                data-testid="dock-retry-error"
+                role="alert"
+                className="flex min-w-0 max-w-full items-start gap-1.5 rounded-lg border border-rose-300/80 bg-rose-50 px-2.5 py-1 text-[11px] leading-4 text-rose-800 dark:border-rose-500/35 dark:bg-rose-950/50 dark:text-rose-200"
+              >
+                <AlertCircle className="mt-0.5 size-3 shrink-0" aria-hidden />
+                <span className="min-w-0 break-words">{retryFeedback.message}</span>
+              </div>
             ) : null}
           </div>
         ) : null}
