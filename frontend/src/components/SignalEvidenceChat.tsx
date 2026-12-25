@@ -1048,7 +1048,7 @@ function CopyAnswerButton({
         "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
         copied
-          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
           : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
       )}
     >
@@ -1112,7 +1112,7 @@ function SaveToNoteButton({
         "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
         saved
-          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
           : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
       )}
     >
@@ -1182,7 +1182,7 @@ function CopyThreadButton({
         "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
         copied
-          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
           : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
       )}
     >
@@ -1243,10 +1243,10 @@ function CopyTranscriptButton({
       aria-label="Copy full Q&A digest"
       onClick={handleCopy}
       className={cn(
-        "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
+        "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
         copied
-          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
           : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
       )}
     >

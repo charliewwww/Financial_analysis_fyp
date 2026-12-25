@@ -1593,7 +1593,7 @@ export function MarketSessionPulseBar({
           className={cn(
             "inline-flex min-w-0 max-w-[136px] 2xl:max-w-[215px] shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap tabular-nums select-none transition-colors hover:border-[var(--al-gold)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
             pulse.isLive
-              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/12 dark:text-emerald-300"
+              ? "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
               : "border-border/80 bg-muted/45 text-muted-foreground",
             open && "border-[var(--al-gold)]/70",
             className,

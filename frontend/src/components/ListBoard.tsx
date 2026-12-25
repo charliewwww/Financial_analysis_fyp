@@ -3262,10 +3262,25 @@ export function ListBoard() {
 
       {scanError ? (
         <div
+          data-testid="list-scan-error-alert"
           role="alert"
-          className="rounded-xl border border-red-200 bg-red-50/90 px-4 py-3 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
         >
-          {scanError}
+          <span className="min-w-0 flex-1 break-words font-medium leading-5">
+            {scanError}
+          </span>
+          <Link
+            href="/settings"
+            data-testid="list-scan-error-settings-link"
+            className={cn(
+              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-rose-500/35 bg-white px-2.5 py-1 text-xs font-semibold leading-tight text-rose-800 transition-colors duration-150 active:scale-[0.97]",
+              "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00]",
+              "dark:border-rose-500/40 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            )}
+          >
+            Settings →
+          </Link>
         </div>
       ) : null}
 

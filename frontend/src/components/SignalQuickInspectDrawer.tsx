@@ -565,7 +565,7 @@ export function SignalQuickInspectDrawer({
       {createPortal(
         <div
           data-testid="signal-quick-inspect-backdrop"
-          className="fixed inset-0 z-50 flex justify-end bg-black/45 dark:bg-black/65"
+          className="fixed inset-0 z-50 flex justify-end bg-black/45 dark:bg-black/65 print:hidden"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget && !isBuyCheckOpen) {
               handleClose();
@@ -789,7 +789,7 @@ export function SignalQuickInspectDrawer({
                     {horizonRows.map((entry) => (
                       <div
                         key={entry.key}
-                        className="min-w-0 rounded-lg border border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/80 px-3 py-2"
+                        className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 text-xs">
@@ -868,7 +868,7 @@ export function SignalQuickInspectDrawer({
                     {topCitations.map((citation, idx) => (
                       <li
                         key={citation.key}
-                        className="min-w-0 space-y-1.5 rounded-lg border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/85 p-3"
+                        className="min-w-0 space-y-1.5 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0 flex-1">
@@ -963,18 +963,19 @@ export function SignalQuickInspectDrawer({
         {/* Sticky Action Footer */}
         <div
           data-testid="signal-quick-inspect-footer"
-          className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5"
+          className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5 print:hidden"
         >
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <button
               type="button"
+              data-testid="signal-inspect-copy-btn"
               data-copied={isCopied ? "true" : "false"}
               onClick={() => void handleCopyBrief()}
               disabled={!card}
               className={cn(
-                "al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
+                "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
                 isCopied &&
-                  "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-300 dark:hover:text-emerald-300",
+                  "border-emerald-600/35 bg-emerald-50 text-emerald-800 hover:border-emerald-600/35 hover:bg-emerald-50 hover:text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300",
               )}
             >
               {isCopied ? (
@@ -992,7 +993,7 @@ export function SignalQuickInspectDrawer({
               onClick={handleSaveToNote}
               disabled={!card || !normalizedCardTicker}
               className={cn(
-                "al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
+                "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
                 isSavedNote &&
                   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
               )}
@@ -1051,7 +1052,7 @@ export function SignalQuickInspectDrawer({
               onClick={handleTogglePin}
               disabled={!card || !normalizedCardTicker}
               className={cn(
-                "al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
+                "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
                 isPinned &&
                   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
               )}
@@ -1074,7 +1075,7 @@ export function SignalQuickInspectDrawer({
                 data-testid="signal-inspect-buy-check-btn"
                 onClick={handleOpenBuyCheck}
                 className={cn(
-                  "al-chip-btn max-w-full whitespace-nowrap",
+                  "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap",
                   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fdf2d4] hover:text-[#7c5a00]",
                   "dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910] dark:hover:text-[#f5d57a]",
                 )}

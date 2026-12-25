@@ -1640,12 +1640,12 @@ function StatusIcon({ status }: { status: BuyCheckStatus }) {
 
 function statusBadgeClasses(status: BuyCheckStatus): string {
   if (status === "pass") {
-    return "border-emerald-500/30 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-950/60 dark:text-emerald-300";
+    return "border-emerald-500/30 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-[#0d241b] dark:text-emerald-300";
   }
   if (status === "caution") {
-    return "border-amber-500/35 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-300";
+    return "border-amber-500/35 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-[#241d0c] dark:text-amber-300";
   }
-  return "border-rose-500/35 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/60 dark:text-rose-300";
+  return "border-rose-500/35 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-[#2a1219] dark:text-rose-300";
 }
 
 function statusBadgeLabel(status: BuyCheckStatus): string {
@@ -1662,7 +1662,7 @@ function verdictBannerClasses(verdict: BuyCheckVerdict): {
   if (verdict === "GO") {
     return {
       container:
-        "border-emerald-500/35 bg-emerald-50 dark:border-emerald-500/30 dark:bg-[#0d241c]",
+        "border-emerald-500/35 bg-emerald-50 dark:border-emerald-500/30 dark:bg-[#0d241b]",
       badge:
         "border-emerald-600/35 bg-emerald-600 text-white dark:border-emerald-400/30 dark:bg-emerald-500 dark:text-slate-950",
       accentText: "text-emerald-800 dark:text-emerald-200",
@@ -1671,7 +1671,7 @@ function verdictBannerClasses(verdict: BuyCheckVerdict): {
   if (verdict === "WAIT_PULLBACK") {
     return {
       container:
-        "border-amber-500/40 bg-amber-50 dark:border-amber-500/35 dark:bg-[#241c0d]",
+        "border-amber-500/40 bg-amber-50 dark:border-amber-500/35 dark:bg-[#241d0c]",
       badge:
         "border-amber-600/35 bg-amber-600 text-white dark:border-amber-400/35 dark:bg-amber-400 dark:text-slate-950",
       accentText: "text-amber-900 dark:text-amber-200",
@@ -1679,7 +1679,7 @@ function verdictBannerClasses(verdict: BuyCheckVerdict): {
   }
   return {
     container:
-      "border-rose-500/40 bg-rose-50 dark:border-rose-500/35 dark:bg-[#261116]",
+      "border-rose-500/40 bg-rose-50 dark:border-rose-500/35 dark:bg-[#2a1219]",
     badge:
       "border-rose-600/35 bg-rose-600 text-white dark:border-rose-400/35 dark:bg-rose-500 dark:text-white",
     accentText: "text-rose-900 dark:text-rose-200",
@@ -2537,8 +2537,8 @@ export function BuyRealityCheckModal({
   const canExecutePlan = trapEntryPrice != null && trapEntryPrice > 0;
 
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
-      {/* Solid translucent scrim — ZERO backdrop-blur */}
+    <div className="al-print-hide print:hidden fixed inset-0 z-[60] flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
+      {/* Solid scrim — ZERO backdrop-blur */}
       <button
         type="button"
         aria-label="Close buy reality check backdrop"
@@ -2553,7 +2553,7 @@ export function BuyRealityCheckModal({
         aria-modal="true"
         aria-labelledby="buy-reality-check-title"
         data-testid="buy-reality-check-modal"
-        className="relative z-10 flex max-h-[90vh] w-[calc(100vw-24px)] min-w-0 max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] sm:w-full sm:max-w-2xl"
+        className="al-print-hide print:hidden relative z-10 flex max-h-[90vh] w-[calc(100vw-24px)] min-w-0 max-w-[calc(100vw-24px)] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] sm:w-full sm:max-w-2xl"
         style={{ opacity: 1, isolation: "isolate" }}
       >
         {/* Warm-gold top hairline */}
@@ -2609,8 +2609,8 @@ export function BuyRealityCheckModal({
               onClick={handleTogglePrivacyMask}
               title={
                 hideMoney
-                  ? "Show personal dollar totals on screen and in copied verdicts"
-                  : "Mask personal dollar totals with •••• on screen and [Hidden] in copied verdicts"
+                  ? "Show personal dollar totals"
+                  : "Mask personal dollar totals"
               }
               className={cn(
                 "al-print-hide print:hidden inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-[11px] font-bold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
@@ -2642,11 +2642,10 @@ export function BuyRealityCheckModal({
                   ? `Unpin ${normalizedTicker} from Pinned Ideas`
                   : `Pin ${normalizedTicker} to Stalk`
               }
-              style={isPinned ? { color: "var(--al-gold)" } : undefined}
               className={cn(
                 "al-print-hide print:hidden inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-[11px] font-bold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                 isPinned
-                  ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                   : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
               )}
             >
@@ -3155,7 +3154,7 @@ export function BuyRealityCheckModal({
                     {portfolioImpact.exceedsSingleNameCap ? (
                       <span
                         data-testid="buy-check-impact-cap-warning"
-                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-300"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-amber-800 dark:border-amber-500/40 dark:bg-[#241d0c] dark:text-amber-300"
                       >
                         <AlertTriangle
                           className="size-2.5 shrink-0"
@@ -3225,7 +3224,7 @@ export function BuyRealityCheckModal({
                     {portfolioImpact.elevatesTechClusterWarning ? (
                       <span
                         data-testid="buy-check-impact-tech-warning"
-                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-300"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-amber-800 dark:border-amber-500/40 dark:bg-[#241d0c] dark:text-amber-300"
                       >
                         <AlertTriangle
                           className="size-2.5 shrink-0"
@@ -3413,7 +3412,7 @@ export function BuyRealityCheckModal({
         <div className="shrink-0 space-y-2 border-t border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-[#0f172a] sm:px-5">
           <div
             data-testid="buy-check-footer-actions"
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-2"
           >
             <button
               type="button"
@@ -3423,10 +3422,10 @@ export function BuyRealityCheckModal({
               disabled={!canExecutePlan && !isTrapArmed}
               onClick={handleArmPullbackTrap}
               className={cn(
-                "inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-1",
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-1",
                 isTrapArmed
-                  ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
-                  : "border-[var(--al-gold)] bg-white text-[var(--al-on-surface)] hover:bg-[var(--al-gold-container)] hover:text-[var(--al-gold)] dark:bg-[#161e2e]",
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                  : "border-[var(--al-gold)] bg-white text-[var(--al-on-surface)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
               )}
             >
               {isTrapArmed ? (
@@ -3453,17 +3452,14 @@ export function BuyRealityCheckModal({
               disabled={!canExecutePlan}
               onClick={handleLogDisciplinedPlan}
               className={cn(
-                "inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-1",
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-1",
                 isLogged
-                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
                   : "border-slate-300 bg-white text-[var(--al-on-surface)] hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-600 dark:bg-[#161e2e] dark:hover:text-emerald-300",
               )}
             >
               {isLogged ? (
-                <>
-                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>✓ Logged</span>
-                </>
+                <span>✓ Logged</span>
               ) : (
                 <>
                   <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
@@ -3476,11 +3472,11 @@ export function BuyRealityCheckModal({
               type="button"
               data-testid="buy-check-share-card-btn"
               onClick={() => void handleShareCard()}
-              title="Download 1200×630 institutional PNG share card"
+              title="Download 1200×630 PNG share card"
               className={cn(
                 "al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:flex-1",
                 savedShareCard
-                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
                   : "border-slate-300 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:border-slate-600 dark:bg-[#161e2e]",
               )}
             >
@@ -3510,8 +3506,8 @@ export function BuyRealityCheckModal({
               onClick={handleSaveToNote}
               title={
                 existingTickerNote
-                  ? `Update personal note for ${normalizedTicker} with this Buy Check verdict`
-                  : `Save Buy Check verdict to ${normalizedTicker} personal note`
+                  ? `Update ${normalizedTicker} note with verdict`
+                  : `Save verdict to ${normalizedTicker} note`
               }
               className={cn(
                 "al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 sm:flex-1",
@@ -3542,7 +3538,7 @@ export function BuyRealityCheckModal({
               data-testid="buy-check-copy-btn"
               data-copied={copiedVerdict ? "true" : "false"}
               onClick={() => void handleCopyVerdict()}
-              title="Copy structured Buy Check verdict brief as Markdown"
+              title="Copy Buy Check verdict Markdown"
               className={cn(
                 "al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 sm:flex-1",
                 copiedVerdict
@@ -3571,7 +3567,7 @@ export function BuyRealityCheckModal({
                 type="button"
                 data-testid="buy-check-ask-flags-btn"
                 onClick={handleAskChatOnFlags}
-                title={`Interrogate ${normalizedTicker} flagged gate checks in Evidence Chat`}
+                title={`Ask Evidence Chat about ${normalizedTicker} flags`}
                 className="al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-600 dark:bg-[#161e2e] sm:flex-1"
               >
                 <MessageSquareText
@@ -3585,8 +3581,11 @@ export function BuyRealityCheckModal({
               </button>
             ) : null}
           </div>
-          <p className="text-center text-[10px] leading-4 text-[var(--al-on-surface-muted)]">
-            Math-only anti-FOMO discipline gate — not financial advice.
+          <p
+            data-testid="buy-check-disclaimer"
+            className="text-center text-[10px] leading-4 text-[var(--al-on-surface-muted)]"
+          >
+            Math-only discipline gate — not financial advice.
           </p>
         </div>
       </div>
