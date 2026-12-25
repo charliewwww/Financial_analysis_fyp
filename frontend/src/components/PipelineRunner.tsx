@@ -64,6 +64,26 @@ export interface ClientPipelineErrorDiagnosis {
   hint: string;
 }
 
+export interface TriggerErrorRecovery {
+  classified: boolean;
+  label: string;
+  hint: string;
+  message: string;
+}
+
+const RUNNER_TICKER_PATTERN = /^[A-Z0-9][A-Z0-9.-]{0,14}$/;
+const RAW_STACK_OR_HTTP_JARGON_RE =
+  /(?:traceback\s*\(|^\s*at\s+\S+\s*\(|winerror\s*\d+|econnrefused|httpx\.|http\s*[45]\d\d\b|status\s*code\s*[45]\d\d\b|\{"detail":)/im;
+
+export function normalizeRunnerTicker(raw: string): string {
+  return raw.trim().toUpperCase();
+}
+
+export function isValidRunnerTicker(raw: string): boolean {
+  const clean = normalizeRunnerTicker(raw);
+  return clean.length > 0 && RUNNER_TICKER_PATTERN.test(clean);
+}
+
 function hasApiExport(name: keyof typeof api): boolean {
   return typeof api[name] === "function";
 }
@@ -84,17 +104,10 @@ export function classifyClientPipelineError(
   }
 
   if (
-    /(?:provider\s*offline|engine\s*offline|winerror\s*10061|econnrefused|connection\s*(?:refused|reset|aborted|closed|error)|connecterror|ollama|unreachable|\boffline\b)/i.test(
+    /(?:\b429\b|rate[\s-]*limit|too\s+many\s+requests|quota|key\s+limit\s+exceeded|overloaded)/i.test(
       raw,
     )
   ) {
-    return {
-      label: "Engine offline",
-      hint: "Start Ollama or switch provider in Settings.",
-    };
-  }
-
-  if (/(?:\b429\b|rate[\s-]*limit|too\s+many\s+requests|quota|overloaded)/i.test(raw)) {
     return {
       label: "Rate limit",
       hint: "Wait 30s or switch to a free/local model.",
@@ -102,7 +115,7 @@ export function classifyClientPipelineError(
   }
 
   if (
-    /(?:\b401\b|\b403\b|api[\s_-]*key|unauthorized|unauthenticated|forbidden|invalid[\s_-]*key)/i.test(
+    /(?:\b401\b|\b403\b|api[\s_-]*key|unauthorized|unauthenticated|authentication|forbidden|invalid[\s_-]*key)/i.test(
       raw,
     )
   ) {
@@ -112,7 +125,18 @@ export function classifyClientPipelineError(
     };
   }
 
-  if (/(?:timed?\s*out|timeout|deadline\s*exceeded|\b504\b)/i.test(raw)) {
+  if (
+    /(?:provider\s*offline|engine\s*offline|winerror\s*10061|econnrefused|connection\s*(?:refused|reset|aborted|closed|error)|connecterror|\b503\b|service\s+unavailable|not\s+reachable|couldn'?t\s+reach|ollama|unreachable|\boffline\b)/i.test(
+      raw,
+    )
+  ) {
+    return {
+      label: "Engine offline",
+      hint: "Start Ollama or switch provider in Settings.",
+    };
+  }
+
+  if (/(?:timed?\s*out|timeout|deadline\s*exceeded|took\s+too\s+long|\b504\b)/i.test(raw)) {
     return {
       label: "Timeout",
       hint: "Retry or pick a faster model.",
@@ -129,6 +153,76 @@ export function classifyClientPipelineError(
   return {
     label: "Run failed",
     hint: "Retry or check Engine Health in Settings.",
+  };
+}
+
+/**
+ * Classifies a run-trigger mutation error (including typed `ApiError` status
+ * codes) into a crisp recovery banner without surfacing raw HTTP/stack jargon.
+ */
+export function diagnoseTriggerError(err: unknown): TriggerErrorRecovery {
+  const raw = err instanceof Error ? err.message.trim() : "";
+  const status =
+    err && typeof err === "object" && "status" in err && typeof err.status === "number"
+      ? err.status
+      : null;
+
+  const byMessage = classifyClientPipelineError(raw);
+  if (byMessage.label !== "Run failed") {
+    return {
+      classified: true,
+      label: byMessage.label,
+      hint: byMessage.hint,
+      message: `${byMessage.label} · ${byMessage.hint}`,
+    };
+  }
+
+  if (status === 503) {
+    return {
+      classified: true,
+      label: "Engine offline",
+      hint: "Start Ollama or switch provider in Settings.",
+      message: "Engine offline · Start Ollama or switch provider in Settings.",
+    };
+  }
+
+  if (status === 401 || status === 403) {
+    return {
+      classified: true,
+      label: "Invalid API key",
+      hint: "Verify your key in Settings.",
+      message: "Invalid API key · Verify your key in Settings.",
+    };
+  }
+
+  if (status === 429) {
+    return {
+      classified: true,
+      label: "Rate limit",
+      hint: "Wait 30s or switch to a free/local model.",
+      message: "Rate limit · Wait 30s or switch to a free/local model.",
+    };
+  }
+
+  if (status === 504) {
+    return {
+      classified: true,
+      label: "Timeout",
+      hint: "Retry or pick a faster model.",
+      message: "Timeout · Retry or pick a faster model.",
+    };
+  }
+
+  const safeFallback =
+    raw && !RAW_STACK_OR_HTTP_JARGON_RE.test(raw)
+      ? raw
+      : "Could not queue the run.";
+
+  return {
+    classified: false,
+    label: "Run failed",
+    hint: "Retry or check Engine Health in Settings.",
+    message: safeFallback,
   };
 }
 
@@ -149,9 +243,9 @@ const STATUS_COLOR: Record<RunStatus, string> = {
   running:
     "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
   completed:
-    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200",
+    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200",
   failed:
-    "border-rose-500/45 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
+    "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
 };
 
 const NODE_STATUS_COLOR: Record<NodeStatus | "skipped", string> = {
@@ -331,12 +425,21 @@ function TriggerForm({ onRun }: TriggerFormProps) {
     }
   }
 
+  const normalizedTicker = normalizeRunnerTicker(ticker);
+  const tickerInvalid =
+    normalizedTicker.length > 0 && !isValidRunnerTicker(normalizedTicker);
+  const canSubmit =
+    !mutation.isPending &&
+    !tickerInvalid &&
+    Boolean(normalizedTicker) &&
+    Boolean(sectorId.trim());
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!ticker.trim() || !sectorId.trim()) return;
+    if (!canSubmit) return;
     playDeskSound("tick");
     mutation.mutate({
-      ticker: ticker.toUpperCase().trim(),
+      ticker: normalizedTicker,
       sector_id: sectorId.trim(),
     });
   }
@@ -344,6 +447,10 @@ function TriggerForm({ onRun }: TriggerFormProps) {
   const health = healthQuery.data ?? null;
   const healthModel = health?.model?.trim() ?? "";
   const healthHint = health?.hint?.trim() ?? "";
+  const triggerRecovery = useMemo(
+    () => (mutation.isError ? diagnoseTriggerError(mutation.error) : null),
+    [mutation.isError, mutation.error],
+  );
 
   return (
     <div className="min-w-0 max-w-full space-y-3">
@@ -354,8 +461,8 @@ function TriggerForm({ onRun }: TriggerFormProps) {
           className={cn(
             "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs",
             health.ok
-              ? "border-emerald-500/35 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
-              : "border-rose-500/40 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
+              ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+              : "border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
           )}
         >
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
@@ -386,7 +493,7 @@ function TriggerForm({ onRun }: TriggerFormProps) {
               <Link
                 href="/settings"
                 data-testid="pipeline-runner-health-settings"
-                className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 Settings →
               </Link>
@@ -400,7 +507,7 @@ function TriggerForm({ onRun }: TriggerFormProps) {
             title="Recheck engine health"
             disabled={checkingHealth}
             onClick={() => void handleRefreshHealth()}
-            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--al-outline)] bg-white text-slate-600 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white"
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--al-outline)] bg-white text-slate-600 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white"
           >
             <RefreshCw
               className={cn("size-3.5", checkingHealth && "animate-spin")}
@@ -425,8 +532,17 @@ function TriggerForm({ onRun }: TriggerFormProps) {
             id="pipeline-runner-ticker"
             value={ticker}
             onChange={(e) => setTicker(e.target.value)}
-            placeholder="NVDA"
-            className="h-10 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-white px-3 font-mono text-sm uppercase text-foreground outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/40 dark:bg-[#0f172a]"
+            placeholder="NVDA or 0700.HK"
+            aria-invalid={tickerInvalid}
+            aria-describedby={
+              tickerInvalid ? "pipeline-runner-ticker-error" : undefined
+            }
+            className={cn(
+              "h-10 w-full min-w-0 rounded-lg border bg-white px-3 font-mono text-sm uppercase text-foreground outline-none transition-colors focus:ring-2 dark:bg-[#0f172a]",
+              tickerInvalid
+                ? "border-rose-400 focus:border-rose-500 focus:ring-rose-300 dark:border-rose-700 dark:focus:ring-rose-800"
+                : "border-[var(--al-outline)] focus:border-[var(--al-gold)] focus:ring-[var(--al-gold)]",
+            )}
             disabled={mutation.isPending}
           />
         </div>
@@ -441,7 +557,7 @@ function TriggerForm({ onRun }: TriggerFormProps) {
             id="pipeline-runner-sector"
             value={sectorId}
             onChange={(e) => setSectorId(e.target.value)}
-            className="h-10 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-white px-3 text-sm text-foreground outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/40 dark:bg-[#0f172a]"
+            className="h-10 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-white px-3 text-sm text-foreground outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#0f172a]"
             disabled={mutation.isPending || sectors.isLoading}
           >
             <option value="">
@@ -457,7 +573,7 @@ function TriggerForm({ onRun }: TriggerFormProps) {
         <Button
           type="submit"
           className="h-10 max-w-full rounded-full px-5"
-          disabled={mutation.isPending || !ticker.trim() || !sectorId.trim()}
+          disabled={!canSubmit}
         >
           {mutation.isPending ? (
             <Loader2 data-icon="inline-start" className="size-4 animate-spin" aria-hidden />
@@ -466,15 +582,66 @@ function TriggerForm({ onRun }: TriggerFormProps) {
           )}
           {mutation.isPending ? "Queuing" : "Run analysis"}
         </Button>
-        {mutation.isError ? (
+        {tickerInvalid ? (
+          <div
+            id="pipeline-runner-ticker-error"
+            role="alert"
+            data-testid="pipeline-runner-ticker-error"
+            className="md:col-span-3 flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+          >
+            <AlertCircle className="size-3.5 shrink-0 text-rose-600 dark:text-rose-300" aria-hidden />
+            <span className="min-w-0 break-words">
+              Use a valid US or HKEX symbol (e.g., NVDA or 0700.HK).
+            </span>
+          </div>
+        ) : null}
+        {mutation.isPending ? (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="pipeline-runner-optimistic-status"
+            className="md:col-span-3 flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-xs font-medium text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+          >
+            <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+            <span className="min-w-0 break-words">
+              Queuing {normalizedTicker} — checking engine readiness…
+            </span>
+          </div>
+        ) : null}
+        {triggerRecovery ? (
           <div
             role="alert"
             data-testid="pipeline-runner-trigger-error"
-            className="md:col-span-3 min-w-0 max-w-full rounded-xl border border-rose-500/40 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+            className="md:col-span-3 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
           >
-            {mutation.error instanceof Error
-              ? mutation.error.message
-              : "Could not queue the run."}
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <AlertCircle
+                className="size-3.5 shrink-0 text-rose-600 dark:text-rose-300"
+                aria-hidden
+              />
+              {triggerRecovery.classified ? (
+                <>
+                  <span className="shrink-0 font-semibold">
+                    {triggerRecovery.label}
+                  </span>
+                  <span aria-hidden>·</span>
+                  <span className="min-w-0 break-words">
+                    {triggerRecovery.hint}
+                  </span>
+                </>
+              ) : (
+                <span className="min-w-0 break-words">
+                  {triggerRecovery.message}
+                </span>
+              )}
+            </div>
+            <Link
+              href="/settings"
+              data-testid="pipeline-runner-trigger-error-settings"
+              className="al-print-hide print:hidden inline-flex h-7 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-rose-300 bg-white px-2.5 text-xs font-semibold text-rose-900 transition-colors hover:border-[var(--al-gold)] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-rose-700 dark:bg-[#161e2e] dark:text-rose-100 dark:hover:border-[var(--al-gold)] dark:hover:text-[#f5d57a]"
+            >
+              Settings →
+            </Link>
           </div>
         ) : null}
       </form>
@@ -936,7 +1103,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
               }
               title="Copy Trace (.md)"
               className={cn(
-                "al-print-hide print:hidden inline-flex h-9 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-print-hide print:hidden inline-flex h-9 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedTrace
                   ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
                   : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
@@ -958,7 +1125,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
               <Link
                 href={`/signals/${signalCardId}`}
                 data-testid="pipeline-runner-signal-card-link"
-                className="inline-flex h-9 max-w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-primary px-4 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className="inline-flex h-9 max-w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-primary px-4 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <FileText className="size-3.5 shrink-0" aria-hidden />
                 Open signal card
@@ -978,7 +1145,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
             detail={
               stageFor
                 ? `${activeStage?.description ?? "Working"} · ${stageFor} on this stage`
-                : activeStage?.description ?? "Waiting for first stage event"
+                : activeStage?.description ?? "Awaiting first stage"
             }
             icon={<Activity className="size-3.5 shrink-0" aria-hidden />}
           />
@@ -1048,7 +1215,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
         <div className="min-w-0 max-w-full space-y-2">
           <div
             data-testid="pipeline-runner-error-banner"
-            className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-50 px-3 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+            className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
           >
             <div
               data-testid="pipeline-runner-error-hint"
@@ -1066,7 +1233,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
               <Link
                 href="/settings"
                 data-testid="pipeline-runner-error-settings"
-                className="inline-flex h-8 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-rose-300 bg-white px-3 text-xs font-semibold text-rose-900 transition-colors hover:border-[var(--al-gold)] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-rose-700 dark:bg-[#161e2e] dark:text-rose-100 dark:hover:border-[var(--al-gold)] dark:hover:text-[#f5d57a]"
+                className="inline-flex h-8 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-rose-300 bg-white px-3 text-xs font-semibold text-rose-900 transition-colors hover:border-[var(--al-gold)] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-rose-700 dark:bg-[#161e2e] dark:text-rose-100 dark:hover:border-[var(--al-gold)] dark:hover:text-[#f5d57a]"
               >
                 Settings →
               </Link>
@@ -1075,7 +1242,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
                 data-testid="pipeline-runner-retry-btn"
                 disabled={retryingRun}
                 onClick={() => void handleRetryRun()}
-                className="al-print-hide print:hidden inline-flex h-8 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+                className="al-print-hide print:hidden inline-flex h-8 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
               >
                 {retryingRun ? (
                   <>
@@ -1095,7 +1262,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
             <div
               role="alert"
               data-testid="pipeline-runner-retry-error"
-              className="al-print-hide print:hidden flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
             >
               <AlertCircle
                 className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-300"
@@ -1111,7 +1278,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
         <div
           role="alert"
           data-testid="pipeline-runner-run-error"
-          className="flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-50 px-3 py-2 text-sm text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+          className="flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
         >
           <AlertCircle
             className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-300"
@@ -1307,7 +1474,7 @@ export function PipelineRunner() {
                 type="button"
                 data-testid={`pipeline-runner-session-run-${id}`}
                 onClick={() => handleSelectHistoryRun(id)}
-                className="max-w-full cursor-pointer rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 font-mono text-xs font-medium text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white"
+                className="max-w-full cursor-pointer rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 font-mono text-xs font-medium text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white"
               >
                 {id.slice(0, 8)}
               </button>

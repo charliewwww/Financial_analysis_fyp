@@ -367,6 +367,8 @@ export interface PipelineTrustSummary {
   avg_excess_return_pct: number | null;
   top_failures: PipelineFailureBucket[];
   recent_failed_run_ids: string[];
+  recent_failed_tickers?: string[];
+  last_failure_at?: string | null;
   provider_name: string;
   provider_model: string;
 }

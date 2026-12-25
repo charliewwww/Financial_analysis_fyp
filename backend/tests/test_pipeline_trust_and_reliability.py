@@ -1292,12 +1292,12 @@ class TestPipelineHealthEndpoint:
         assert isinstance(b1["latency_ms"], int) and b1["latency_ms"] >= 0
         assert b1["provider"]
         assert b1["model"]
-        assert calls[-1] == {"timeout": 8, "force": False}
+        assert calls[-1] == {"timeout": 5, "force": False}
 
         r2 = api_client.get("/api/v1/pipeline/health?force=true")
         assert r2.status_code == 200
         assert r2.json()["ok"] is True
-        assert calls[-1] == {"timeout": 8, "force": True}
+        assert calls[-1] == {"timeout": 5, "force": True}
 
     def test_health_failure_returns_http_200_with_classified_error(
         self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -2123,4 +2123,289 @@ class TestCycle204AOpenAITimeoutAndLockFreeResolver:
         async with engine.begin() as verify_conn:
             saved = await memory_repo.get_lessons(verify_conn, TEST_USER)
         assert "Measured track record: 75% hit rate over 4 resolved house calls" in saved
+
+
+# ══════════════════════════════════════════════════════════════════
+# 8. Cycle 221C — Pipeline failure transparency, 5s health timeout &
+#    fail-fast 503 retry preflight (zero orphan pending rows)
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestCycle221CPipelineReliabilityAndTransparency:
+    @pytest.mark.asyncio
+    async def test_trust_recent_failed_tickers_recency_dedup_cap_and_last_failure_at(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        """GET /pipeline/trust returns up to 5 deduplicated uppercase failed tickers in recency order + newest ISO last_failure_at."""
+        base_time = datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc)
+        # 8 failed runs across 6 distinct tickers with duplicates, mixed case, and spaces
+        # Oldest -> Newest order:
+        specs = [
+            ("f-1", "avgo", 0),
+            ("f-2", "tsla", 1),
+            ("f-3", "aapl", 2),
+            ("f-4", "msft", 3),
+            ("f-5", "0700.hk", 4),
+            ("f-6", "nvda", 5),
+            ("f-7", "  0700.HK ", 6),  # duplicate of 0700.HK -> promoted to index 1
+            ("f-8", " amd ", 7),       # newest -> index 0 & last_failure_at
+        ]
+        for rid, ticker, offset_min in specs:
+            await _insert_run(
+                engine,
+                run_id=rid,
+                ticker=ticker,
+                status="failed",
+                error="Connection refused to ollama",
+                created_at=(base_time + timedelta(minutes=offset_min)).isoformat(),
+            )
+        # Newer completed run must NOT affect recent_failed_tickers or last_failure_at
+        await _insert_run(
+            engine,
+            run_id="ok-newest",
+            ticker="META",
+            status="completed",
+            created_at=(base_time + timedelta(minutes=20)).isoformat(),
+        )
+
+        resp = api_client.get("/api/v1/pipeline/trust")
+        assert resp.status_code == 200
+        body = resp.json()
+
+        assert body["recent_failed_tickers"] == ["AMD", "0700.HK", "NVDA", "MSFT", "AAPL"]
+        assert len(body["recent_failed_tickers"]) == 5
+        assert "TSLA" not in body["recent_failed_tickers"]
+        assert "AVGO" not in body["recent_failed_tickers"]
+        assert "META" not in body["recent_failed_tickers"]
+
+        expected_last_ts = (base_time + timedelta(minutes=7)).isoformat()
+        assert body["last_failure_at"] == expected_last_ts
+        parsed = datetime.fromisoformat(body["last_failure_at"])
+        assert parsed == base_time + timedelta(minutes=7)
+
+    @pytest.mark.asyncio
+    async def test_trust_recent_failed_tickers_and_last_failure_at_respect_market_and_empty_scope(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        """recent_failed_tickers & last_failure_at honor ?market=hk vs ?market=us, user scope, and empty [] / None."""
+        # 1. Clean DB -> empty list & None timestamp
+        empty = api_client.get("/api/v1/pipeline/trust").json()
+        assert empty["failed_runs"] == 0
+        assert empty["recent_failed_tickers"] == []
+        assert empty["last_failure_at"] is None
+
+        base_time = datetime(2026, 12, 24, 14, 0, tzinfo=timezone.utc)
+        us_ts = (base_time + timedelta(minutes=2)).isoformat()
+        hk_old_ts = (base_time + timedelta(minutes=3)).isoformat()
+        hk_new_ts = (base_time + timedelta(minutes=5)).isoformat()
+        other_ts = (base_time + timedelta(minutes=9)).isoformat()
+
+        await _insert_run(engine, run_id="us-f1", ticker="nvda", status="failed", error="429", created_at=us_ts)
+        await _insert_run(engine, run_id="hk-f1", ticker="9988.hk", status="failed", error="timeout", created_at=hk_old_ts)
+        await _insert_run(engine, run_id="hk-f2", ticker="0700.hk", status="failed", error="timeout", created_at=hk_new_ts)
+        # Other user's newer failure must be excluded across all scopes
+        await _insert_run(
+            engine,
+            run_id="other-f1",
+            ticker="1299.HK",
+            status="failed",
+            error="timeout",
+            user_email=OTHER_USER,
+            created_at=other_ts,
+        )
+
+        hk_body = api_client.get("/api/v1/pipeline/trust?market=hk").json()
+        assert hk_body["recent_failed_tickers"] == ["0700.HK", "9988.HK"]
+        assert hk_body["last_failure_at"] == hk_new_ts
+
+        us_body = api_client.get("/api/v1/pipeline/trust?market=us").json()
+        assert us_body["recent_failed_tickers"] == ["NVDA"]
+        assert us_body["last_failure_at"] == us_ts
+
+    def test_health_uses_5s_timeout_and_returns_structured_offline_category_and_hint(
+        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GET /pipeline/health passes timeout=5 and surfaces structured provider_offline category + hint."""
+        captured: list[dict[str, Any]] = []
+
+        def offline_health(timeout: int = 15, *, force: bool = False) -> bool:
+            captured.append({"timeout": timeout, "force": force})
+            root = ConnectionRefusedError("[WinError 10061] No connection could be made")
+            err = LLMHealthCheckError("Cannot connect to local engine at http://127.0.0.1:11434/v1")
+            err.__cause__ = root
+            raise err
+
+        monkeypatch.setattr(llm_client, "check_llm_health", offline_health)
+
+        resp = api_client.get("/api/v1/pipeline/health?force=true")
+        assert resp.status_code == 200
+        body = resp.json()
+
+        assert captured == [{"timeout": 5, "force": True}]
+        assert body["ok"] is False
+        assert body["category"] == "provider_offline"
+        assert body["label"] == "Engine offline"
+        assert body["hint"] == "Start Ollama or switch provider in Settings."
+        assert isinstance(body["latency_ms"], int) and body["latency_ms"] >= 0
+
+    @pytest.mark.asyncio
+    async def test_retry_failed_503_offline_preflight_inserts_zero_orphan_pending_rows(
+        self, engine: AsyncEngine, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """POST /pipeline/runs/retry-failed fails fast with 503 classified hint and zero orphan pending rows."""
+        async with engine.begin() as conn:
+            await agent_repo.ensure_builtin_agents(conn)
+            all_agents = await agent_repo.list_agents(conn, user_email=TEST_USER)
+        a1 = all_agents[0]
+
+        await _insert_run(
+            engine,
+            run_id="offline-fail-us",
+            ticker="NVDA",
+            sector_id="ai_semiconductors",
+            agent_id=a1.id,
+            agent_name=a1.name,
+            status="failed",
+            error="timeout",
+        )
+        await _insert_run(
+            engine,
+            run_id="offline-fail-hk",
+            ticker="0700.HK",
+            sector_id="hk_tech",
+            agent_id=a1.id,
+            agent_name=a1.name,
+            status="failed",
+            error="timeout",
+        )
+
+        def offline_probe(**_kwargs: Any) -> bool:
+            root = ConnectionRefusedError("[WinError 10061] Connection refused")
+            err = LLMHealthCheckError("Cannot reach LLM endpoint")
+            err.__cause__ = root
+            raise err
+
+        monkeypatch.setattr(llm_client, "check_llm_health", offline_probe)
+
+        with patch(
+            "app.api.routes.pipeline.runner.launch_run",
+            new_callable=AsyncMock,
+        ) as launch_mock:
+            resp = api_client.post("/api/v1/pipeline/runs/retry-failed", json={})
+
+        assert resp.status_code == 503
+        detail = resp.json()["detail"]
+        assert "not reachable right now" in detail.lower()
+        assert "Start Ollama or switch provider in Settings." in detail
+        assert "WinError" not in detail
+        launch_mock.assert_not_awaited()
+
+        # Verify ZERO orphan pending rows were inserted into pipeline_runs
+        async with engine.begin() as conn:
+            pending_cnt = int(
+                (
+                    await conn.execute(
+                        text("SELECT COUNT(*) FROM pipeline_runs WHERE status = 'pending'")
+                    )
+                ).scalar_one()
+            )
+            total_cnt = int(
+                (
+                    await conn.execute(text("SELECT COUNT(*) FROM pipeline_runs"))
+                ).scalar_one()
+            )
+        assert pending_cnt == 0
+        assert total_cnt == 2
+
+    @pytest.mark.asyncio
+    async def test_retry_failed_forwards_byo_credentials_to_preflight_and_launches_deduped_runs(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        """POST /pipeline/runs/retry-failed forwards BYO creds to _ensure_llm_ready and launches deduped replacement runs."""
+        async with engine.begin() as conn:
+            await agent_repo.ensure_builtin_agents(conn)
+            all_agents = await agent_repo.list_agents(conn, user_email=TEST_USER)
+        a1 = all_agents[0]
+        base_time = datetime(2026, 12, 25, 8, 0, tzinfo=timezone.utc)
+
+        # Two duplicate failed runs for 0700.HK + one distinct failed run for NVDA -> 2 unique, 1 skipped
+        await _insert_run(
+            engine,
+            run_id="byo-hk-old",
+            ticker="0700.HK",
+            sector_id="hk_tech",
+            agent_id=a1.id,
+            agent_name=a1.name,
+            status="failed",
+            error="401 Unauthorized",
+            created_at=base_time.isoformat(),
+        )
+        await _insert_run(
+            engine,
+            run_id="byo-hk-new",
+            ticker=" 0700.hk ",
+            sector_id="hk_tech",
+            agent_id=a1.id,
+            agent_name=a1.name,
+            status="failed",
+            error="401 Unauthorized",
+            created_at=(base_time + timedelta(minutes=2)).isoformat(),
+        )
+        await _insert_run(
+            engine,
+            run_id="byo-us-new",
+            ticker="NVDA",
+            sector_id="ai_semiconductors",
+            agent_id=a1.id,
+            agent_name=a1.name,
+            status="failed",
+            error="401 Unauthorized",
+            created_at=(base_time + timedelta(minutes=4)).isoformat(),
+        )
+
+        with (
+            patch(
+                "app.api.routes.pipeline._ensure_llm_ready",
+                new_callable=AsyncMock,
+            ) as ready_mock,
+            patch(
+                "app.api.routes.pipeline.runner.launch_run",
+                new_callable=AsyncMock,
+            ) as launch_mock,
+        ):
+            resp = api_client.post(
+                "/api/v1/pipeline/runs/retry-failed",
+                json={
+                    "api_key": "sk-byo-221c",
+                    "base_url": "https://byo-221c.example/v1",
+                    "model": "custom/byo-221c-fast",
+                },
+            )
+
+        assert resp.status_code == 202
+        body = resp.json()
+        assert body["retried_count"] == 2
+        assert body["skipped_count"] == 1
+        assert {r["ticker"] for r in body["runs"]} == {"0700.HK", "NVDA"}
+
+        ready_mock.assert_awaited_once_with(
+            api_key="sk-byo-221c",
+            base_url="https://byo-221c.example/v1",
+            model="custom/byo-221c-fast",
+        )
+        assert launch_mock.await_count == 2
+        for call in launch_mock.await_args_list:
+            assert call.kwargs["llm_api_key"] == "sk-byo-221c"
+            assert call.kwargs["llm_base_url"] == "https://byo-221c.example/v1"
+            assert call.kwargs["llm_model"] == "custom/byo-221c-fast"
+            assert call.kwargs["model_override"] == "custom/byo-221c-fast"
+
+        async with engine.begin() as conn:
+            pending_rows = (
+                await conn.execute(
+                    text("SELECT run_id, ticker FROM pipeline_runs WHERE status = 'pending'")
+                )
+            ).mappings().all()
+        assert {r["run_id"] for r in pending_rows} == {r["run_id"] for r in body["runs"]}
+        assert {r["ticker"] for r in pending_rows} == {"0700.HK", "NVDA"}
 

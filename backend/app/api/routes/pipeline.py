@@ -610,7 +610,8 @@ def _apply_market_scope(stmt: Any, ticker_col: Any, market: str | None) -> Any:
     summary="Unified pipeline trust, judgement, accuracy, and reliability metrics",
     description=(
         "Computes live Judgement Rate %, Verified 5-day Accuracy %, Pipeline Reliability %, "
-        "categorized failure reasons, and recent failed run IDs scoped to the current user "
+        "categorized failure reasons, recent failed run IDs, deduplicated recent failed tickers, "
+        "and newest failure timestamp scoped to the current user "
         "(and optional market filter 'us' or 'hk')."
     ),
 )
@@ -732,9 +733,14 @@ async def get_pipeline_trust(
         round(float(raw_avg_excess), 2) if raw_avg_excess is not None else None
     )
 
-    # 5. Categorized failure reasons + recent failed run IDs
+    # 5. Categorized failure reasons + recent failed run IDs / tickers / last failure timestamp
     failed_q = (
-        select(pipeline_runs.c.run_id, pipeline_runs.c.error)
+        select(
+            pipeline_runs.c.run_id,
+            pipeline_runs.c.ticker,
+            pipeline_runs.c.error,
+            pipeline_runs.c.created_at,
+        )
         .where(pipeline_runs.c.status == "failed")
         .order_by(pipeline_runs.c.created_at.desc(), pipeline_runs.c.id.desc())
     )
@@ -743,8 +749,26 @@ async def get_pipeline_trust(
     failed_rows = (await db.execute(failed_q)).mappings().all()
 
     recent_failed_run_ids = [str(r["run_id"]) for r in failed_rows[:12]]
+    recent_failed_tickers: list[str] = []
+    seen_failed_tickers: set[str] = set()
+    last_failure_at: str | None = None
     failure_buckets: dict[str, dict[str, Any]] = {}
     for row in failed_rows:
+        if last_failure_at is None:
+            raw_ts = row.get("created_at")
+            if isinstance(raw_ts, datetime):
+                last_failure_at = raw_ts.isoformat()
+            elif raw_ts is not None:
+                ts_str = str(raw_ts).strip()
+                if ts_str:
+                    last_failure_at = ts_str
+
+        if len(recent_failed_tickers) < 5:
+            norm_ticker = _normalize_ticker(str(row.get("ticker") or ""))
+            if norm_ticker and norm_ticker not in seen_failed_tickers:
+                seen_failed_tickers.add(norm_ticker)
+                recent_failed_tickers.append(norm_ticker)
+
         info = classify_llm_error(row.get("error"))
         cat = info["category"]
         if cat not in failure_buckets:
@@ -779,6 +803,8 @@ async def get_pipeline_trust(
         "avg_excess_return_pct": avg_excess_return_pct,
         "top_failures": top_failures,
         "recent_failed_run_ids": recent_failed_run_ids,
+        "recent_failed_tickers": recent_failed_tickers,
+        "last_failure_at": last_failure_at,
         "provider_name": str(getattr(cfg_settings, "LLM_PROVIDER", "")),
         "provider_model": str(getattr(cfg_settings, "REASONING_MODEL", "")),
     }
@@ -788,7 +814,7 @@ async def get_pipeline_trust(
     "/health",
     summary="Live LLM engine health preflight",
     description=(
-        "Probes the configured LLM engine via `check_llm_health(timeout=8, force=force)` "
+        "Probes the configured LLM engine via `check_llm_health(timeout=5, force=force)` "
         "and returns structured readiness JSON with latency and actionable error hints."
     ),
 )
@@ -804,7 +830,7 @@ async def get_pipeline_health(
     model = str(getattr(cfg_settings, "FAST_MODEL", llm_client.FAST_MODEL))
     started = time.monotonic()
     try:
-        call_kwargs: dict[str, Any] = {"timeout": 8}
+        call_kwargs: dict[str, Any] = {"timeout": 5}
         try:
             sig = inspect.signature(llm_client.check_llm_health)
             params = sig.parameters
