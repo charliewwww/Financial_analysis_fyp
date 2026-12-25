@@ -344,7 +344,7 @@ class TestCheckLlmHealthHardening:
         mock_openai_cls.assert_called_once_with(
             api_key="sk-byo-secret",
             base_url="https://custom.provider.example/v1",
-            timeout=httpx.Timeout(7.0, connect=3.0),
+            timeout=llm_client._OpenAITimeout(7.0, connect=3.0),
             max_retries=0,
         )
         assert mock_client.chat.completions.create.call_args.kwargs["model"] == "custom/fast-v1"
@@ -446,7 +446,7 @@ class TestCheckLlmHealthHardening:
         mock_openai_cls.assert_called_once_with(
             api_key="ollama",
             base_url="http://localhost:11434/v1",
-            timeout=httpx.Timeout(8.0, connect=0.75),
+            timeout=llm_client._OpenAITimeout(8.0, connect=0.75),
             max_retries=0,
         )
 
@@ -582,7 +582,7 @@ class TestCheckLlmHealthHardening:
             mock_openai_cls.reset_mock()
             assert check_llm_health(timeout=15, base_url=loopback_url, force=True) is True
             passed_timeout = mock_openai_cls.call_args.kwargs["timeout"]
-            assert isinstance(passed_timeout, httpx.Timeout)
+            assert isinstance(passed_timeout, llm_client._OpenAITimeout)
             assert passed_timeout.connect is not None and passed_timeout.connect <= 0.75
             assert passed_timeout.connect == pytest.approx(0.75)
             assert passed_timeout.read == pytest.approx(15.0)
@@ -595,7 +595,7 @@ class TestCheckLlmHealthHardening:
             mock_openai_cls.reset_mock()
             assert check_llm_health(timeout=15, base_url=remote_url, force=True) is True
             passed_timeout = mock_openai_cls.call_args.kwargs["timeout"]
-            assert isinstance(passed_timeout, httpx.Timeout)
+            assert isinstance(passed_timeout, llm_client._OpenAITimeout)
             assert passed_timeout.connect is not None and passed_timeout.connect <= 3.0
             assert passed_timeout.connect == pytest.approx(3.0)
             assert passed_timeout.read == pytest.approx(15.0)
@@ -1745,4 +1745,382 @@ class TestRetryFailedRunsEndpoint:
         assert body["runs"][0]["previous_run_id"] == "synth-fail"
         assert body["runs"][0]["agent_name"] == "Sector Strategist"
         assert launch_mock.await_args.kwargs["synthesis"] is True
+
+
+# ══════════════════════════════════════════════════════════════════
+# 7. Cycle 204A — openai.Timeout / httpx2 compatibility & lock-free accuracy_resolver
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestCycle204AOpenAITimeoutAndLockFreeResolver:
+    @pytest.fixture(autouse=True)
+    def _clear_cache(self) -> None:
+        clear_llm_health_cache()
+        yield
+        clear_llm_health_cache()
+
+    def test_health_probe_timeout_returns_openai_timeout_accepted_by_real_client(
+        self,
+    ) -> None:
+        """_health_probe_timeout returns openai.Timeout accepted by real OpenAI() with zero __del__ errors."""
+        import gc
+        import sys
+
+        import openai
+
+        loopback_t = llm_client._health_probe_timeout("http://127.0.0.1:11434/v1", 15.0)
+        remote_t = llm_client._health_probe_timeout("https://openrouter.ai/api/v1", 15.0)
+
+        assert isinstance(loopback_t, openai.Timeout)
+        assert isinstance(remote_t, openai.Timeout)
+        assert loopback_t.connect is not None and loopback_t.connect <= 0.75
+        assert loopback_t.connect == pytest.approx(0.75)
+        assert remote_t.connect is not None and remote_t.connect <= 3.0
+        assert remote_t.connect == pytest.approx(3.0)
+
+        unraisable: list[Any] = []
+        orig_hook = sys.unraisablehook
+        sys.unraisablehook = lambda args: unraisable.append(args)
+        try:
+            client = openai.OpenAI(
+                api_key="ollama",
+                base_url="http://127.0.0.1:11434/v1",
+                timeout=loopback_t,
+                max_retries=0,
+            )
+            client.close()
+            del client
+            gc.collect()
+        finally:
+            sys.unraisablehook = orig_hook
+
+        assert unraisable == [], f"Unexpected __del__ unraisable errors: {unraisable}"
+
+    def test_real_openai_against_closed_local_port_fails_fast_as_provider_offline(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Real openai.OpenAI probing a bound-and-closed local port fails <1.5s as provider_offline and closes client."""
+        import gc
+        import socket
+        import sys
+        import time
+
+        from openai import OpenAI as RealOpenAI
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        closed_port = sock.getsockname()[1]
+        sock.close()
+
+        monkeypatch.setattr(llm_client, "OpenAI", RealOpenAI)
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", f"http://127.0.0.1:{closed_port}/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        close_calls = 0
+        orig_close = RealOpenAI.close
+
+        def _spy_close(self: RealOpenAI) -> None:
+            nonlocal close_calls
+            close_calls += 1
+            orig_close(self)
+
+        monkeypatch.setattr(RealOpenAI, "close", _spy_close)
+
+        unraisable: list[Any] = []
+        orig_hook = sys.unraisablehook
+        sys.unraisablehook = lambda args: unraisable.append(args)
+        try:
+            started = time.monotonic()
+            with pytest.raises(LLMHealthCheckError) as exc_info:
+                check_llm_health(timeout=8, force=True)
+            elapsed = time.monotonic() - started
+            gc.collect()
+        finally:
+            sys.unraisablehook = orig_hook
+
+        assert elapsed < 1.5
+        assert close_calls == 1
+        assert unraisable == [], f"Unexpected __del__ unraisable errors: {unraisable}"
+        assert classify_llm_error(exc_info.value) == {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
+    def test_httpx2_httpcore2_connect_errors_vs_read_timeout_and_type_error(
+        self,
+    ) -> None:
+        """httpx2/httpcore2 connect failures -> provider_offline; ReadTimeout -> timeout; TypeError != timeout."""
+        import httpcore2
+        import httpx2
+        from openai import APIConnectionError, APITimeoutError
+
+        loopback_req = httpx2.Request("POST", "http://127.0.0.1:11434/v1/chat/completions")
+
+        # ConnectTimeout on loopback (httpx2 + httpcore2 + wrapped APITimeoutError) -> provider_offline
+        h2_ct = httpx2.ConnectTimeout("timed out", request=loopback_req)
+        hc2_ct = httpcore2.ConnectTimeout("timed out")
+        wrapped_ct = APITimeoutError(request=loopback_req)
+        wrapped_ct.__cause__ = h2_ct
+
+        for exc, is_lb in (
+            (h2_ct, False),
+            (hc2_ct, True),
+            (wrapped_ct, False),
+        ):
+            assert llm_client._is_connect_timeout_error(exc) is True
+            assert classify_llm_error(exc, is_loopback=is_lb) == {
+                "category": "provider_offline",
+                "label": "Engine offline",
+                "hint": "Start Ollama or switch provider in Settings.",
+            }
+
+        # ConnectError (including Windows [WinError 10061]) -> provider_offline
+        h2_ce = httpx2.ConnectError(
+            "[WinError 10061] No connection could be made because the target machine actively refused it",
+            request=loopback_req,
+        )
+        hc2_ce = httpcore2.ConnectError("All connection attempts failed")
+        wrapped_ce = APIConnectionError(request=loopback_req)
+        wrapped_ce.__cause__ = h2_ce
+
+        for exc in (h2_ce, hc2_ce, wrapped_ce):
+            assert llm_client._is_connect_error(exc) is True
+            assert classify_llm_error(exc) == {
+                "category": "provider_offline",
+                "label": "Engine offline",
+                "hint": "Start Ollama or switch provider in Settings.",
+            }
+
+        # ReadTimeout (httpx2 & httpcore2) -> timeout (even on loopback)
+        h2_rt = httpx2.ReadTimeout("timed out reading response", request=loopback_req)
+        hc2_rt = httpcore2.ReadTimeout("timed out")
+        for exc in (h2_rt, hc2_rt):
+            assert llm_client._is_connect_timeout_error(exc) is False
+            assert classify_llm_error(exc, is_loopback=True) == {
+                "category": "timeout",
+                "label": "Model timeout",
+                "hint": "Retry or choose a faster model.",
+            }
+
+        # TypeError / "Invalid type for timeout" must NEVER be misclassified as network timeout
+        for bad_err in (
+            TypeError("Invalid type for timeout"),
+            TypeError("Invalid timeout: expected a number, `None`, a tuple or `httpx2.Timeout`"),
+            "TypeError: Invalid type for timeout",
+            "Invalid type for timeout",
+        ):
+            info = classify_llm_error(bad_err, is_loopback=True)
+            assert info["category"] == "other"
+            assert info["category"] != "timeout"
+
+    @patch("agents.llm_client.OpenAI")
+    def test_check_llm_health_closes_client_on_success_and_failure(
+        self,
+        mock_openai_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Transient OpenAI client created by check_llm_health is always closed in finally."""
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        # 1. Success path
+        ok_client = MagicMock()
+        ok_client.chat.completions.create.return_value = _mock_chat_response("OK")
+        mock_openai_cls.return_value = ok_client
+        assert check_llm_health(timeout=5, force=True) is True
+        ok_client.close.assert_called_once()
+
+        # 2. Failure path (connection error)
+        err_client = MagicMock()
+        err_client.chat.completions.create.side_effect = ConnectionRefusedError("refused")
+        mock_openai_cls.return_value = err_client
+        with pytest.raises(LLMHealthCheckError):
+            check_llm_health(timeout=5, force=True)
+        err_client.close.assert_called_once()
+
+        # 3. Failure path (empty content)
+        empty_client = MagicMock()
+        empty_client.chat.completions.create.return_value = _mock_chat_response("")
+        mock_openai_cls.return_value = empty_client
+        with pytest.raises(LLMHealthCheckError, match="empty response"):
+            check_llm_health(timeout=5, force=True)
+        empty_client.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_refresh_chief_lessons_commits_transaction_before_llm_no_sqlite_lock(
+        self,
+        tmp_path: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """refresh_chief_lessons commits open transactions before invoking LLM so SQLite stays unlocked."""
+        import sqlite3
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        from app.db.repositories import chief_strategist_memory as memory_repo
+        from app.services import accuracy_resolver
+        from tests.conftest import _DDL
+
+        db_file = tmp_path / "lock_free_resolver.db"
+        file_engine = create_async_engine(
+            f"sqlite+aiosqlite:///{db_file}",
+            connect_args={"timeout": 0.2},
+        )
+        try:
+            async with file_engine.begin() as conn:
+                for ddl in _DDL:
+                    await conn.execute(text(ddl))
+                now_iso = datetime.now(timezone.utc).isoformat()
+                for idx, (ticker, action, correct) in enumerate(
+                    [("NVDA", "BUY", 1), ("AMD", "BUY", 1), ("MSFT", "SELL", 0), ("AAPL", "BUY", 1)],
+                    start=1,
+                ):
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO chief_verdicts
+                                (ticker, user_email, action, conviction, deciding_reason,
+                                 price_at_verdict, price_1w_later, actual_change_1w,
+                                 verdict_correct, resolution_status, created_at)
+                            VALUES
+                                (:ticker, :email, :action, 4, :reason,
+                                 100.0, :later, :chg, :correct, 'resolved', :created_at)
+                            """
+                        ),
+                        {
+                            "ticker": ticker,
+                            "email": TEST_USER,
+                            "action": action,
+                            "reason": f"thesis {idx}",
+                            "later": 105.0 if correct else 95.0,
+                            "chg": 5.0 if correct else -5.0,
+                            "correct": correct,
+                            "created_at": now_iso,
+                        },
+                    )
+
+            llm_observed: dict[str, Any] = {}
+
+            async with file_engine.begin() as db:
+                # Open an active SQLite write transaction (like resolve_chief_verdicts does)
+                await db.execute(
+                    text("UPDATE chief_verdicts SET deciding_reason = 'updated before llm' WHERE ticker = 'NVDA'")
+                )
+                assert db.in_transaction() is True
+
+                def fake_call_llm_fast(*_args: Any, **_kwargs: Any) -> str:
+                    llm_observed["in_tx_during_llm"] = db.in_transaction()
+                    # A separate writer connection must succeed immediately (zero database is locked!)
+                    raw = sqlite3.connect(str(db_file), timeout=0.2)
+                    try:
+                        raw.execute(
+                            """
+                            INSERT INTO user_details (email, role, status, created_at)
+                            VALUES (?, 'user', 'active', ?)
+                            """,
+                            (TEST_USER, datetime.now(timezone.utc).isoformat()),
+                        )
+                        raw.commit()
+                        llm_observed["concurrent_write_ok"] = True
+                    finally:
+                        raw.close()
+                    return "- Keep conviction disciplined across choppy tape."
+
+                monkeypatch.setattr(accuracy_resolver, "call_llm_fast", fake_call_llm_fast)
+
+                notes = await accuracy_resolver.refresh_chief_lessons(db, TEST_USER)
+
+            assert llm_observed == {
+                "in_tx_during_llm": False,
+                "concurrent_write_ok": True,
+            }
+            assert notes is not None
+            assert "Measured track record:" in notes
+            assert "Keep conviction disciplined" in notes
+
+            # Verify both the pre-LLM write and persisted lessons survived cleanly
+            async with file_engine.begin() as verify_conn:
+                saved_lessons = await memory_repo.get_lessons(verify_conn, TEST_USER)
+                assert "Keep conviction disciplined" in saved_lessons
+                user_count = (
+                    await verify_conn.execute(
+                        text("SELECT COUNT(*) FROM user_details WHERE email = :email"),
+                        {"email": TEST_USER},
+                    )
+                ).scalar_one()
+                assert user_count == 1
+        finally:
+            await file_engine.dispose()
+
+    @pytest.mark.asyncio
+    async def test_refresh_chief_lessons_skips_llm_when_offline_and_persists_deterministic_notes(
+        self,
+        engine: AsyncEngine,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """When check_llm_health reports engine offline, refresh_chief_lessons skips call_llm_fast and persists measured notes."""
+        from app.db.repositories import chief_strategist_memory as memory_repo
+        from app.services import accuracy_resolver
+
+        async with engine.begin() as conn:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            for idx, (ticker, action, correct) in enumerate(
+                [("NVDA", "BUY", 1), ("AMD", "BUY", 1), ("AVGO", "BUY", 1), ("INTC", "SELL", 0)],
+                start=1,
+            ):
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO chief_verdicts
+                            (ticker, user_email, action, conviction, deciding_reason,
+                             price_at_verdict, price_1w_later, actual_change_1w,
+                             verdict_correct, resolution_status, created_at)
+                        VALUES
+                            (:ticker, :email, :action, 4, :reason,
+                             100.0, :later, :chg, :correct, 'resolved', :created_at)
+                        """
+                    ),
+                    {
+                        "ticker": ticker,
+                        "email": TEST_USER,
+                        "action": action,
+                        "reason": f"thesis {idx}",
+                        "later": 106.0 if correct else 94.0,
+                        "chg": 6.0 if correct else -6.0,
+                        "correct": correct,
+                        "created_at": now_iso,
+                    },
+                )
+
+        health_timeouts: list[Any] = []
+
+        def offline_health(timeout: int | float = 15, **_kwargs: Any) -> bool:
+            health_timeouts.append(timeout)
+            raise LLMHealthCheckError(
+                "Cannot connect to local engine at http://127.0.0.1:11434/v1.\n"
+                "  Hint: Start Ollama or switch provider in Settings."
+            )
+
+        llm_mock = MagicMock(
+            side_effect=AssertionError("call_llm_fast must not be called when engine is offline")
+        )
+        monkeypatch.setattr(accuracy_resolver, "check_llm_health", offline_health)
+        monkeypatch.setattr(accuracy_resolver, "call_llm_fast", llm_mock)
+
+        async with engine.begin() as db:
+            notes = await accuracy_resolver.refresh_chief_lessons(db, TEST_USER)
+
+        assert health_timeouts == [3]
+        llm_mock.assert_not_called()
+        assert notes is not None
+        assert "Measured track record: 75% hit rate over 4 resolved house calls" in notes
+
+        async with engine.begin() as verify_conn:
+            saved = await memory_repo.get_lessons(verify_conn, TEST_USER)
+        assert "Measured track record: 75% hit rate over 4 resolved house calls" in saved
 

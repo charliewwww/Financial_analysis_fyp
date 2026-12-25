@@ -43,6 +43,11 @@ if LANGFUSE_ENABLED:
 else:
     from openai import OpenAI  # standard client
 
+try:
+    from openai import Timeout as _OpenAITimeout
+except ImportError:  # pragma: no cover - legacy SDK fallback
+    _OpenAITimeout = httpx.Timeout
+
 logger = logging.getLogger(__name__)
 
 # One model call. Fast steps (summary, coverage) stay inside this.
@@ -433,12 +438,31 @@ _RETRYABLE_ERRORS = (
 )
 
 
+def _has_type_error(exc: BaseException | None) -> bool:
+    """Return True when ``exc`` or its explicit ``__cause__`` chain is a TypeError."""
+    seen: set[int] = set()
+    current = exc
+    while isinstance(current, BaseException) and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, TypeError):
+            return True
+        current = current.__cause__
+    return False
+
+
 def classify_llm_error(
     error: str | Exception | None,
     *,
     is_loopback: bool = False,
 ) -> dict[str, str]:
     """Classify a raw pipeline/LLM error into a user-actionable category."""
+    if isinstance(error, BaseException) and _has_type_error(error):
+        return {
+            "category": "other",
+            "label": "Pipeline error",
+            "hint": "Retry failed runs or check engine health.",
+        }
+
     effective_loopback = bool(is_loopback) or (
         isinstance(error, BaseException) and _exception_targets_loopback(error)
     )
@@ -448,6 +472,13 @@ def classify_llm_error(
         and effective_loopback
         and _is_connect_timeout_error(error)
     ):
+        return {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
+    if isinstance(error, BaseException) and _is_connect_error(error):
         return {
             "category": "provider_offline",
             "label": "Engine offline",
@@ -466,7 +497,14 @@ def classify_llm_error(
     else:
         msg = str(error or "").strip().lower()
 
-    if not msg:
+    if not msg or any(
+        kw in msg
+        for kw in (
+            "typeerror",
+            "invalid type for timeout",
+            "invalid timeout",
+        )
+    ):
         return {
             "category": "other",
             "label": "Pipeline error",
@@ -583,6 +621,8 @@ def classify_llm_error(
 
 def _is_retryable(exc: Exception) -> bool:
     """Check if an exception is transient and worth retrying."""
+    if isinstance(exc, TypeError):
+        return False
     msg = f"{type(exc).__name__} {exc}".lower()
     return any(kw in msg for kw in _RETRYABLE_ERRORS)
 
@@ -609,13 +649,42 @@ def _retry_delay(attempt: int, exc: Exception | None = None) -> float:
 _HEALTH_CACHE_TTL = 30.0
 _HEALTH_NEGATIVE_CACHE_TTL = 10.0
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
-_NON_CONNECT_TIMEOUT_TYPES = (
-    httpx.ReadTimeout,
-    httpx.WriteTimeout,
-    httpx.PoolTimeout,
+_HTTP_CLIENT_MODULES = ("httpx", "httpx2", "httpcore", "httpcore2")
+
+
+def _collect_exception_types(
+    module_names: tuple[str, ...],
+    attr_names: tuple[str, ...],
+    extra: tuple[type[BaseException], ...] = (),
+) -> tuple[type[BaseException], ...]:
+    types: list[type[BaseException]] = list(extra)
+    for mod_name in module_names:
+        try:
+            mod = __import__(mod_name)
+        except ImportError:
+            continue
+        for attr in attr_names:
+            exc_cls = getattr(mod, attr, None)
+            if (
+                isinstance(exc_cls, type)
+                and issubclass(exc_cls, BaseException)
+                and exc_cls not in types
+            ):
+                types.append(exc_cls)
+    return tuple(types)
+
+
+_NON_CONNECT_TIMEOUT_TYPES = _collect_exception_types(
+    _HTTP_CLIENT_MODULES, ("ReadTimeout", "WriteTimeout", "PoolTimeout")
+)
+_CONNECT_TIMEOUT_TYPES = _collect_exception_types(
+    _HTTP_CLIENT_MODULES, ("ConnectTimeout",)
 )
 _NON_CONNECT_TIMEOUT_NAMES = frozenset({"ReadTimeout", "WriteTimeout", "PoolTimeout"})
-_CONNECT_ERROR_TYPES = (httpx.ConnectError, ConnectionRefusedError)
+_CONNECT_ERROR_TYPES = _collect_exception_types(
+    _HTTP_CLIENT_MODULES, ("ConnectError",), extra=(ConnectionRefusedError,)
+)
+_CONNECT_ERROR_NAMES = frozenset({"ConnectError", "ConnectionRefusedError"})
 _health_cache_lock = threading.Lock()
 _health_cache: dict[tuple[str, str, str], float] = {}
 _health_error_cache: dict[tuple[str, str, str], tuple[float, str]] = {}
@@ -632,9 +701,10 @@ def _is_connect_timeout_error(exc: BaseException | None) -> bool:
     """Return True when ``exc`` (or its cause/context chain) is a TCP connect timeout.
 
     Strictly returns False for read/write/pool timeouts where TCP already
-    connected and the upstream model was slow to finish generating.
+    connected and the upstream model was slow to finish generating, and
+    False for programming errors such as ``TypeError``.
     """
-    if not isinstance(exc, BaseException):
+    if not isinstance(exc, BaseException) or isinstance(exc, TypeError):
         return False
 
     seen: set[int] = set()
@@ -648,6 +718,9 @@ def _is_connect_timeout_error(exc: BaseException | None) -> bool:
             continue
         seen.add(obj_id)
 
+        if isinstance(current, TypeError):
+            return False
+
         cls_name = type(current).__name__
         if (
             isinstance(current, _NON_CONNECT_TIMEOUT_TYPES)
@@ -657,7 +730,7 @@ def _is_connect_timeout_error(exc: BaseException | None) -> bool:
 
         msg_lower = str(current).lower()
         if (
-            isinstance(current, httpx.ConnectTimeout)
+            isinstance(current, _CONNECT_TIMEOUT_TYPES)
             or cls_name == "ConnectTimeout"
             or "connect timeout" in msg_lower
             or "connection timed out" in msg_lower
@@ -674,7 +747,7 @@ def _is_connect_timeout_error(exc: BaseException | None) -> bool:
 
 def _is_connect_error(exc: BaseException | None) -> bool:
     """Return True when ``exc`` (or its cause/context chain) is a TCP connect failure."""
-    if not isinstance(exc, BaseException):
+    if not isinstance(exc, BaseException) or isinstance(exc, TypeError):
         return False
 
     seen: set[int] = set()
@@ -685,7 +758,15 @@ def _is_connect_error(exc: BaseException | None) -> bool:
         if obj_id in seen:
             continue
         seen.add(obj_id)
-        if isinstance(current, _CONNECT_ERROR_TYPES):
+        cls_name = type(current).__name__
+        msg_lower = str(current).lower()
+        if (
+            isinstance(current, _CONNECT_ERROR_TYPES)
+            or cls_name in _CONNECT_ERROR_NAMES
+            or "winerror 10061" in msg_lower
+            or "connection refused" in msg_lower
+            or "all connection attempts failed" in msg_lower
+        ):
             return True
         if current.__cause__ is not None:
             stack.append(current.__cause__)
@@ -724,15 +805,19 @@ def _exception_targets_loopback(exc: BaseException | None) -> bool:
     return False
 
 
-def _health_probe_timeout(base_url: str, total_timeout: float) -> httpx.Timeout:
-    """Return an httpx.Timeout with a tight TCP connect cap for loopback hosts.
+def _health_probe_timeout(base_url: str, total_timeout: float):
+    """Return an SDK-compatible Timeout with a tight TCP connect cap for loopback hosts.
+
+    Uses ``openai.Timeout`` (``httpx2.Timeout`` on OpenAI SDK v3+, falling back
+    to ``httpx.Timeout`` on older SDKs) so ``OpenAI(timeout=...)`` never rejects
+    the timeout object during client initialization.
 
     On Windows, connecting to a stopped localhost port hits a ~2s TCP SYN
     retransmission timeout unless the connect phase is capped tightly.
     """
     total = float(total_timeout)
     connect_cap = 0.75 if _is_loopback_url(base_url) else 3.0
-    return httpx.Timeout(total, connect=min(total, connect_cap))
+    return _OpenAITimeout(total, connect=min(total, connect_cap))
 
 
 def clear_llm_health_cache() -> None:
@@ -776,12 +861,23 @@ def check_llm_health(
     Returns True if healthy. Raises LLMHealthCheckError if not.
     """
     byo_key = (api_key or "").strip()
-    effective_api_key = byo_key or LLM_API_KEY
-    effective_base_url = (base_url or "").strip() or LLM_BASE_URL
+    byo_base_url = (base_url or "").strip()
+    effective_base_url = byo_base_url or LLM_BASE_URL
+    loopback_target = _is_loopback_url(effective_base_url)
+    effective_api_key = byo_key or LLM_API_KEY or ("ollama" if loopback_target else "")
     effective_model = (model or "").strip() or FAST_MODEL
-    effective_provider = "custom" if byo_key else LLM_PROVIDER
+    effective_provider = (
+        "custom"
+        if byo_key
+        else ("ollama" if byo_base_url and loopback_target else LLM_PROVIDER)
+    )
 
-    if not byo_key and LLM_PROVIDER == "openrouter" and not LLM_API_KEY:
+    if (
+        not byo_key
+        and not (byo_base_url and loopback_target)
+        and LLM_PROVIDER == "openrouter"
+        and not LLM_API_KEY
+    ):
         raise LLMHealthCheckError(
             "OPENROUTER_API_KEY is not set. Add it to your .env file.\n"
             "  Get a free key at: https://openrouter.ai/keys\n"
@@ -806,6 +902,7 @@ def check_llm_health(
                 if (now_mono - err_ts) < _HEALTH_NEGATIVE_CACHE_TTL:
                     raise LLMHealthCheckError(err_msg)
 
+    client = None
     try:
         client = OpenAI(
             api_key=effective_api_key,
@@ -864,7 +961,7 @@ def check_llm_health(
         if loopback and (
             _is_connect_timeout_error(e)
             or _is_connect_error(e)
-            or isinstance(e, (httpx.ConnectError, ConnectionRefusedError))
+            or isinstance(e, _CONNECT_ERROR_TYPES)
         ):
             err_msg = (
                 f"Cannot connect to local engine at {effective_base_url}.\n"
@@ -884,6 +981,12 @@ def check_llm_health(
             _health_error_cache[cache_key] = (_time.monotonic(), err_msg)
             _health_cache_client_id[cache_key] = client_cls_id
         raise LLMHealthCheckError(err_msg) from e
+    finally:
+        if client is not None and hasattr(client, "close"):
+            try:
+                client.close()
+            except Exception:
+                logger.debug("Failed to close transient LLM health client", exc_info=True)
 
 
 # ── Main LLM call ─────────────────────────────────────────────────

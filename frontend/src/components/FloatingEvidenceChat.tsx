@@ -16,6 +16,7 @@ import {
   Minus,
   NotebookPen,
   Search,
+  Settings,
   ShieldCheck,
   Star,
   X,
@@ -951,7 +952,7 @@ export function FloatingEvidenceChat() {
         data-testid="floating-chat-dialog"
         aria-label="MarketPulse evidence chat"
         tabIndex={-1}
-        className={`al-print-hide print:hidden fixed bottom-4 left-3 right-3 z-50 w-auto min-w-0 overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl outline-none dark:bg-[#161e2e] sm:bottom-5 sm:left-auto sm:right-5 sm:max-w-[calc(100vw-2.5rem)] ${
+        className={`al-print-hide print:hidden fixed bottom-4 left-3 right-3 z-50 w-auto min-w-0 max-w-full overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl outline-none dark:bg-[#161e2e] sm:bottom-5 sm:left-auto sm:right-5 sm:max-w-[calc(100vw-2.5rem)] ${
           expanded ? "sm:w-[640px]" : "sm:w-[392px]"
         }`}
         style={{
@@ -968,7 +969,7 @@ export function FloatingEvidenceChat() {
         }}
       />
 
-      <div className="flex h-11 items-center justify-between gap-3 bg-slate-950 px-3.5 text-slate-50 dark:bg-slate-900">
+      <div className="flex h-11 min-w-0 max-w-full items-center justify-between gap-3 bg-slate-950 px-3.5 text-slate-50 dark:bg-slate-900">
         <button
           type="button"
           onClick={() => minimized && setMinimized(false)}
@@ -1024,22 +1025,22 @@ export function FloatingEvidenceChat() {
       <div
         data-testid="floating-chat-body"
         className={cn(
-          "min-w-0 max-h-[calc(100dvh-7rem)] overflow-x-hidden overflow-y-auto border-t border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
+          "min-w-0 max-w-full max-h-[calc(100dvh-7rem)] overflow-x-hidden overflow-y-auto border-t border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
           expanded && "max-h-[calc(100dvh-5rem)]",
           minimized && "hidden",
         )}
       >
-        <div className="min-w-0 space-y-3 border-b border-[var(--al-outline)] bg-[var(--al-surface)] p-3.5">
-          <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 max-w-full space-y-3 border-b border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#0f172a]">
+          <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="al-eyebrow">Evidence target</div>
               <div className="mt-0.5 truncate text-sm font-bold text-[var(--al-on-surface)]">
                 {title}
               </div>
               {activeCard && activeMemoSubtitle ? (
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                <div className="mt-1 flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                   <span
-                    className="truncate font-medium"
+                    className="min-w-0 truncate font-medium"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
                     {activeMemoSubtitle}
@@ -1221,12 +1222,12 @@ export function FloatingEvidenceChat() {
           ) : null}
 
           {effectiveRouteCardId == null ? (
-            <form onSubmit={submitTicker} className="flex gap-2">
+            <form onSubmit={submitTicker} className="flex min-w-0 max-w-full gap-2">
               <input
                 value={draftTicker}
                 onChange={(event) => setDraftTicker(event.target.value)}
                 className={cn(
-                  "h-9 min-w-0 flex-1 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 font-mono text-sm",
+                  "h-9 min-w-0 flex-1 rounded-xl border border-[var(--al-outline)] bg-white px-3 font-mono text-sm dark:bg-[#161e2e]",
                   "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
                   "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
                 )}
@@ -1294,7 +1295,7 @@ export function FloatingEvidenceChat() {
                           "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-[11px] leading-tight transition-colors duration-150 active:scale-[0.97]",
                           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                           isActive
-                            ? "border-[var(--al-gold)] bg-[#fef9eb] font-semibold text-slate-900 shadow-2xs dark:border-[#d4af37] dark:bg-[#241d0c] dark:text-slate-100"
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] font-semibold text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
                             : "border-[var(--al-outline)] bg-[var(--al-surface)] font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
                         )}
                       >
@@ -1382,12 +1383,12 @@ export function FloatingEvidenceChat() {
           ) : null}
 
           {specialistOptions.length > 0 ? (
-            <div className="space-y-1.5">
+            <div className="min-w-0 max-w-full space-y-1.5">
               <div className="al-eyebrow">Specialist desks</div>
               <div
                 role="group"
                 aria-label="Switch specialist desk"
-                className="flex flex-wrap gap-1.5"
+                className="flex min-w-0 max-w-full flex-wrap gap-1.5"
               >
                 {specialistOptions.map((option) => {
                   const isActive = activeCard != null && option.card.id === activeCard.id;
@@ -1406,11 +1407,11 @@ export function FloatingEvidenceChat() {
                       }}
                       title={`${option.deskName} · ${option.card.signal}${conviction ? ` ${conviction}` : ""}`}
                       className={cn(
-                        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] leading-tight transition-all duration-150 active:scale-[0.97]",
+                        "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] leading-tight transition-all duration-150 active:scale-[0.97]",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                         isActive
-                          ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/50 font-semibold text-[var(--al-on-surface)] shadow-2xs"
-                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] font-semibold text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-white font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                       )}
                     >
                       <span
@@ -1447,9 +1448,12 @@ export function FloatingEvidenceChat() {
             </p>
           ) : null}
           {isError ? (
-            <p className="text-xs text-amber-700 dark:text-amber-300" role="status">
-              No signal card found for this target yet. Run the analyst board, then ask from the
-              published evidence.
+            <p
+              data-testid="floating-chat-no-card-notice"
+              className="min-w-0 max-w-full break-words rounded-xl border border-amber-500/35 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:bg-[#241d0c] dark:text-amber-200"
+              role="status"
+            >
+              No signal card yet. Run the board first.
             </p>
           ) : null}
         </div>
@@ -1458,7 +1462,7 @@ export function FloatingEvidenceChat() {
           <div
             data-testid="chat-active-note"
             title={activeSavedNote.note}
-            className="flex min-w-0 items-start gap-2 border-b border-amber-600/30 bg-[#fef9eb] px-3.5 py-2 text-[11.5px] leading-snug text-slate-900 dark:border-[#d4af37]/35 dark:bg-[#241d0c] dark:text-slate-100"
+            className="flex min-w-0 max-w-full items-start gap-2 border-b border-amber-600/30 bg-[#fef9eb] px-3.5 py-2 text-[11.5px] leading-snug text-slate-900 dark:border-[#d4af37]/35 dark:bg-[#241d0c] dark:text-slate-100"
           >
             <NotebookPen
               className="mt-0.5 size-3.5 shrink-0"
@@ -1482,8 +1486,38 @@ export function FloatingEvidenceChat() {
           onClearPrefill={() => setPrefillPrompt(null)}
           compact={!expanded}
           showHeader={false}
-          className="min-w-0 rounded-none border-0 bg-white p-3.5 shadow-none dark:bg-[#161e2e]"
+          className="min-w-0 max-w-full rounded-none border-0 bg-white p-3.5 shadow-none dark:bg-[#161e2e]"
         />
+
+        <div
+          data-testid="floating-chat-footer"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-slate-50 px-3.5 py-2 text-[11px] dark:bg-[#0f172a]"
+        >
+          <span
+            className="min-w-0 break-words font-medium"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Engine offline or slow?
+          </span>
+          <Link
+            href="/settings"
+            data-testid="floating-chat-settings-link"
+            onClick={closePanel}
+            title="Configure LLM provider and test engine connection"
+            className={cn(
+              "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-[var(--al-on-surface)] transition-colors duration-150 active:scale-[0.97] dark:bg-[#161e2e]",
+              "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            )}
+          >
+            <Settings
+              className="size-3 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span>Settings</span>
+          </Link>
+        </div>
       </div>
     </aside>
     {effectiveTicker ? (

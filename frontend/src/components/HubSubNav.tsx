@@ -80,7 +80,10 @@ export function HubSubNav({
     <nav
       data-testid="hub-sub-nav"
       aria-label={ariaLabel}
-      className={cn("inline-flex min-w-0 max-w-full", className)}
+      className={cn(
+        "al-print-hide print:hidden inline-flex min-w-0 max-w-full",
+        className,
+      )}
     >
       <div
         className={cn(
@@ -103,7 +106,7 @@ export function HubSubNav({
                 }
               }}
               className={cn(
-                "group inline-flex min-w-0 items-center gap-2 rounded-xl border px-3.5 py-1.5 text-xs font-semibold",
+                "group inline-flex min-w-0 max-w-full items-center gap-2 rounded-xl border px-3.5 py-1.5 text-xs font-semibold",
                 "cursor-pointer transition-all duration-150 active:scale-[0.985]",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                 active
@@ -126,7 +129,7 @@ export function HubSubNav({
                   style={{ background: "var(--al-gold)" }}
                 />
               )}
-              <span className="whitespace-nowrap">{item.label}</span>
+              <span className="truncate">{item.label}</span>
               {item.badge !== undefined && item.badge !== "" && (
                 <span
                   className={cn(

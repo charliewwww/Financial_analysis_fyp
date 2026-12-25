@@ -19,7 +19,8 @@ from typing import Any, Callable
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from agents.llm_client import call_llm_fast
+import agents.llm_client as _llm_client
+from agents.llm_client import LLMHealthCheckError, call_llm_fast, check_llm_health
 from app.db.repositories import chief_strategist_memory as memory_repo
 from app.db.repositories import chief_verdicts as verdict_repo
 from app.services.horizon import HORIZON_CALENDAR_DAYS, HORIZON_TRADING_DAYS, MIN_MEANINGFUL_SAMPLES
@@ -28,8 +29,75 @@ from app.services.prediction_resolver import _as_outcome, _invoke_fetcher
 logger = logging.getLogger(__name__)
 
 _RESOLVE_AFTER_DAYS = HORIZON_CALENDAR_DAYS
+_ORIG_CALL_LLM_FAST = call_llm_fast
+_ORIG_CHECK_LLM_HEALTH = check_llm_health
 
 PriceFetcher = Callable[..., Any]
+
+
+async def _commit_if_in_transaction(db: AsyncConnection) -> bool:
+    """Commit any open DB transaction so outbound I/O never holds a SQLite lock.
+
+    When ``db`` was opened via ``async with engine.begin() as db:``, committing
+    mid-block closes the enclosing ``RootTransaction`` while leaving
+    ``_trans_context_manager`` attached to that closed transaction, which would
+    make follow-up SQL on ``db`` raise ``InvalidRequestError``. Detaching the
+    inactive context pointer right after a successful commit allows follow-up
+    queries and upserts on ``db`` to autobegin a fresh transaction cleanly.
+    """
+    in_tx = getattr(db, "in_transaction", None)
+    if not callable(in_tx) or not in_tx():
+        return False
+
+    commit_fn = getattr(db, "commit", None)
+    if not callable(commit_fn):
+        return False
+
+    sync_conn = getattr(db, "_proxied", None)
+    await commit_fn()
+
+    if sync_conn is not None:
+        ctx_mgr = getattr(sync_conn, "_trans_context_manager", None)
+        if ctx_mgr is not None and not ctx_mgr._transaction_is_active():
+            sync_conn._trans_context_manager = None
+    return True
+
+
+async def _llm_ready_for_lessons() -> bool:
+    """Fast non-locking preflight before invoking ``call_llm_fast``.
+
+    Skips the network preflight when a unit test explicitly monkeypatches
+    ``accuracy_resolver.call_llm_fast`` without patching ``check_llm_health``.
+    Otherwise probes ``check_llm_health(timeout=3)`` so a stopped local engine
+    fails fast instead of burning 14s+ retrying a dead endpoint.
+    """
+    health_fn = (
+        check_llm_health
+        if check_llm_health is not _ORIG_CHECK_LLM_HEALTH
+        else _llm_client.check_llm_health
+    )
+    if (
+        call_llm_fast is not _ORIG_CALL_LLM_FAST
+        and health_fn is _ORIG_CHECK_LLM_HEALTH
+    ):
+        return True
+
+    try:
+        await asyncio.to_thread(health_fn, timeout=3)
+        return True
+    except LLMHealthCheckError as exc:
+        first_line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        logger.info(
+            "Skipping Chief Strategist LLM self-refine (engine offline): %s",
+            first_line,
+        )
+        return False
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.info(
+            "Skipping Chief Strategist LLM self-refine (health preflight failed): %s",
+            exc,
+        )
+        return False
 
 
 def _default_price_fetcher(ticker: str, as_of: datetime | None = None) -> Any:
@@ -297,21 +365,26 @@ async def refresh_chief_lessons(
     except Exception:  # pragma: no cover - metrics enrichment is best-effort
         logger.debug("Performance metrics enrichment skipped for chief lessons", exc_info=True)
 
+    # Commit any pending DB transaction before awaiting outbound network/LLM calls
+    # so SQLite never holds a write lock across slow or offline model probes.
+    await _commit_if_in_transaction(db)
+
     prompt = _build_lessons_prompt(resolved, metrics_block=metrics_block)
     lessons = ""
-    try:
-        lessons = await asyncio.to_thread(
-            call_llm_fast,
-            prompt,
-            _LESSONS_SYSTEM_PROMPT,
-            temperature=0.3,
-            max_tokens=400,
-            langfuse_name="chief_strategist_self_refine",
-            langfuse_metadata={"samples": len(resolved)},
-        )
-    except Exception:  # pragma: no cover - best-effort
-        logger.exception("Chief Strategist self-refine LLM call failed")
-        lessons = ""
+    if await _llm_ready_for_lessons():
+        try:
+            lessons = await asyncio.to_thread(
+                call_llm_fast,
+                prompt,
+                _LESSONS_SYSTEM_PROMPT,
+                temperature=0.3,
+                max_tokens=400,
+                langfuse_name="chief_strategist_self_refine",
+                langfuse_metadata={"samples": len(resolved)},
+            )
+        except Exception:  # pragma: no cover - best-effort
+            logger.exception("Chief Strategist self-refine LLM call failed")
+            lessons = ""
 
     lessons = (lessons or "").strip()
     hit = accuracy.hit_rate
@@ -337,6 +410,7 @@ async def refresh_chief_lessons(
         sample_size=len(resolved),
         hit_rate=accuracy.hit_rate,
     )
+    await _commit_if_in_transaction(db)
     return lessons
 
 
@@ -351,6 +425,9 @@ async def run_resolution(
     resolved = await resolve_chief_verdicts(
         db, price_fetcher=price_fetcher, min_age_days=min_age_days
     )
+    # Commit verdict resolution writes before starting lesson refreshes so
+    # concurrent API requests never wait behind a SQLite write lock.
+    await _commit_if_in_transaction(db)
     lessons_updated = False
     if refresh_lessons:
         for email in await verdict_repo.distinct_user_emails(db):

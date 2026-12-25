@@ -44,6 +44,17 @@ const STATUS_STYLE: Record<NodeStatus, string> = {
     "border-rose-500/45 bg-rose-50 text-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
 };
 
+const SUMMARY_STATUS_PILL_STYLE: Record<NodeStatus, string> = {
+  pending:
+    "border-[var(--al-outline)] bg-slate-50 text-slate-600 dark:bg-[#0f172a] dark:text-slate-300",
+  running:
+    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+  completed:
+    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
+  failed:
+    "border-rose-500/45 bg-rose-50 text-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
+};
+
 /**
  * Summarizes topology stage states strictly against `PIPELINE_STAGES` so
  * duplicate entries collapse (last-write-wins) and unknown node IDs never skew counts.
@@ -124,7 +135,7 @@ function StatusIcon({ status }: { status: NodeStatus }) {
   if (status === "running") {
     return (
       <Loader2
-        className="size-4 animate-spin text-[var(--al-gold)]"
+        className="size-4 animate-spin text-[#7c5a00] dark:text-[#f5d57a]"
         aria-hidden
       />
     );
@@ -158,26 +169,26 @@ export function PipelineTopology({
         : "bg-[var(--al-gold)]";
 
   let statusLabel = "Awaiting start";
-  let statusLabelClass = "text-slate-500 dark:text-slate-400";
+  let summaryStatusTone: NodeStatus = "pending";
 
   if (summary.failedStageLabel && summary.runningStageLabel) {
     statusLabel = `Running: ${summary.runningStageLabel} · Failed: ${summary.failedStageLabel}`;
-    statusLabelClass = "text-rose-700 dark:text-rose-300";
+    summaryStatusTone = "failed";
   } else if (summary.failedStageLabel) {
     statusLabel = `Failed: ${summary.failedStageLabel}`;
-    statusLabelClass = "text-rose-700 dark:text-rose-300";
+    summaryStatusTone = "failed";
   } else if (summary.runningStageLabel) {
     statusLabel = `Running: ${summary.runningStageLabel}`;
-    statusLabelClass = "text-[#7c5a00] dark:text-[#f5d57a]";
+    summaryStatusTone = "running";
   } else if (
     summary.completedCount === summary.totalStages &&
     summary.totalStages > 0
   ) {
     statusLabel = "Pipeline complete";
-    statusLabelClass = "text-emerald-700 dark:text-emerald-300";
+    summaryStatusTone = "completed";
   } else if (summary.completedCount > 0) {
     statusLabel = "In progress";
-    statusLabelClass = "text-slate-600 dark:text-slate-300";
+    summaryStatusTone = "pending";
   }
 
   return (
@@ -198,16 +209,20 @@ export function PipelineTopology({
         aria-valuemax={100}
         className="min-w-0 max-w-full space-y-1.5"
       >
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
             <span className="font-semibold tabular-nums text-foreground">
               {summary.completedCount}/{summary.totalStages} stages completed
             </span>
             <span
               data-testid="pipeline-topology-summary-status"
-              className={cn("min-w-0 truncate font-medium", statusLabelClass)}
+              data-status={summaryStatusTone}
+              className={cn(
+                "inline-flex min-w-0 max-w-full items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight",
+                SUMMARY_STATUS_PILL_STYLE[summaryStatusTone],
+              )}
             >
-              {statusLabel}
+              <span className="truncate">{statusLabel}</span>
             </span>
           </div>
           <span
@@ -268,25 +283,31 @@ export function PipelineTopology({
                     {index + 1}
                   </span>
                 </div>
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <div className="flex min-w-0 flex-wrap items-start justify-between gap-1.5">
-                    <div className="min-w-0 text-xs font-semibold uppercase leading-4 tracking-wide">
+                <div className="flex min-w-0 max-w-full flex-1 flex-col">
+                  <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-1.5">
+                    <div className="min-w-0 break-words text-xs font-semibold uppercase leading-4 tracking-wide">
                       {stage.label}
                     </div>
                     {formattedDuration ? (
                       <span
                         data-testid={`topology-stage-duration-${stage.id}`}
-                        className="inline-flex shrink-0 items-center rounded-md border border-current/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                        className="inline-flex max-w-full shrink-0 items-center rounded-md border border-current/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
                       >
                         {formattedDuration}
                       </span>
                     ) : null}
                   </div>
-                  <div className="mt-1 text-[11px] leading-4 opacity-80">
+                  <div
+                    data-testid={`topology-stage-desc-${stage.id}`}
+                    className="mt-1 min-w-0 max-w-full break-words text-[11px] leading-4 opacity-85"
+                  >
                     {stage.description}
                   </div>
                   {!compact ? (
-                    <div className="mt-2 rounded-lg border border-current/15 px-2 py-1 text-[11px] leading-4 opacity-90">
+                    <div
+                      data-testid={`topology-stage-output-${stage.id}`}
+                      className="mt-2 min-w-0 max-w-full break-words rounded-lg border border-current/15 px-2 py-1 text-[11px] leading-4 opacity-90"
+                    >
                       {stage.output}
                     </div>
                   ) : null}
