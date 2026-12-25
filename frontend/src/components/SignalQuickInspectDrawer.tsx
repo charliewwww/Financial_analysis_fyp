@@ -43,6 +43,7 @@ import {
   BuyRealityCheckModal,
   type BuyCheckConsensusSignal,
 } from "@/components/BuyRealityCheckModal";
+import { isSafeHttpCitationUrl } from "@/components/CitationDrawer";
 import { hasHorizonCall, HorizonBadges, stanceLabel } from "@/components/HorizonCalls";
 import { CatalystRiskBalance, ConvictionPips } from "@/components/IntuitionSignals";
 import { Pill, ThesisBanner, type PillVariant } from "@/components/primitives";
@@ -213,8 +214,12 @@ export function buildSignalInspectNoteSummary(
   return truncateToNoteLimit(full, TICKER_NOTE_MAX_LENGTH);
 }
 
-function isValidHttpUrl(url: string | null | undefined): url is string {
-  return typeof url === "string" && /^https?:\/\//i.test(url.trim());
+const UNSAFE_URI_SCHEME_RE = /^(?:javascript|data|vbscript|file|blob):/i;
+
+function sanitizeCitationDomain(value: unknown): string {
+  const trimmed = asText(value);
+  if (!trimmed || UNSAFE_URI_SCHEME_RE.test(trimmed)) return "";
+  return trimmed;
 }
 
 function normalizeEvidencePct(confidence: number | null | undefined): number | null {
@@ -275,9 +280,9 @@ function extractTopCitations(card: SignalCard, limit = 3): QuickInspectCitation[
   const seen = new Set<string>();
 
   for (const [idx, src] of (card.sources ?? []).entries()) {
-    const title = asText(src.title) || asText(src.domain) || `Source ${idx + 1}`;
+    const domain = sanitizeCitationDomain(src.domain);
+    const title = asText(src.title) || domain || `Source ${idx + 1}`;
     const urlRaw = asText(src.url);
-    const domain = asText(src.domain);
     const dedupeKey = `${asText(src.id)}|${urlRaw}|${title}`.toLowerCase();
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
@@ -287,7 +292,7 @@ function extractTopCitations(card: SignalCard, limit = 3): QuickInspectCitation[
       key: `src-${idx}-${dedupeKey}`,
       title,
       domain,
-      url: isValidHttpUrl(urlRaw) ? urlRaw : null,
+      url: isSafeHttpCitationUrl(urlRaw) ? urlRaw : null,
       pageNumber:
         typeof src.page_number === "number" && Number.isFinite(src.page_number)
           ? Math.trunc(src.page_number)
@@ -300,8 +305,9 @@ function extractTopCitations(card: SignalCard, limit = 3): QuickInspectCitation[
 
   for (const [idx, art] of (card.article_evidence ?? []).entries()) {
     const urlRaw = asText(art.link) || asText(art.url);
-    const title = asText(art.title) || asText(art.source) || `Article ${idx + 1}`;
-    const domain = asText(art.source) || asText(art.domain);
+    const domain =
+      sanitizeCitationDomain(art.source) || sanitizeCitationDomain(art.domain);
+    const title = asText(art.title) || domain || `Article ${idx + 1}`;
     const dedupeKey = `|${urlRaw}|${title}`.toLowerCase();
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
@@ -311,7 +317,7 @@ function extractTopCitations(card: SignalCard, limit = 3): QuickInspectCitation[
       key: `art-${idx}-${dedupeKey}`,
       title,
       domain,
-      url: isValidHttpUrl(urlRaw) ? urlRaw : null,
+      url: isSafeHttpCitationUrl(urlRaw) ? urlRaw : null,
       pageNumber: null,
       sectionPath: null,
       quote: quoteRaw ? collapseWhitespace(stripCitationTags(quoteRaw)) : null,
@@ -491,6 +497,7 @@ export function SignalQuickInspectDrawer({
     typeof outcomeContext.excessPct === "number" &&
     Number.isFinite(outcomeContext.excessPct);
   const signalDate = card ? formatSignalDate(card.created_at) : "";
+  const citedSourcesCount = Array.isArray(card?.sources) ? card.sources.length : 0;
 
   async function handleCopyBrief() {
     if (!card) return;
@@ -604,6 +611,18 @@ export function SignalQuickInspectDrawer({
               >
                 Signal #{cardId}
               </span>
+              {citedSourcesCount > 0 ? (
+                <span
+                  data-testid="quick-inspect-sources-pill"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+                >
+                  <FileText className="size-3 shrink-0" aria-hidden="true" />
+                  <span>
+                    {citedSourcesCount}{" "}
+                    {citedSourcesCount === 1 ? "source" : "sources"}
+                  </span>
+                </span>
+              ) : null}
             </div>
             <h2 className="mt-0.5 truncate font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
               {card ? `${card.ticker} Pre-Close Thesis & Outcome` : "Inspecting Signal Memo"}
@@ -878,7 +897,7 @@ export function SignalQuickInspectDrawer({
                                 style={{ color: "var(--al-gold)" }}
                                 aria-hidden="true"
                               />
-                              {citation.url ? (
+                              {citation.url && isSafeHttpCitationUrl(citation.url) ? (
                                 <a
                                   href={citation.url}
                                   target="_blank"

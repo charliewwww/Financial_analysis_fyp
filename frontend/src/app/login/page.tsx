@@ -6,7 +6,12 @@ import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 
-import { fetchAuthConfig, devLoginUrl, googleLoginUrl } from "@/lib/api";
+import {
+  fetchAuthConfig,
+  devLoginUrl,
+  googleLoginUrl,
+  type AuthConfig,
+} from "@/lib/api";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { BrandMark } from "@/components/BrandMark";
 
@@ -41,6 +46,46 @@ function GoogleIcon() {
   );
 }
 
+type AuthModeBadge = {
+  mode: "google" | "dev" | "unconfigured";
+  label: string;
+  pillClassName: string;
+  dotClassName: string;
+};
+
+function resolveAuthModeBadge(
+  cfg: AuthConfig | undefined,
+): AuthModeBadge | null {
+  if (!cfg) {
+    return null;
+  }
+  if (cfg.google_configured) {
+    return {
+      mode: "google",
+      label: "Google OIDC Active",
+      pillClassName:
+        "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300",
+      dotClassName: "bg-emerald-600 dark:bg-emerald-400",
+    };
+  }
+  if (cfg.dev_login_available) {
+    return {
+      mode: "dev",
+      label: "Local Dev Mode",
+      pillClassName:
+        "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+      dotClassName: "bg-[var(--al-gold)]",
+    };
+  }
+  return {
+    mode: "unconfigured",
+    label: "Sign-In Setup Pending",
+    pillClassName:
+      "border-[var(--al-outline)] bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-300",
+    dotClassName: "bg-slate-500 dark:bg-slate-400",
+  };
+}
+
 function LoginInner() {
   const params = useSearchParams();
   const error = params.get("error");
@@ -55,6 +100,7 @@ function LoginInner() {
   // Default to "configured" so we don't flash a scary message while loading.
   const configured = cfg?.google_configured ?? true;
   const devLogin = cfg?.dev_login_available ?? false;
+  const authMode = resolveAuthModeBadge(cfg);
 
   return (
     <div className="flex min-h-[70vh] w-full min-w-0 max-w-full items-center justify-center px-4 py-8">
@@ -85,6 +131,19 @@ function LoginInner() {
               $0 Local Ollama
             </span>
           </div>
+          {authMode && (
+            <span
+              data-testid="login-auth-mode-pill"
+              data-auth-mode={authMode.mode}
+              className={`inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-tight ${authMode.pillClassName}`}
+            >
+              <span
+                aria-hidden="true"
+                className={`size-1.5 shrink-0 rounded-full ${authMode.dotClassName}`}
+              />
+              <span>{authMode.label}</span>
+            </span>
+          )}
         </div>
 
         {error && (

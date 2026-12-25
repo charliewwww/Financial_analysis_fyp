@@ -82,6 +82,7 @@ interface AnalystSnapshotItem {
 
 export type ChiefVerdictWithSnapshot = ChiefVerdict & {
   analyst_snapshot?: AnalystSnapshotItem[] | null;
+  analyst_views?: AnalystSnapshotItem[] | null;
 };
 
 interface NormalizedAnalystVote {
@@ -208,9 +209,11 @@ function normalizeAnalystVotes(
   const list: AnalystSnapshotItem[] =
     Array.isArray(verdict.analyst_snapshot) && verdict.analyst_snapshot.length > 0
       ? verdict.analyst_snapshot
-      : Array.isArray(verdict.analysts)
+      : Array.isArray(verdict.analysts) && verdict.analysts.length > 0
         ? verdict.analysts
-        : [];
+        : Array.isArray(verdict.analyst_views)
+          ? verdict.analyst_views
+          : [];
 
   return list.map((item, idx) => {
     const name = asText(item.agent_name) || asText(item.name) || `Desk ${idx + 1}`;
@@ -755,6 +758,18 @@ export function HouseVerdictInspectDrawer({
                 aria-hidden="true"
               />
               <span className="al-eyebrow">HOUSE VERDICT</span>
+              {analystVotes.length > 0 ? (
+                <span
+                  data-testid="house-verdict-analysts-pill"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                >
+                  <Layers className="size-3 shrink-0" aria-hidden="true" />
+                  <span>
+                    {analystVotes.length}{" "}
+                    {analystVotes.length === 1 ? "desk" : "desks"} weighed
+                  </span>
+                </span>
+              ) : null}
             </div>
             <h2 className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
               <span className="shrink-0 font-mono">{normalizedTicker}</span>

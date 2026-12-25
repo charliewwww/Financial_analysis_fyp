@@ -1774,10 +1774,16 @@ export default function SettingsPage() {
                     Ollama offline
                   </Pill>
                 )}
-                {localRuntime.deepseek_disabled ? (
-                  <Pill variant="gray" className="normal-case">
-                    DeepSeek disabled
-                  </Pill>
+                {localRuntime.deepseek_disabled === true ? (
+                  <span
+                    data-testid="settings-zero-deepseek-guard-pill"
+                    className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 tabular-nums dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                  >
+                    <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
+                    <span className="truncate">
+                      Zero-DeepSeek Guard · $0.00 Cloud
+                    </span>
+                  </span>
                 ) : null}
               </div>
             ) : null}
