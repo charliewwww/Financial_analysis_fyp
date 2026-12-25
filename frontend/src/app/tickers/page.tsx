@@ -4,6 +4,20 @@ import { DESK_SUB_NAV } from "@/lib/hub-nav";
 
 export const metadata = { title: "Decision Desk — MarketPulse" };
 
+function canonicalizeUrlTicker(
+  raw: string | string[] | undefined,
+): string | undefined {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== "string") return undefined;
+  const cleaned = first.trim().replace(/\s+/g, "").toUpperCase();
+  if (!cleaned) return undefined;
+  const hkMatch = /^(\d{1,4})\.HK$/.exec(cleaned);
+  if (hkMatch) {
+    return `${hkMatch[1].padStart(4, "0")}.HK`;
+  }
+  return cleaned;
+}
+
 export default async function TickersPage({
   searchParams,
 }: {
@@ -13,12 +27,13 @@ export default async function TickersPage({
   }>;
 }) {
   const params = await searchParams;
-  const rawTicker = Array.isArray(params.ticker) ? params.ticker[0] : params.ticker;
-  const rawCompare = Array.isArray(params.compare) ? params.compare[0] : params.compare;
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 max-w-full space-y-5">
       <HubSubNav items={DESK_SUB_NAV} ariaLabel="Desk navigation" />
-      <TickerBoard initialTicker={rawTicker} initialCompare={rawCompare} />
+      <TickerBoard
+        initialTicker={canonicalizeUrlTicker(params.ticker)}
+        initialCompare={canonicalizeUrlTicker(params.compare)}
+      />
     </div>
   );
 }

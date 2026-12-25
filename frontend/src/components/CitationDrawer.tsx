@@ -801,7 +801,7 @@ export function ProvenanceSummaryBar({
         data-testid="provenance-inspect-btn"
         onClick={onInspect}
         className={cn(
-          "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold",
+          "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold",
           "cursor-pointer transition-all duration-150 active:scale-[0.985]",
           "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
           "hover:bg-[#fdf2cc] dark:hover:bg-[#2e2410]",
@@ -1202,7 +1202,8 @@ export function CitationDrawer({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/45 dark:bg-black/65"
+      data-testid="citation-drawer-backdrop"
+      className="al-print-hide print:hidden fixed inset-0 z-50 flex justify-end bg-black/45 dark:bg-black/65"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -1251,7 +1252,7 @@ export function CitationDrawer({
                 "inline-flex size-8 shrink-0 items-center justify-center rounded-xl border",
                 "cursor-pointer border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]",
                 "transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
-                "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               )}
             >
               <X className="size-4" aria-hidden />
@@ -1372,7 +1373,7 @@ export function CitationDrawer({
                           "inline-flex size-6 items-center justify-center rounded-md",
                           "cursor-pointer text-[var(--al-on-surface-muted)] transition-all duration-150",
                           "hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:hover:bg-[#1e293b]",
-                          "active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         )}
                       >
                         <ChevronLeft className="size-3.5" aria-hidden />
@@ -1392,7 +1393,7 @@ export function CitationDrawer({
                           "inline-flex size-6 items-center justify-center rounded-md",
                           "cursor-pointer text-[var(--al-on-surface-muted)] transition-all duration-150",
                           "hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:hover:bg-[#1e293b]",
-                          "active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         )}
                       >
                         <ChevronRight className="size-3.5" aria-hidden />
@@ -1476,7 +1477,7 @@ export function CitationDrawer({
                       className={cn(
                         "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold",
                         "cursor-pointer transition-all duration-150 active:scale-[0.98]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isQuoteCopied
                           ? "border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500 dark:bg-[#0d241b] dark:text-emerald-300"
                           : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
@@ -1527,7 +1528,7 @@ export function CitationDrawer({
                       "cursor-pointer transition-all duration-150 active:scale-[0.985]",
                       "border-[var(--al-gold)] bg-white text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a]",
                       "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] dark:hover:bg-[#241d0c]",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     )}
                   >
                     <span>Open original source</span>
@@ -1557,7 +1558,7 @@ export function CitationDrawer({
                 }
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold",
-                  "transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   filteredSources.length === 0
                     ? "cursor-not-allowed border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] opacity-50 dark:bg-[#0f172a]"
                     : copiedAll
@@ -1594,7 +1595,7 @@ export function CitationDrawer({
                   "w-full rounded-xl border py-2 pl-9 pr-8 text-xs",
                   "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                   "placeholder:text-[var(--al-on-surface-muted)] transition-colors duration-150",
-                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30",
+                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                 )}
               />
               {searchQuery && (
@@ -1606,7 +1607,7 @@ export function CitationDrawer({
                     "absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1",
                     "cursor-pointer text-[var(--al-on-surface-muted)] transition-all duration-150",
                     "hover:bg-slate-200 hover:text-[var(--al-on-surface)] dark:hover:bg-[#1e293b]",
-                    "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   )}
                 >
                   <X className="size-3" aria-hidden />
@@ -1631,7 +1632,7 @@ export function CitationDrawer({
                       className={cn(
                         "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold",
                         "cursor-pointer transition-all duration-150 active:scale-[0.985]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         active
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
@@ -1656,7 +1657,7 @@ export function CitationDrawer({
                 className={cn(
                   "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold",
                   "cursor-pointer transition-all duration-150 active:scale-[0.985]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   verifiedOnly
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
@@ -1680,7 +1681,7 @@ export function CitationDrawer({
                   className={cn(
                     "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold",
                     "cursor-pointer transition-all duration-150 active:scale-[0.985]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     effectivePageIndexOnly
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
@@ -1704,7 +1705,7 @@ export function CitationDrawer({
                   className={cn(
                     "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold",
                     "cursor-pointer transition-all duration-150 active:scale-[0.985]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     effectiveHasQuoteOnly
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
@@ -1743,7 +1744,7 @@ export function CitationDrawer({
                       className={cn(
                         "inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold",
                         "cursor-pointer transition-all duration-150 active:scale-[0.985]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         active
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
@@ -1794,7 +1795,7 @@ export function CitationDrawer({
                     "mt-3 inline-flex items-center rounded-lg border px-3 py-1.5 text-xs font-semibold",
                     "cursor-pointer border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                     "transition-all duration-150 hover:border-[var(--al-gold)] active:scale-[0.985]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   )}
                 >
                   Reset filters
@@ -1829,7 +1830,7 @@ export function CitationDrawer({
                       className={cn(
                         "block w-full min-w-0 cursor-pointer rounded-lg text-left",
                         "transition-transform duration-150 active:scale-[0.99]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       )}
                     >
                       <div className="flex min-w-0 items-start justify-between gap-2">
@@ -1893,7 +1894,7 @@ export function CitationDrawer({
                         className={cn(
                           "al-print-hide print:hidden inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold",
                           "cursor-pointer transition-all duration-150 active:scale-[0.98]",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isCardCopied
                             ? "border-emerald-600 bg-[var(--al-green-bg)] text-[var(--al-green-fg)] dark:border-emerald-500 dark:bg-[#0d241b] dark:text-emerald-300"
                             : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",

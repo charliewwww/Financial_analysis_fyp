@@ -46,12 +46,20 @@ async def list_reports(
     db: DB,
     user: CurrentUser,
     sector_id: str | None = Query(default=None, description="Filter by sector key."),
-    market: str | None = Query(default=None, description="us | hk"),
+    market: str | None = Query(default=None, description="us | hk | all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> PaginatedResponse[ReportSummary]:
+    clean_market = market.strip().lower() if market and market.strip() else None
+    if clean_market == "all":
+        clean_market = None
     items, total = await report_repo.list_reports(
-        db, sector_id=sector_id, market=market, user_email=user, page=page, page_size=page_size
+        db,
+        sector_id=sector_id,
+        market=clean_market,
+        user_email=user,
+        page=page,
+        page_size=page_size,
     )
     return PaginatedResponse(
         items=items,

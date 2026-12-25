@@ -190,7 +190,7 @@ function deriveTrajectorySummary(horizons: HorizonMap | null | undefined): {
 export function HorizonBadges({ horizons }: { horizons?: HorizonMap | null }) {
   if (!hasHorizonCall(horizons)) return null;
   return (
-    <span className="inline-flex items-center gap-1">
+    <span className="inline-flex max-w-full flex-wrap items-center gap-1">
       {ORDER.map(([key, letter, , fullWindow]) => {
         const call = horizons?.[key];
         if (!call?.stance) return null;
@@ -204,7 +204,7 @@ export function HorizonBadges({ horizons }: { horizons?: HorizonMap | null }) {
             key={key}
             title={`${letter} (${call.window || fullWindow}): ${stanceLabel(call.stance)}${convSuffix}`}
             className={cn(
-              "inline-flex h-5 min-w-[1.25rem] items-center justify-center rounded-md border px-1.5 font-mono text-[10px] font-bold leading-none",
+              "inline-flex h-5 min-w-[1.25rem] items-center justify-center rounded-md border px-1.5 font-mono text-[10px] font-bold leading-none tabular-nums",
               meta.borderClass,
             )}
             style={{
@@ -457,7 +457,7 @@ export function HorizonCard({
     >
       {/* Header + Trajectory Summary Badge + Action Controls */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-baseline gap-2.5">
           <h2 className="font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
             {title}
           </h2>
@@ -533,14 +533,22 @@ export function HorizonCard({
       {activeEntries.length >= 2 ? (
         <div
           aria-label="Horizon trajectory rail"
-          className="hidden items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2 md:flex"
+          className="hidden min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2 md:flex"
         >
           {activeEntries.map((entry, idx) => {
             const meta = stanceVisualMeta(entry.call.stance);
             const isLast = idx === activeEntries.length - 1;
+            const isStepFocused = effectiveFocus === entry.key;
             return (
               <React.Fragment key={entry.key}>
-                <div className="flex min-w-0 items-center gap-2">
+                <div
+                  data-focused={isStepFocused ? "true" : "false"}
+                  className={cn(
+                    "flex min-w-0 items-center gap-2",
+                    isStepFocused &&
+                      "rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 dark:bg-[#241d0c]",
+                  )}
+                >
                   <span
                     aria-hidden="true"
                     className={cn(
@@ -551,7 +559,7 @@ export function HorizonCard({
                       backgroundColor: meta.accent,
                     }}
                   />
-                  <span className="font-mono text-[11px] font-bold text-[var(--al-on-surface)]">
+                  <span className="font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)]">
                     {entry.shortWindow}
                   </span>
                   <span
@@ -589,7 +597,7 @@ export function HorizonCard({
             onClick={() => handleSelectFocus("all")}
             title={`Show all ${activeEntries.length} active horizons`}
             className={cn(
-              "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
+              "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.98]",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               effectiveFocus === "all"
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
@@ -610,7 +618,7 @@ export function HorizonCard({
                 onClick={() => handleSelectFocus(entry.key)}
                 title={`Focus ${entry.fullWindow} (${stanceLabel(entry.call.stance)}) horizon`}
                 className={cn(
-                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.98]",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
@@ -637,11 +645,18 @@ export function HorizonCard({
           const hasConv =
             typeof call.conviction === "number" && Number.isFinite(call.conviction);
 
+          const isFocusedPanel = effectiveFocus === key;
           return (
             <article
               key={key}
               data-testid={`horizon-panel-${key}`}
-              className="relative flex min-w-0 max-w-full flex-col gap-2.5 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5"
+              data-focused={isFocusedPanel ? "true" : "false"}
+              className={cn(
+                "relative flex min-w-0 max-w-full flex-col gap-2.5 overflow-hidden rounded-xl border bg-[var(--al-surface-elevated)] p-3.5",
+                isFocusedPanel
+                  ? "border-[var(--al-gold)]"
+                  : "border-[var(--al-outline)]",
+              )}
             >
               {/* Semantic 2px top accent bar */}
               <span
@@ -651,11 +666,11 @@ export function HorizonCard({
               />
 
               {/* Horizon label + directional icon */}
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 max-w-full items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--al-on-surface-muted)]">
                   <span
                     className={cn(
-                      "inline-flex size-5 shrink-0 items-center justify-center rounded-md border font-mono text-[10px] font-bold",
+                      "inline-flex size-5 shrink-0 items-center justify-center rounded-md border font-mono text-[10px] font-bold tabular-nums",
                       meta.borderClass,
                     )}
                     style={{
@@ -665,12 +680,17 @@ export function HorizonCard({
                   >
                     {letter}
                   </span>
-                  <span className="truncate font-medium">{call.window || fullWindow}</span>
+                  <span className="truncate font-medium tabular-nums">
+                    {call.window || fullWindow}
+                  </span>
                 </div>
 
                 <span
                   aria-hidden="true"
-                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
+                  className={cn(
+                    "inline-flex size-6 shrink-0 items-center justify-center rounded-lg border",
+                    meta.borderClass,
+                  )}
                   style={{ backgroundColor: meta.bg, color: meta.fg }}
                 >
                   <StanceIcon className="size-3.5" />
@@ -678,7 +698,7 @@ export function HorizonCard({
               </div>
 
               {/* Stance pill badge + ConvictionPips */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
                 <span
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-extrabold tracking-tight",

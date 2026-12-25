@@ -1829,7 +1829,7 @@ function ScenarioMatrixTable({
               data-armed={isArmedFeedback ? "true" : "false"}
               onClick={() => onArmScenarioAlerts(alertLevels)}
               className={cn(
-                "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                 isArmedFeedback
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "border-[#d4b054] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] dark:border-[#6e5415] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:border-[var(--al-gold)]",
@@ -1861,10 +1861,10 @@ function ScenarioMatrixTable({
             data-copied={isScenariosCopied ? "true" : "false"}
             onClick={onCopyScenarios}
             className={cn(
-              "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+              "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
               isScenariosCopied
                 ? "border-emerald-300 dark:border-emerald-800"
-                : "border-[#d4b054] text-[var(--al-on-surface)] dark:border-[#6e5415]",
+                : "border-[#d4b054] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:border-[#6e5415] dark:hover:border-[var(--al-gold)]",
             )}
             style={
               isScenariosCopied
@@ -2471,12 +2471,12 @@ function ClaimVerificationTable({
             disabled={!askClaimsPrompt}
             onClick={handleAskClaimsChat}
             className={cn(
-              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               !askClaimsPrompt
                 ? "cursor-not-allowed border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] opacity-50"
                 : warningCount > 0
                   ? "cursor-pointer border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:opacity-90 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                  : "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
             )}
             title={
               askClaimsPrompt ||
@@ -2501,12 +2501,12 @@ function ClaimVerificationTable({
             disabled={visibleClaims.length === 0}
             onClick={() => void handleCopyClaims()}
             className={cn(
-              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               visibleClaims.length === 0
                 ? "cursor-not-allowed border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] opacity-50"
                 : copiedClaims
                   ? "cursor-pointer border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500 dark:bg-emerald-950 dark:text-emerald-200"
-                  : "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                  : "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
             )}
             title={
               visibleClaims.length === 0
@@ -2555,10 +2555,10 @@ function ClaimVerificationTable({
                 data-active={isActive ? "true" : "false"}
                 onClick={() => handleSelectFilter(option.id)}
                 className={cn(
-                  "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                 )}
               >
                 {option.label}
@@ -2624,16 +2624,19 @@ function ClaimVerificationTable({
                   </td>
                   <td className="px-3 py-2.5">
                     <span
-                      className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
+                        isWarning
+                          ? "border-amber-300 dark:border-amber-800"
+                          : "border-[var(--al-outline)]",
+                      )}
                       style={
                         isWarning
                           ? {
-                              borderColor: "var(--al-amber-bold)",
                               background: "var(--al-amber-bg)",
                               color: "var(--al-amber-fg)",
                             }
                           : {
-                              borderColor: "var(--al-outline)",
                               background: "var(--al-gray-bg)",
                               color: "var(--al-on-surface-muted)",
                             }
@@ -2652,7 +2655,7 @@ function ClaimVerificationTable({
                       type="button"
                       onClick={() => openEvidenceChat({ ticker })}
                       data-challenge-prompt={challengePrompt}
-                      className="al-print-hide inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
+                      className="al-print-hide inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
                       style={{
                         borderColor: "var(--al-outline)",
                         color: "var(--al-on-surface-muted)",
@@ -2776,11 +2779,19 @@ function OutcomeReceiptCard({
             </span>
             {receipt.correct != null ? (
               <span
-                className="rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase"
+                className={cn(
+                  "rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase",
+                  receipt.correct
+                    ? "border-emerald-300 dark:border-emerald-800"
+                    : "border-rose-300 dark:border-rose-800",
+                )}
                 style={{
-                  borderColor: "var(--al-outline)",
-                  background: "var(--al-gray-bg)",
-                  color: "var(--al-on-surface-muted)",
+                  background: receipt.correct
+                    ? "var(--al-green-bg)"
+                    : "var(--al-red-bg)",
+                  color: receipt.correct
+                    ? "var(--al-green-fg)"
+                    : "var(--al-red-fg)",
                 }}
               >
                 {receipt.correct ? "Hit" : "Miss"}
@@ -3145,7 +3156,7 @@ function DossierGenerateErrorRecovery({
       data-testid="dossier-generate-error-recovery"
       role="alert"
       className={cn(
-        "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-500/35 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:bg-[#2a1219] dark:text-rose-200",
+        "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-500/35 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200",
         className,
       )}
     >
@@ -3180,7 +3191,7 @@ function DossierGenerateErrorRecovery({
           disabled={isPending}
           aria-busy={isPending}
           onClick={onRetry}
-          className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+          className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
         >
           <RefreshCw
             className={cn("size-3.5 shrink-0", isPending && "animate-spin")}
@@ -3191,7 +3202,7 @@ function DossierGenerateErrorRecovery({
         <Link
           href="/settings"
           data-testid="dossier-error-settings-link"
-          className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] no-underline transition-colors hover:border-[var(--al-gold)]/55 hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+          className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
         >
           Settings →
         </Link>
@@ -3700,7 +3711,7 @@ export function FullResearchDossierPanel({
   if (!hasStage1Cards) {
     return (
       <section
-        className="al-print-hide flex flex-col gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 opacity-60 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center sm:justify-between print:hidden"
+        className="al-print-hide flex min-w-0 max-w-full flex-col gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 opacity-60 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center sm:justify-between print:hidden"
         aria-label="Stage 2 Full Research Dossier"
       >
         <div className="space-y-1">
@@ -3721,7 +3732,7 @@ export function FullResearchDossierPanel({
   // Initial read-only fetch skeleton
   if (dossierQuery.isLoading) {
     return (
-      <section className="space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]" aria-label="Loading research dossier">
+      <section className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]" aria-label="Loading research dossier">
         <Skeleton className="h-4 w-56" />
         <Skeleton className="h-7 w-80" />
         <Skeleton className="h-16 w-full" />
@@ -3733,7 +3744,7 @@ export function FullResearchDossierPanel({
   if (!dossier) {
     return (
       <section
-        className="al-print-hide rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] md:p-6 print:hidden"
+        className="al-print-hide min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] md:p-6 print:hidden"
         aria-label="Step 2 Full Research Dossier generator"
       >
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -3826,7 +3837,7 @@ export function FullResearchDossierPanel({
 
   return (
     <section
-      className="al-print-flow space-y-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] md:p-6"
+      className="al-print-flow min-w-0 max-w-full space-y-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] md:p-6"
       aria-label={`${symbol} Full Research Dossier`}
     >
       {/* Print-Only Institutional Masthead */}
@@ -3939,10 +3950,10 @@ export function FullResearchDossierPanel({
             data-testid="dossier-copy-exec-memo"
             onClick={handleCopyExecMemo}
             className={cn(
-              "al-chip-btn al-print-hide text-xs print:hidden",
+              "al-chip-btn al-print-hide text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
               execMemoCopied
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[#d4b054] text-[var(--al-on-surface)] dark:border-[#6e5415]",
+                : "border-[#d4b054] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:border-[#6e5415] dark:hover:border-[var(--al-gold)]",
             )}
             title={`Copy 60s structured Executive Memo for ${dossier.ticker}`}
           >
@@ -3961,10 +3972,10 @@ export function FullResearchDossierPanel({
             data-saved={isNoteSaved ? "true" : "false"}
             onClick={handleSaveDossierNote}
             className={cn(
-              "al-chip-btn al-print-hide text-xs print:hidden",
+              "al-chip-btn al-print-hide text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
               isNoteSaved
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[#d4b054] text-[var(--al-on-surface)] dark:border-[#6e5415]",
+                : "border-[#d4b054] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:border-[#6e5415] dark:hover:border-[var(--al-gold)]",
             )}
             title={`Save ${dossier.ticker} Stage-2 dossier takeaway to private ticker notebook`}
           >
@@ -3991,10 +4002,10 @@ export function FullResearchDossierPanel({
             data-pinned={isPinned ? "true" : "false"}
             onClick={handleTogglePin}
             className={cn(
-              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               isPinned
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
             )}
             title={
               isPinned
@@ -4022,7 +4033,7 @@ export function FullResearchDossierPanel({
             href="#trade-discipline-planner"
             data-testid="dossier-open-trade-plan-btn"
             onClick={handleOpenTradePlanLink}
-            className="al-chip-btn al-print-hide border-[#d4b054] text-xs text-[var(--al-on-surface)] no-underline dark:border-[#6e5415] print:hidden"
+            className="al-chip-btn al-print-hide border-[#d4b054] text-xs text-[var(--al-on-surface)] no-underline hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-[#6e5415] dark:hover:border-[var(--al-gold)] print:hidden"
             title={`Jump to Sleep-Well Trade Plan & Position Sizer for ${dossier.ticker}`}
           >
             <span>
@@ -4146,7 +4157,7 @@ export function FullResearchDossierPanel({
           aria-selected={activeTab === "report"}
           data-active={activeTab === "report"}
           onClick={() => handleSelectTab("report")}
-          className="al-chip-btn px-4 py-2 text-xs"
+          className="al-chip-btn px-4 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
         >
           <BookOpen className="size-3.5" aria-hidden />
           Full Research Report
@@ -4157,13 +4168,13 @@ export function FullResearchDossierPanel({
           aria-selected={activeTab === "audit"}
           data-active={activeTab === "audit"}
           onClick={() => handleSelectTab("audit")}
-          className="al-chip-btn px-4 py-2 text-xs"
+          className="al-chip-btn px-4 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
         >
           <ShieldCheck className="size-3.5" aria-hidden />
           Audit Proof &amp; Raw Data
           <span
             data-testid="dossier-audit-tab-count"
-            className="ml-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-[var(--al-on-surface)] dark:bg-[#0f172a]"
+            className="ml-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--al-on-surface)] dark:bg-[#0f172a]"
           >
             {verifiedClaimsCount}/{dossier.audit_claims.length}
           </span>
@@ -4200,7 +4211,7 @@ export function FullResearchDossierPanel({
                     onClick={() => handleJumpSection(item.id)}
                     title={`Jump to Section ${item.number}: ${item.title}`}
                     className={cn(
-                      "al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] print:hidden",
+                      "al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                       isActive &&
                         "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]",
                     )}
@@ -4232,7 +4243,7 @@ export function FullResearchDossierPanel({
                       : "Switch dossier sections to comfortable ~72ch editorial reading width"
                   }
                   className={cn(
-                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                     focusWidth &&
                       "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]",
                   )}
@@ -4265,7 +4276,7 @@ export function FullResearchDossierPanel({
                       : "Collapse all narrative dossier sections"
                   }
                   className={cn(
-                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                     allCollapsed &&
                       "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]",
                   )}
@@ -4344,7 +4355,7 @@ export function FullResearchDossierPanel({
                     }
                   }}
                   placeholder="Search dossier sections (e.g. margin, risk, SMA50)…"
-                  className="w-full min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-1.5 pl-8 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/35"
+                  className="w-full min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-1.5 pl-8 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
                 />
                 {sectionQuery.length > 0 ? (
                   <button
@@ -4352,7 +4363,7 @@ export function FullResearchDossierPanel({
                     data-testid="dossier-section-search-clear"
                     aria-label="Clear dossier section search"
                     onClick={handleClearSectionSearch}
-                    className="absolute right-2 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-gray-bg)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    className="absolute right-2 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-gray-bg)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     <X className="size-3.5" aria-hidden="true" />
                   </button>
@@ -4401,7 +4412,7 @@ export function FullResearchDossierPanel({
                   type="button"
                   data-testid="dossier-section-search-reset-btn"
                   onClick={handleClearSectionSearch}
-                  className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                 >
                   <X className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Clear Search</span>
@@ -4453,7 +4464,7 @@ export function FullResearchDossierPanel({
                               ? `Expand Section ${sectionNumber}: ${section.title}`
                               : `Collapse Section ${sectionNumber}: ${section.title}`
                           }
-                          className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg text-left transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                          className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg text-left transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                         >
                           <ChevronDown
                             className={cn(
@@ -4471,7 +4482,7 @@ export function FullResearchDossierPanel({
                         <button
                           type="button"
                           onClick={handleJumpToTradePlan}
-                          className="al-print-hide inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
+                          className="al-print-hide inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
                           style={{
                             borderColor: "var(--al-outline)",
                             background: "var(--al-surface)",
@@ -4486,7 +4497,7 @@ export function FullResearchDossierPanel({
                         data-testid={`dossier-copy-section-${sectionKey}`}
                         onClick={() => void handleCopySection(section, originalIndex)}
                         className={cn(
-                          "al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] print:hidden",
+                          "al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                           isSectionCopied
                             ? "border-emerald-300 dark:border-emerald-800"
                             : "border-[var(--al-outline)] text-[var(--al-on-surface-muted)]",
