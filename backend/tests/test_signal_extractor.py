@@ -92,6 +92,88 @@ def test_extract_one_line_prefers_signal_card_contract() -> None:
     assert extract_one_line(text) == "NVDA demand is supported by sourced AI orders."
 
 
+def test_extract_one_line_skips_markdown_ticker_and_signal_stubs() -> None:
+    text = (
+        "## Signal Card\n"
+        "**Ticker:** NVDA\n"
+        "Ticker:** NVDA\n"
+        "**Signal:** BULLISH\n"
+        "Symbol: 0700.HK\n"
+        "__Conviction:__ 4/5\n"
+        "*Price:* $196.40\n"
+        "Blackwell rack deliveries accelerate hyperscaler demand into Q2."
+    )
+    assert extract_one_line(text) == "Blackwell rack deliveries accelerate hyperscaler demand into Q2."
+
+
+def test_extract_one_line_skips_extended_metadata_headers_and_preserves_prose() -> None:
+    header_heavy = (
+        "**Company:** NVIDIA Corp.\n"
+        "**Stock:** NVDA\n"
+        "**Horizon:** 3-6 months\n"
+        "**Verdict:** BULLISH\n"
+        "**Rating:** Outperform\n"
+        "**Posture:** Long\n"
+        "**Confidence:** 8/10\n"
+        "**Market:** US\n"
+        "**Exchange:** NASDAQ\n"
+        "**Currency:** USD\n"
+        "Margins expanding on Blackwell ramp across Tier-1 cloud buyers."
+    )
+    assert extract_one_line(header_heavy) == "Margins expanding on Blackwell ramp across Tier-1 cloud buyers."
+
+    for sentence in (
+        "Price action remains trapped below the 50-day SMA with oversold RSI.",
+        "Market share gains in AI accelerators remain durable through FY27.",
+        "Stock-based compensation declined 14% YoY on disciplined hiring.",
+        "Signal strength improved across institutional options flow.",
+    ):
+        assert extract_one_line(f"## Thesis\n{sentence}\n") == sentence
+
+
+def test_extract_one_line_skips_bare_ticker_or_stance_lines() -> None:
+    text = (
+        "## Signal\n"
+        "NVDA\n"
+        "BULLISH\n"
+        "0700.HK\n"
+        "TSMC CoWoS checks confirm sustained hyperscaler order visibility."
+    )
+    assert extract_one_line(text) == "TSMC CoWoS checks confirm sustained hyperscaler order visibility."
+    assert extract_signal("## Signal Card\n**Signal:** BULLISH\n**Ticker:** NVDA\n") == "BULLISH"
+
+
+def test_from_pipeline_state_skips_broken_markdown_ticker_stub_end_to_end() -> None:
+    state = SimpleNamespace(
+        analysis_text=(
+            "## SIGNAL CARD\n"
+            "**Ticker:** NVDA\n"
+            "Ticker:** NVDA\n"
+            "**Signal:** BULLISH\n"
+            "**Conviction:** 4/5\n"
+            "Blackwell rack ramp drives 42% YoY data center revenue growth.\n"
+            "Key catalyst: Hyperscaler capex revisions rose 18% YoY.\n"
+            "Invalidation risk: Export curbs widen to mid-tier accelerators.\n"
+        ),
+        confidence_score=8,
+        validation_status="PASSED",
+        articles=[SimpleNamespace(link="https://sec.gov/nvda-10q", title="NVDA 10-Q")],
+        validation_issues=[],
+    )
+    draft = from_pipeline_state(
+        state=state,
+        run_id="r-197a",
+        ticker="NVDA",
+        user_email="dev@local",
+        agent_id=1,
+    )
+    assert draft.one_line == "Blackwell rack ramp drives 42% YoY data center revenue growth."
+    assert "**" not in draft.one_line
+    assert not draft.one_line.lower().startswith("ticker:")
+    assert draft.signal == "BULLISH"
+    assert draft.conviction == 4
+
+
 # ── catalyst & risk ────────────────────────────────────────────────
 
 

@@ -13,9 +13,11 @@ import {
   FileText,
   Loader2,
   Radio,
+  RefreshCw,
+  RotateCcw,
 } from "lucide-react";
 
-import { fetchRun, fetchSectors, sseStreamUrl, triggerRun } from "@/lib/api";
+import * as api from "@/lib/api";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   PIPELINE_STAGES,
@@ -35,6 +37,7 @@ import { formatLiveSpend } from "@/lib/token-cost";
 import { cn } from "@/lib/utils";
 import type {
   NodeExecution,
+  PipelineHealthResponse,
   PipelineRun,
   RunRequest,
   RunStatus,
@@ -55,6 +58,79 @@ import {
   type NodeStatus,
   type TopologyNodeState,
 } from "@/components/PipelineTopology";
+
+export interface ClientPipelineErrorDiagnosis {
+  label: string;
+  hint: string;
+}
+
+function hasApiExport(name: keyof typeof api): boolean {
+  return typeof api[name] === "function";
+}
+
+/**
+ * Classifies a raw pipeline failure message into a concise 1-line diagnosis
+ * label and actionable recovery hint mirroring backend failure buckets.
+ */
+export function classifyClientPipelineError(
+  message: string | null | undefined,
+): ClientPipelineErrorDiagnosis {
+  const raw = typeof message === "string" ? message.trim() : "";
+  if (!raw) {
+    return {
+      label: "Run failed",
+      hint: "Retry or check Engine Health in Settings.",
+    };
+  }
+
+  if (
+    /(?:provider\s*offline|engine\s*offline|winerror\s*10061|econnrefused|connection\s*(?:refused|reset|aborted|closed|error)|connecterror|ollama|unreachable|\boffline\b)/i.test(
+      raw,
+    )
+  ) {
+    return {
+      label: "Engine offline",
+      hint: "Start Ollama or switch provider in Settings.",
+    };
+  }
+
+  if (/(?:\b429\b|rate[\s-]*limit|too\s+many\s+requests|quota|overloaded)/i.test(raw)) {
+    return {
+      label: "Rate limit",
+      hint: "Wait 30s or switch to a free/local model.",
+    };
+  }
+
+  if (
+    /(?:\b401\b|\b403\b|api[\s_-]*key|unauthorized|unauthenticated|forbidden|invalid[\s_-]*key)/i.test(
+      raw,
+    )
+  ) {
+    return {
+      label: "Invalid API key",
+      hint: "Verify your key in Settings.",
+    };
+  }
+
+  if (/(?:timed?\s*out|timeout|deadline\s*exceeded|\b504\b)/i.test(raw)) {
+    return {
+      label: "Timeout",
+      hint: "Retry or pick a faster model.",
+    };
+  }
+
+  if (/\bconnection\b/i.test(raw)) {
+    return {
+      label: "Engine offline",
+      hint: "Start Ollama or switch provider in Settings.",
+    };
+  }
+
+  return {
+    label: "Run failed",
+    hint: "Retry or check Engine Health in Settings.",
+  };
+}
 
 export interface PipelineRunTraceInput {
   runId: string;
@@ -197,17 +273,63 @@ interface TriggerFormProps {
 function TriggerForm({ onRun }: TriggerFormProps) {
   const [ticker, setTicker] = useState("NVDA");
   const [sectorId, setSectorId] = useState("ai_semiconductors");
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const isMountedRef = useRef(true);
+  const qc = useQueryClient();
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const hasHealthFetcher = hasApiExport("fetchPipelineHealth");
+
+  const healthQuery = useQuery<PipelineHealthResponse | null>({
+    queryKey: ["pipeline-health"],
+    enabled: hasHealthFetcher,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      if (typeof api.fetchPipelineHealth !== "function") return null;
+      try {
+        const res = await api.fetchPipelineHealth(false);
+        return res ?? null;
+      } catch {
+        return null;
+      }
+    },
+  });
 
   const sectors = useQuery({
     queryKey: ["sectors"],
-    queryFn: fetchSectors,
+    queryFn: () => api.fetchSectors(),
     staleTime: 5 * 60 * 1000,
   });
 
   const mutation = useMutation({
-    mutationFn: (body: RunRequest) => triggerRun(body),
+    mutationFn: (body: RunRequest) => api.triggerRun(body),
     onSuccess: (data) => onRun(data.run_id),
   });
+
+  async function handleRefreshHealth() {
+    if (checkingHealth || typeof api.fetchPipelineHealth !== "function") return;
+    playDeskSound("tick");
+    setCheckingHealth(true);
+    try {
+      const fresh = await api.fetchPipelineHealth(true);
+      if (isMountedRef.current && fresh != null) {
+        qc.setQueryData(["pipeline-health"], fresh);
+      }
+    } catch {
+      // Keep prior health snapshot without surfacing noisy errors.
+    } finally {
+      if (isMountedRef.current) {
+        setCheckingHealth(false);
+      }
+    }
+  }
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -219,80 +341,150 @@ function TriggerForm({ onRun }: TriggerFormProps) {
     });
   }
 
+  const health = healthQuery.data ?? null;
+  const healthModel = health?.model?.trim() ?? "";
+  const healthHint = health?.hint?.trim() ?? "";
+
   return (
-    <form
-      onSubmit={handleSubmit}
-      className="grid min-w-0 max-w-full gap-3 md:grid-cols-[minmax(120px,0.6fr)_minmax(220px,1fr)_auto] md:items-end"
-    >
-      <div className="flex min-w-0 flex-col gap-1">
-        <label
-          htmlFor="pipeline-runner-ticker"
-          className="text-xs font-medium text-muted-foreground"
-        >
-          Ticker
-        </label>
-        <input
-          id="pipeline-runner-ticker"
-          value={ticker}
-          onChange={(e) => setTicker(e.target.value)}
-          placeholder="NVDA"
-          className="h-10 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-white px-3 font-mono text-sm uppercase text-foreground outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/40 dark:bg-[#0f172a]"
-          disabled={mutation.isPending}
-        />
-      </div>
-      <div className="flex min-w-0 flex-col gap-1">
-        <label
-          htmlFor="pipeline-runner-sector"
-          className="text-xs font-medium text-muted-foreground"
-        >
-          Sector context
-        </label>
-        <select
-          id="pipeline-runner-sector"
-          value={sectorId}
-          onChange={(e) => setSectorId(e.target.value)}
-          className="h-10 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-white px-3 text-sm text-foreground outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/40 dark:bg-[#0f172a]"
-          disabled={mutation.isPending || sectors.isLoading}
-        >
-          <option value="">
-            {sectors.isLoading ? "Loading sectors..." : "Select a sector..."}
-          </option>
-          {sectors.data?.map((sector) => (
-            <option key={sector.id} value={sector.id}>
-              {sector.name}
-            </option>
-          ))}
-        </select>
-      </div>
-      <Button
-        type="submit"
-        className="h-10 rounded-full px-5"
-        disabled={mutation.isPending || !ticker.trim() || !sectorId.trim()}
-      >
-        {mutation.isPending ? (
-          <Loader2 data-icon="inline-start" className="size-4 animate-spin" aria-hidden />
-        ) : (
-          <Activity data-icon="inline-start" className="size-4" aria-hidden />
-        )}
-        {mutation.isPending ? "Queuing" : "Run analysis"}
-      </Button>
-      {mutation.isError ? (
+    <div className="min-w-0 max-w-full space-y-3">
+      {health ? (
         <div
-          role="alert"
-          data-testid="pipeline-runner-trigger-error"
-          className="md:col-span-3 min-w-0 max-w-full rounded-xl border border-rose-500/40 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+          data-testid="pipeline-runner-health-bar"
+          data-engine-ok={health.ok ? "true" : "false"}
+          className={cn(
+            "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs",
+            health.ok
+              ? "border-emerald-500/35 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+              : "border-rose-500/40 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
+          )}
         >
-          {mutation.error instanceof Error
-            ? mutation.error.message
-            : "Could not queue the run."}
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+            <span
+              className={cn(
+                "size-2 shrink-0 rounded-full",
+                health.ok ? "bg-emerald-500" : "bg-rose-500",
+              )}
+              aria-hidden
+            />
+            <span className="shrink-0 font-semibold">
+              {health.ok ? "Engine Ready" : "Engine Offline"}
+            </span>
+            {health.ok && healthModel ? (
+              <span
+                data-testid="pipeline-runner-health-model"
+                className="inline-flex min-w-0 max-w-full truncate rounded-full border border-emerald-600/30 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-800 dark:border-emerald-600/40 dark:bg-[#0b1f1a] dark:text-emerald-200"
+              >
+                {healthModel}
+              </span>
+            ) : null}
+            {!health.ok && healthHint ? (
+              <span className="min-w-0 break-words text-rose-800 dark:text-rose-200">
+                {healthHint}
+              </span>
+            ) : null}
+            {!health.ok ? (
+              <Link
+                href="/settings"
+                data-testid="pipeline-runner-health-settings"
+                className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              >
+                Settings
+              </Link>
+            ) : null}
+          </div>
+
+          <button
+            type="button"
+            data-testid="pipeline-runner-health-refresh"
+            aria-label="Recheck engine health"
+            title="Recheck engine health"
+            disabled={checkingHealth}
+            onClick={() => void handleRefreshHealth()}
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--al-outline)] bg-white text-slate-600 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white"
+          >
+            <RefreshCw
+              className={cn("size-3.5", checkingHealth && "animate-spin")}
+              aria-hidden
+            />
+          </button>
         </div>
       ) : null}
-    </form>
+
+      <form
+        onSubmit={handleSubmit}
+        className="grid min-w-0 max-w-full gap-3 md:grid-cols-[minmax(120px,0.6fr)_minmax(220px,1fr)_auto] md:items-end"
+      >
+        <div className="flex min-w-0 flex-col gap-1">
+          <label
+            htmlFor="pipeline-runner-ticker"
+            className="text-xs font-medium text-muted-foreground"
+          >
+            Ticker
+          </label>
+          <input
+            id="pipeline-runner-ticker"
+            value={ticker}
+            onChange={(e) => setTicker(e.target.value)}
+            placeholder="NVDA"
+            className="h-10 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-white px-3 font-mono text-sm uppercase text-foreground outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/40 dark:bg-[#0f172a]"
+            disabled={mutation.isPending}
+          />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <label
+            htmlFor="pipeline-runner-sector"
+            className="text-xs font-medium text-muted-foreground"
+          >
+            Sector context
+          </label>
+          <select
+            id="pipeline-runner-sector"
+            value={sectorId}
+            onChange={(e) => setSectorId(e.target.value)}
+            className="h-10 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-white px-3 text-sm text-foreground outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/40 dark:bg-[#0f172a]"
+            disabled={mutation.isPending || sectors.isLoading}
+          >
+            <option value="">
+              {sectors.isLoading ? "Loading sectors..." : "Select a sector..."}
+            </option>
+            {sectors.data?.map((sector) => (
+              <option key={sector.id} value={sector.id}>
+                {sector.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <Button
+          type="submit"
+          className="h-10 rounded-full px-5"
+          disabled={mutation.isPending || !ticker.trim() || !sectorId.trim()}
+        >
+          {mutation.isPending ? (
+            <Loader2 data-icon="inline-start" className="size-4 animate-spin" aria-hidden />
+          ) : (
+            <Activity data-icon="inline-start" className="size-4" aria-hidden />
+          )}
+          {mutation.isPending ? "Queuing" : "Run analysis"}
+        </Button>
+        {mutation.isError ? (
+          <div
+            role="alert"
+            data-testid="pipeline-runner-trigger-error"
+            className="md:col-span-3 min-w-0 max-w-full rounded-xl border border-rose-500/40 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+          >
+            {mutation.error instanceof Error
+              ? mutation.error.message
+              : "Could not queue the run."}
+          </div>
+        ) : null}
+      </form>
+    </div>
   );
 }
 
 interface StreamViewProps {
   runId: string;
+  onRetryRun?: (nextRunId: string) => void;
 }
 
 function eventPayload(
@@ -360,12 +552,14 @@ function RunMetric({
   );
 }
 
-function StreamView({ runId }: StreamViewProps) {
+function StreamView({ runId, onRetryRun }: StreamViewProps) {
   const [nodes, setNodes] = useState<NodeExecution[]>([]);
   const [terminalStatus, setTerminalStatus] = useState<RunStatus | null>(null);
   const [eventError, setEventError] = useState<string | null>(null);
   const [streamIssue, setStreamIssue] = useState<string | null>(null);
   const [copiedTrace, setCopiedTrace] = useState(false);
+  const [retryingRun, setRetryingRun] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
@@ -384,7 +578,7 @@ function StreamView({ runId }: StreamViewProps) {
 
   const { data: run } = useQuery<PipelineRun>({
     queryKey: ["run", runId],
-    queryFn: () => fetchRun(runId),
+    queryFn: () => api.fetchRun(runId),
     refetchInterval: (query) => {
       const status = (query.state.data as PipelineRun | undefined)?.status;
       return terminalStatus || status === "completed" || status === "failed"
@@ -395,7 +589,7 @@ function StreamView({ runId }: StreamViewProps) {
 
   useEffect(() => {
     if (typeof EventSource === "undefined") return;
-    const url = sseStreamUrl(runId);
+    const url = api.sseStreamUrl(runId);
     const es = new EventSource(url, { withCredentials: true });
     esRef.current = es;
 
@@ -499,7 +693,7 @@ function StreamView({ runId }: StreamViewProps) {
           es.close();
         }
       } catch {
-        setStreamIssue("Live event could not be parsed; polling status instead.");
+        setStreamIssue("Event parse error; polling run status.");
       }
     };
 
@@ -516,7 +710,7 @@ function StreamView({ runId }: StreamViewProps) {
     es.onopen = () => setStreamIssue(null);
     es.onmessage = handleEvent;
     es.onerror = () => {
-      setStreamIssue("Live stream paused; polling run status every few seconds.");
+      setStreamIssue("Stream paused — polling run status.");
       es.close();
     };
 
@@ -621,6 +815,45 @@ function StreamView({ runId }: StreamViewProps) {
       playDeskSound("complete");
     }
   }, [effectiveStatus]);
+
+  const errorDiagnosis = useMemo(
+    () => classifyClientPipelineError(effectiveError),
+    [effectiveError],
+  );
+
+  async function handleRetryRun() {
+    if (retryingRun) return;
+    if (typeof api.retryFailedPipelineRuns !== "function") {
+      setRetryError("Retry is unavailable right now.");
+      return;
+    }
+    setRetryingRun(true);
+    setRetryError(null);
+    try {
+      const res = await api.retryFailedPipelineRuns({ run_ids: [runId] });
+      if (!isMountedRef.current) return;
+      const nextRunId = res?.runs?.[0]?.run_id;
+      if (nextRunId) {
+        playDeskSound("tick");
+        void qc.invalidateQueries({ queryKey: ["runs"] });
+        void qc.invalidateQueries({ queryKey: ["pipeline-trust"] });
+        onRetryRun?.(nextRunId);
+      } else {
+        setRetryError("No replacement run queued. Check Engine Health in Settings.");
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const detail =
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : "Could not retry this run.";
+      setRetryError(detail);
+    } finally {
+      if (isMountedRef.current) {
+        setRetryingRun(false);
+      }
+    }
+  }
 
   async function handleCopyTrace() {
     const markdown = buildPipelineRunTraceMarkdown({
@@ -745,7 +978,7 @@ function StreamView({ runId }: StreamViewProps) {
             detail={
               stageFor
                 ? `${activeStage?.description ?? "Working"} · ${stageFor} on this stage`
-                : activeStage?.description ?? "Waiting for the first pipeline event"
+                : activeStage?.description ?? "Waiting for first stage event"
             }
             icon={<Activity className="size-3.5 shrink-0" aria-hidden />}
           />
@@ -754,7 +987,7 @@ function StreamView({ runId }: StreamViewProps) {
             value={timing}
             detail={
               elapsed == null
-                ? "Timer starts when the worker begins"
+                ? "Starts when worker begins"
                 : `${formatDuration(elapsed)} elapsed`
             }
             icon={<Clock className="size-3.5 shrink-0" aria-hidden />}
@@ -811,6 +1044,57 @@ function StreamView({ runId }: StreamViewProps) {
         </div>
       ) : null}
 
+      {effectiveStatus === "failed" ? (
+        <div className="min-w-0 max-w-full space-y-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-50 px-3 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200">
+            <div
+              data-testid="pipeline-runner-error-hint"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5"
+            >
+              <AlertCircle
+                className="size-3.5 shrink-0 text-rose-600 dark:text-rose-300"
+                aria-hidden
+              />
+              <span className="shrink-0 font-semibold">{errorDiagnosis.label}</span>
+              <span aria-hidden>·</span>
+              <span className="min-w-0 break-words">{errorDiagnosis.hint}</span>
+            </div>
+            <button
+              type="button"
+              data-testid="pipeline-runner-retry-btn"
+              disabled={retryingRun}
+              onClick={() => void handleRetryRun()}
+              className="al-print-hide print:hidden inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+            >
+              {retryingRun ? (
+                <>
+                  <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+                  <span>Retrying…</span>
+                </>
+              ) : (
+                <>
+                  <RotateCcw className="size-3.5 shrink-0" aria-hidden />
+                  <span>Retry Run</span>
+                </>
+              )}
+            </button>
+          </div>
+          {retryError ? (
+            <div
+              role="alert"
+              data-testid="pipeline-runner-retry-error"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+            >
+              <AlertCircle
+                className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-300"
+                aria-hidden
+              />
+              <span className="min-w-0 break-words">{retryError}</span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {effectiveError ? (
         <div
           role="alert"
@@ -836,7 +1120,7 @@ function StreamView({ runId }: StreamViewProps) {
             </h3>
           </div>
           <span className="text-xs text-muted-foreground">
-            7 stages from evidence intake to report packaging
+            7 stages: intake to report
           </span>
         </div>
         <PipelineTopology states={stageStates} durationsByNode={durationsByNode} />
@@ -937,7 +1221,7 @@ function StreamView({ runId }: StreamViewProps) {
                 })
             ) : (
               <div className="rounded-xl border border-[var(--al-outline)]/60 bg-slate-50 px-3 py-4 text-sm text-muted-foreground dark:bg-[#0f172a]">
-                Waiting for the worker to emit its first node event.
+                Waiting for first node event.
               </div>
             )}
           </div>
@@ -974,7 +1258,7 @@ export function PipelineRunner() {
         <CardHeader>
           <CardTitle>Run analysis pipeline</CardTitle>
           <CardDescription>
-            Start a ticker run and watch the evidence, reasoning, validation, and report packaging stages move in real time.
+            Queue a ticker run and stream stages live.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -987,11 +1271,11 @@ export function PipelineRunner() {
           <CardHeader>
             <CardTitle>Analysis progress</CardTitle>
             <CardDescription>
-              Live SSE events are shown first; the polling endpoint keeps the run readable if the stream drops.
+              Live stage stream with automatic polling fallback.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <StreamView key={activeRunId} runId={activeRunId} />
+            <StreamView key={activeRunId} runId={activeRunId} onRetryRun={handleRun} />
           </CardContent>
         </Card>
       ) : null}

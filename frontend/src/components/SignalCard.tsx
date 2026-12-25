@@ -37,7 +37,10 @@ import {
   Zap,
 } from "lucide-react";
 import { openEvidenceChat } from "@/lib/chat-events";
-import { stripCitationTags } from "@/lib/citations";
+import {
+  sanitizeThesisPreview,
+  stripInlineMarkupAndSourceTags,
+} from "@/lib/citations";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { formatDateTime } from "@/lib/format";
@@ -113,24 +116,6 @@ function isNoisySupplyChainEntity(ticker: string | null | undefined): boolean {
 }
 
 type SupplyChainImpactLike = SupplyChainImpact & { detail?: string | null };
-
-function stripInlineMarkupAndSourceTags(text: string | null | undefined): string {
-  const base = stripCitationTags(text);
-  if (!base) return "";
-  return base
-    .replace(/\s*\[SOURCE:\s*[^\]]*$/gi, "")
-    .replace(/^\s*\*\s+/gm, "")
-    .replace(/\*\*([^*]+?)\*\*/g, "$1")
-    .replace(/(?<!\w)__([^_]+?)__(?!\w)/g, "$1")
-    .replace(/(?<!\*)\*(?!\s)([^*]+?)(?<!\s)\*(?!\*)/g, "$1")
-    .replace(/(?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w)/g, "$1")
-    .replace(/\*\*/g, "")
-    .replace(/(?:^\s*\*+\s+|\s+\*+$)/g, " ")
-    .replace(/\(\s*\)/g, "")
-    .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
 
 function normalizeSupplyChainItem(item: SupplyChainImpactLike): SupplyChainImpact {
   let ticker = stripInlineMarkupAndSourceTags(item.ticker);
@@ -238,7 +223,7 @@ export function buildSignalCardBriefMarkdown(
     lines.push(metaParts.join(" · "));
   }
 
-  const thesis = stripInlineMarkupAndSourceTags(card.one_line);
+  const thesis = sanitizeThesisPreview(card.one_line);
   if (thesis) {
     lines.push("", thesis);
   }
@@ -303,10 +288,10 @@ export function buildSignalCardNoteText(
   const evidencePct = computeEvidencePct(card.confidence);
   const evidencePart = evidencePct != null ? ` · ${evidencePct}%` : "";
 
-  const cleanedSummary = (
-    stripInlineMarkupAndSourceTags(card.one_line) ||
-    stripInlineMarkupAndSourceTags(card.key_catalyst) ||
-    stripInlineMarkupAndSourceTags(card.key_risk)
+  const cleanedSummary = sanitizeThesisPreview(
+    card.one_line,
+    card.key_catalyst,
+    card.key_risk,
   )
     .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
@@ -667,6 +652,7 @@ export function SignalCardItem({
       const sym = item.ticker.trim().toUpperCase();
       return arr.findIndex((other) => other.ticker.trim().toUpperCase() === sym) === idx;
     });
+  const displayThesis = sanitizeThesisPreview(card.one_line, card.key_catalyst);
   const showHorizons = hasHorizonCall(card.horizons);
   const showProvenance = verifiedSourceCount > 0 || pageIndexSource != null;
   const hasCatalystOrRisk = Boolean(card.key_catalyst || card.key_risk);
@@ -759,9 +745,9 @@ export function SignalCardItem({
         </CardHeader>
 
         <CardContent className="min-w-0 flex-1 space-y-3">
-          {card.one_line && (
+          {displayThesis && (
             <p className="break-words text-sm leading-relaxed">
-              {stripInlineMarkupAndSourceTags(card.one_line)}
+              {displayThesis}
             </p>
           )}
 

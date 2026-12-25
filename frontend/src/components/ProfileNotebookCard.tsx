@@ -887,7 +887,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
 
       <div className="min-w-0 max-w-full space-y-4 p-4 sm:p-6">
         {/* Header Row */}
-        <div className="flex min-w-0 max-w-full flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex min-w-0 max-w-full flex-col gap-3">
           <div className="min-w-0 space-y-1">
             <div className="al-eyebrow flex min-w-0 flex-wrap items-center gap-1.5">
               <NotebookPen
@@ -914,14 +914,12 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
               className="text-xs leading-5"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              Centralized per-ticker entry triggers, thesis reminders, and
-              anti-panic rules across US &amp; HKEX — synced live with Decision
-              Desk and stored 100% locally.
+              Per-ticker notes &amp; entry rules, stored locally.
             </p>
           </div>
 
           {notes.length > 0 ? (
-            <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2 print:hidden">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
               {visibleNoteTickers.length > 0 ? (
                 <button
                   type="button"

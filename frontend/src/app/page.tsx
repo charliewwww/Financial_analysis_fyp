@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 
 import * as api from "@/lib/api";
-import { stripCitationTags } from "@/lib/citations";
+import { sanitizeThesisPreview } from "@/lib/citations";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { formatDateTime } from "@/lib/format";
@@ -249,21 +249,26 @@ function buildTickerPulseMap(
     const avgEvidencePct =
       evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
 
-    const rawThesis =
-      (leadCard.one_line?.trim() ? leadCard.one_line : null) ??
-      rankedLeadPool.find((c) => c.one_line?.trim())?.one_line ??
-      deskCards.find((c) => c.one_line?.trim())?.one_line ??
-      "";
-    const rawCatalyst =
-      (leadCard.key_catalyst?.trim() ? leadCard.key_catalyst : null) ??
-      rankedLeadPool.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
-      deskCards.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
-      null;
-    const rawRisk =
-      (leadCard.key_risk?.trim() ? leadCard.key_risk : null) ??
-      rankedLeadPool.find((c) => c.key_risk?.trim())?.key_risk ??
-      deskCards.find((c) => c.key_risk?.trim())?.key_risk ??
-      null;
+    const thesisPreview = sanitizeThesisPreview(
+      leadCard.one_line,
+      ...rankedLeadPool.map((c) => c.one_line),
+      ...deskCards.map((c) => c.one_line),
+      leadCard.key_catalyst,
+      ...rankedLeadPool.map((c) => c.key_catalyst),
+      ...deskCards.map((c) => c.key_catalyst),
+    );
+    const catalyst =
+      sanitizeThesisPreview(
+        leadCard.key_catalyst,
+        ...rankedLeadPool.map((c) => c.key_catalyst),
+        ...deskCards.map((c) => c.key_catalyst),
+      ) || null;
+    const risk =
+      sanitizeThesisPreview(
+        leadCard.key_risk,
+        ...rankedLeadPool.map((c) => c.key_risk),
+        ...deskCards.map((c) => c.key_risk),
+      ) || null;
 
     summaries.set(ticker, {
       ticker,
@@ -275,9 +280,9 @@ function buildTickerPulseMap(
       bearish,
       deskCount: deskCards.length,
       avgEvidencePct,
-      thesisPreview: stripCitationTags(rawThesis),
-      catalyst: stripCitationTags(rawCatalyst) || null,
-      risk: stripCitationTags(rawRisk) || null,
+      thesisPreview,
+      catalyst,
+      risk,
       sourceCount: leadCard.sources?.length ?? 0,
     });
   }

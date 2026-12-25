@@ -36,7 +36,7 @@ import {
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
 import {
-  stripCitationTags,
+  sanitizeThesisPreview,
   stripInlineMarkupAndSourceTags,
 } from "@/lib/citations";
 import { playDeskSound } from "@/lib/desk-audio";
@@ -2052,21 +2052,24 @@ export function InstantThesisPulseModal({
     ].sort(compareLeadPriority);
     const leadCard = rankedPool[0] ?? deskCards[0] ?? null;
 
-    const rawThesis =
-      (leadCard?.one_line?.trim() ? leadCard.one_line : null) ??
-      rankedPool.find((c) => c.one_line?.trim())?.one_line ??
-      deskCards.find((c) => c.one_line?.trim())?.one_line ??
-      "";
-    const rawCatalyst =
-      (leadCard?.key_catalyst?.trim() ? leadCard.key_catalyst : null) ??
-      rankedPool.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
-      deskCards.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
-      "";
-    const rawRisk =
-      (leadCard?.key_risk?.trim() ? leadCard.key_risk : null) ??
-      rankedPool.find((c) => c.key_risk?.trim())?.key_risk ??
-      deskCards.find((c) => c.key_risk?.trim())?.key_risk ??
-      "";
+    const cleanThesis = sanitizeThesisPreview(
+      leadCard?.one_line,
+      ...rankedPool.map((c) => c.one_line),
+      ...deskCards.map((c) => c.one_line),
+      leadCard?.key_catalyst,
+      ...rankedPool.map((c) => c.key_catalyst),
+      ...deskCards.map((c) => c.key_catalyst),
+    );
+    const cleanCatalyst = sanitizeThesisPreview(
+      leadCard?.key_catalyst,
+      ...rankedPool.map((c) => c.key_catalyst),
+      ...deskCards.map((c) => c.key_catalyst),
+    );
+    const cleanRisk = sanitizeThesisPreview(
+      leadCard?.key_risk,
+      ...rankedPool.map((c) => c.key_risk),
+      ...deskCards.map((c) => c.key_risk),
+    );
 
     const deskRows = deskCards
       .map((card, index) => {
@@ -2082,7 +2085,7 @@ export function InstantThesisPulseModal({
           signal,
           convictionLabel: conv != null ? `${Math.round(conv)}/5` : "—",
           evidenceLabel: evid != null ? `${evid}%` : "—",
-          oneLine: stripCitationTags(card.one_line),
+          oneLine: sanitizeThesisPreview(card.one_line, card.key_catalyst),
         };
       })
       .sort(
@@ -2121,15 +2124,15 @@ export function InstantThesisPulseModal({
       meanConvictionLabel: meanConviction != null ? `${meanConviction}/5` : "—",
       avgEvidencePct,
       avgEvidenceLabel: avgEvidencePct != null ? `${avgEvidencePct}%` : "—",
-      rawHeadline: stripCitationTags(rawThesis) || null,
+      rawHeadline: cleanThesis || null,
       coreThesis:
-        stripCitationTags(rawThesis) ||
+        cleanThesis ||
         "Specialist thesis ready to inspect on the Decision Desk.",
       keyCatalyst:
-        stripCitationTags(rawCatalyst) ||
+        cleanCatalyst ||
         "No primary catalyst recorded for this pass.",
       invalidationRisk:
-        stripCitationTags(rawRisk) ||
+        cleanRisk ||
         "No explicit invalidation trigger recorded for this pass.",
       latestTimestamp: (deskCards[0] ?? leadCard)?.created_at
         ? formatDateTime((deskCards[0] ?? leadCard)!.created_at)

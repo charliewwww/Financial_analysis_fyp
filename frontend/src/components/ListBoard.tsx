@@ -20,6 +20,7 @@ import {
   Briefcase,
   Calculator,
   Check,
+  ChevronDown,
   Copy,
   Download,
   Eye,
@@ -1709,6 +1710,7 @@ export function ListBoard() {
   const [buyCheckTicker, setBuyCheckTicker] = useState<string | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
+  const [showRiskGuard, setShowRiskGuard] = useState(false);
   const [selectedCompareTickers, setSelectedCompareTickers] = useState<string[]>([]);
   const [allocatorOpen, setAllocatorOpen] = useState(false);
   const [exportedPacket, setExportedPacket] = useState(false);
@@ -2996,9 +2998,8 @@ export function ListBoard() {
         <div>
           <div className="al-eyebrow">Tracked universe</div>
           <h1 className="text-3xl md:text-4xl">Stock list</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Every name MarketPulse tracks, in one compact board. Tap the heart to save a favourite, or trigger
-            an analyst scan on any ticker. Scan all queues the visible list across a shared 24-slot model pool.
+          <p className="mt-1.5 max-w-xl text-sm leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+            Live quotes, desk signals, and one-click scans.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -3085,7 +3086,7 @@ export function ListBoard() {
                   style={{ width: `${metrics.advPct}%` }}
                 />
               </div>
-              <span className="tabular-nums">{metrics.advPct}% advancing today</span>
+              <span className="tabular-nums">{metrics.advPct}% advancing</span>
             </div>
           }
           adornment={
@@ -3114,8 +3115,8 @@ export function ListBoard() {
           value={metrics.favouriteInMarket}
           sub={
             metrics.favouriteInMarket > 0
-              ? "Pinned in this market"
-              : "Tap a heart on any ticker"
+              ? "Saved in market"
+              : "Tap heart to save"
           }
           adornment={
             <Heart
@@ -3150,15 +3151,16 @@ export function ListBoard() {
               {preview.data ? `${preview.data.runs} runs` : `${scanAllRuns} runs`}
             </Pill>
           </div>
-          <p className="mt-2 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+          <p className="mt-2 text-sm leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
             {preview.data
-              ? `${preview.data.note} About ${Math.ceil((preview.data.eta_seconds || 0) / 60)} minutes, ${preview.data.runs} runs.`
-              : `This queues ${scanAllRuns} analyst runs. Up to 24 model calls run at once.`}{" "}
+              ? `~${Math.ceil((preview.data.eta_seconds || 0) / 60)} min · ${preview.data.runs} runs`
+              : `${scanAllRuns} runs · 24 parallel slots`}
+            {" · "}
             {preview.data?.estimated_cost_usd != null
-              ? `Estimated cost about ${formatCostUsd(preview.data.estimated_cost_usd)}.`
+              ? `Est. ${formatCostUsd(preview.data.estimated_cost_usd)}`
               : scanAllCost == null
-                ? "There is no recorded run yet to estimate the cost from."
-                : `Estimated cost about ${formatCostUsd(scanAllCost)}, based on your recorded runs.`}
+                ? "Cost est. pending"
+                : `Est. ${formatCostUsd(scanAllCost)}`}
           </p>
           <label className="mt-3 inline-flex cursor-pointer items-center gap-2 text-sm select-none">
             <input
@@ -3167,7 +3169,7 @@ export function ListBoard() {
               onChange={(event) => setSkipRecent(event.target.checked)}
               className="size-4 cursor-pointer accent-[var(--al-gold)]"
             />
-            <span>Skip stocks scanned in the last 12 hours</span>
+            <span>Skip scanned in last 12h</span>
           </label>
           <div className="mt-4 flex flex-wrap gap-2">
             <Button
@@ -3332,26 +3334,92 @@ export function ListBoard() {
         </section>
       ) : null}
 
-      {/* Portfolio Guard: Watchlist Concentration & Directional Risk */}
-      <WatchlistRiskGuard
-        rows={riskGuardRows}
-        activeSector={effectiveSector}
-        onSelectSector={(selected) => {
-          const match = sectors.find(
-            (name) => name.trim().toLowerCase() === selected.trim().toLowerCase(),
-          );
-          if (match) {
-            setSector((prev) =>
-              prev.trim().toLowerCase() === match.trim().toLowerCase() ? "all" : match,
-            );
-          }
-        }}
-        scopeLabel={
-          effectiveQuickFilter === "favourites"
-            ? `${market.toUpperCase()} Favourites`
-            : `${market.toUpperCase()} Universe`
-        }
-      />
+      {/* Collapsible Portfolio Risk Guard Disclosure Bar */}
+      {riskGuardRows.length >= 2 ? (
+        <section
+          data-testid="list-risk-guard-section"
+          aria-label="Risk Guard and Portfolio Heat"
+          className="al-print-hide print:hidden min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
+        >
+          <button
+            type="button"
+            data-testid="list-risk-guard-toggle"
+            aria-expanded={showRiskGuard}
+            aria-controls="list-risk-guard-body"
+            onClick={() => {
+              playDeskSound("tick");
+              setShowRiskGuard((prev) => !prev);
+            }}
+            className={cn(
+              "flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 px-4 py-3 text-left transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-[#1c263a]",
+              showRiskGuard ? "rounded-t-2xl" : "rounded-2xl",
+            )}
+          >
+            <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1">
+              <ShieldCheck
+                className="size-4 shrink-0 text-[var(--al-gold)]"
+                aria-hidden="true"
+              />
+              <span className="text-sm font-bold tracking-tight text-[var(--al-on-surface)]">
+                Risk Guard &amp; Portfolio Heat
+              </span>
+              <span
+                data-testid="list-risk-guard-badge"
+                className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] dark:bg-[#1e293b] dark:text-slate-300"
+              >
+                Sleep-Well Checks
+              </span>
+            </span>
+
+            <span
+              data-testid="list-risk-guard-pill"
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors",
+                showRiskGuard
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] dark:bg-[#1e293b] dark:text-slate-100",
+              )}
+            >
+              <span>{showRiskGuard ? "Hide" : "Expand"}</span>
+              <ChevronDown
+                className={cn(
+                  "size-3.5 shrink-0 transition-transform duration-150",
+                  showRiskGuard && "rotate-180",
+                )}
+                aria-hidden="true"
+              />
+            </span>
+          </button>
+
+          {showRiskGuard ? (
+            <div
+              id="list-risk-guard-body"
+              data-testid="list-risk-guard-body"
+              className="min-w-0 max-w-full border-t border-[var(--al-outline)] p-3 sm:p-4"
+            >
+              <WatchlistRiskGuard
+                rows={riskGuardRows}
+                activeSector={effectiveSector}
+                onSelectSector={(selected) => {
+                  const match = sectors.find(
+                    (name) => name.trim().toLowerCase() === selected.trim().toLowerCase(),
+                  );
+                  if (match) {
+                    setSector((prev) =>
+                      prev.trim().toLowerCase() === match.trim().toLowerCase() ? "all" : match,
+                    );
+                  }
+                }}
+                scopeLabel={
+                  effectiveQuickFilter === "favourites"
+                    ? `${market.toUpperCase()} Favourites`
+                    : `${market.toUpperCase()} Universe`
+                }
+              />
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       {/* Filter & Sort toolbar */}
       <section className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]">
@@ -4171,36 +4239,36 @@ export function ListBoard() {
               </p>
               <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
                 {effectiveInBookOnly && effectiveSector !== "all"
-                  ? `You hold ${heldRowCount} ${heldRowCount === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or show all stocks.`
+                  ? `${heldRowCount} held in other sectors.`
                   : effectiveInBookOnly
-                    ? `You hold ${heldRowCount} ${heldRowCount === 1 ? "stock" : "stocks"} in this market. Clear the conflicting filter to view your holdings, or reset all filters.`
+                    ? `${heldRowCount} held in this market.`
                     : effectiveNotedOnly && effectiveSector !== "all"
-                      ? `You have ${notedCount} noted ${notedCount === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or show all stocks.`
+                      ? `${notedCount} noted in other sectors.`
                       : effectiveNotedOnly
-                        ? `You have ${notedCount} noted ${notedCount === 1 ? "stock" : "stocks"} in this market. Clear the Noted filter or reset all filters to view all stocks.`
+                        ? `${notedCount} noted in this market.`
                         : effectiveUnreviewedOnly && effectiveSector !== "all"
-                          ? `You have ${unreviewedCoveredCount} unreviewed covered ${unreviewedCoveredCount === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or clear the Unreviewed filter.`
+                          ? `${unreviewedCoveredCount} unreviewed in other sectors.`
                           : effectiveUnreviewedOnly
-                            ? `You have ${unreviewedCoveredCount} unreviewed covered ${unreviewedCoveredCount === 1 ? "stock" : "stocks"} in this market. Clear the Unreviewed filter or reset all filters to view all stocks.`
+                            ? `${unreviewedCoveredCount} unreviewed in this market.`
                             : effectiveQuickFilter === "pinned" && effectiveSector !== "all"
-                      ? `You have ${pinnedCountInMarket} pinned ${pinnedCountInMarket === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or show all stocks.`
-                      : effectiveQuickFilter === "pinned"
-                        ? `You have ${pinnedCountInMarket} pinned ${pinnedCountInMarket === 1 ? "stock" : "stocks"} in this market. Clear the Pinned filter or reset filters to view all stocks.`
-                        : effectiveQuickFilter === "favourites"
-                          ? "Tap a heart on any row to pin a stock to your watchlist."
-                          : effectiveQuickFilter === "setups" && effectiveSector !== "all"
-                            ? metrics.setups > 0
-                              ? `There ${metrics.setups === 1 ? "is" : "are"} ${metrics.setups} active ${metrics.setups === 1 ? "setup" : "setups"} in other sectors. Clear the sector filter to see them, or show all stocks.`
-                              : "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
-                            : effectiveQuickFilter === "setups"
-                              ? "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
-                              : effectiveQuickFilter === "gaps" && effectiveSector !== "all"
-                                ? gapCount > 0
-                                  ? `There ${gapCount === 1 ? "is" : "are"} ${gapCount} ≥3% ${gapCount === 1 ? "gap" : "gaps"} in other sectors. Clear the sector filter to see them, or show all stocks.`
-                                  : "Gap alerts appear on stocks moving ±3.0% or more in a single session."
-                                : effectiveQuickFilter === "gaps"
-                                  ? "Gap alerts appear on stocks moving ±3.0% or more in a single session."
-                                  : "Try clearing the ticker search or switching back to all stocks."}
+                              ? `${pinnedCountInMarket} pinned in other sectors.`
+                              : effectiveQuickFilter === "pinned"
+                                ? `${pinnedCountInMarket} pinned in this market.`
+                                : effectiveQuickFilter === "favourites"
+                                  ? "Tap a heart to save favourites."
+                                  : effectiveQuickFilter === "setups" && effectiveSector !== "all"
+                                    ? metrics.setups > 0
+                                      ? `${metrics.setups} active ${metrics.setups === 1 ? "setup" : "setups"} in other sectors.`
+                                      : "Triggered by pullbacks, trends, bounces, or splits."
+                                    : effectiveQuickFilter === "setups"
+                                      ? "Triggered by pullbacks, trends, bounces, or splits."
+                                      : effectiveQuickFilter === "gaps" && effectiveSector !== "all"
+                                        ? gapCount > 0
+                                          ? `${gapCount} ≥3% ${gapCount === 1 ? "gap" : "gaps"} in other sectors.`
+                                          : "Triggered on ±3.0% single-session moves."
+                                        : effectiveQuickFilter === "gaps"
+                                          ? "Triggered on ±3.0% single-session moves."
+                                          : "Clear search or reset active filters."}
               </p>
             </div>
             {effectiveInBookOnly && effectiveSector !== "all" ? (

@@ -697,6 +697,10 @@ describe("ListBoard + WatchlistRiskGuard integration", () => {
       </QueryClientProvider>,
     );
 
+    const riskGuardToggle = await screen.findByTestId("list-risk-guard-toggle");
+    expect(riskGuardToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(riskGuardToggle);
+
     const guard = await screen.findByTestId("watchlist-risk-guard");
     expect(within(guard).getByTestId("risk-guard-status-pill")).toHaveTextContent(
       "Concentrated · 75% AI & Semiconductors",

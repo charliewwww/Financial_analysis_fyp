@@ -218,11 +218,75 @@ export function stripInlineMarkupAndSourceTags(
     .replace(/(?<!\*)\*(?!\s)([^*]+?)(?<!\s)\*(?!\*)/g, "$1")
     .replace(/(?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w)/g, "$1")
     .replace(/\*\*/g, "")
+    .replace(/__/g, "")
+    .replace(/([:=])\s*\*+(?=\s|$)/g, "$1")
     .replace(/(?:^\s*\*+\s+|\s+\*+$)/g, " ")
     .replace(/\(\s*\)/g, "")
     .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
     .replace(/\s{2,}/g, " ")
     .trim();
+}
+
+const DEGENERATE_METADATA_STUB_RE =
+  /^(?:ticker|symbol|company|stock|signal|verdict|posture|conviction|horizon|price|date|analyst|author|source|report|sector|role|objective|rating|confidence|market|exchange|currency)\s*(?:[:=–—]\s*|\s+-\s+|\s*-\s+)(?:(?:[^.!?\n]|\.(?=\S)){0,40}\.?)$/i;
+
+const BARE_METADATA_LABEL_RE =
+  /^(?:ticker|symbol|company|stock|signal|verdict|posture|conviction|horizon|price|date|analyst|author|source|report|sector|role|objective|rating|confidence|market|exchange|currency|summary|thesis)\s*[:=\-–—]?$/i;
+
+const BARE_STANCE_OR_PLACEHOLDER_RE =
+  /^(?:bullish|bearish|neutral|buy|sell|hold|outperform|underperform|overweight|underweight|strong\s+buy|strong\s+sell|long|short|none|none\s+verified|n\/a|na|null|unknown|tbd|pending)\.?$/i;
+
+const BARE_HK_OR_NUMERIC_TICKER_RE = /^\$?\d{4,6}\.[A-Za-z]{1,3}\.?$/;
+const BARE_ALPHA_TICKER_RE = /^\$?[A-Z]{1,5}(?:\.[A-Z]{1,3})?\.?$/;
+
+function cleanThesisCandidate(raw: string | null | undefined): string {
+  const stripped = stripInlineMarkupAndSourceTags(raw);
+  if (!stripped) return "";
+  return stripped
+    .replace(/^\s*(?:#{1,6}\s+|>\s+|[-*•–—]\s+)+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Returns `true` when a thesis preview candidate is blank, a raw metadata header
+ * stub (e.g. `"Ticker:** NVDA"`, `"**Symbol:** 0700.HK"`, `"**Signal:** BULLISH"`),
+ * or solely a bare ticker/stance token (`"NVDA"`, `"0700.HK"`, `"BULLISH"`).
+ *
+ * Preserves concise real investor theses (English or CJK).
+ */
+export function isDegenerateThesisStub(
+  text: string | null | undefined,
+): boolean {
+  const cleaned = cleanThesisCandidate(text);
+  if (!cleaned) return true;
+  if (!/[A-Za-z0-9\u4e00-\u9fff]/.test(cleaned)) return true;
+  if (DEGENERATE_METADATA_STUB_RE.test(cleaned)) return true;
+  if (BARE_METADATA_LABEL_RE.test(cleaned)) return true;
+  if (BARE_STANCE_OR_PLACEHOLDER_RE.test(cleaned)) return true;
+  if (BARE_HK_OR_NUMERIC_TICKER_RE.test(cleaned)) return true;
+  if (BARE_ALPHA_TICKER_RE.test(cleaned)) return true;
+  return false;
+}
+
+/**
+ * Sanitize a thesis preview across a primary string and ordered fallbacks.
+ * Strips `[SOURCE: ...]` markers, paired/stray Markdown emphasis, and leading
+ * list/heading syntax; collapses whitespace; and returns the first candidate
+ * that is not a degenerate metadata stub (or `""` if none qualify).
+ */
+export function sanitizeThesisPreview(
+  primary: string | null | undefined,
+  ...fallbacks: Array<string | null | undefined>
+): string {
+  const candidates = [primary, ...fallbacks];
+  for (const candidate of candidates) {
+    const cleaned = cleanThesisCandidate(candidate);
+    if (cleaned && !isDegenerateThesisStub(cleaned)) {
+      return cleaned;
+    }
+  }
+  return "";
 }
 
 export type SupplyChainRippleDirection = "positive" | "negative" | "neutral";

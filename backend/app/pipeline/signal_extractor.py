@@ -51,10 +51,24 @@ class SignalCardDraft(BaseModel):
 # ── Extractors ─────────────────────────────────────────────────────
 
 _SIGNAL_RE = re.compile(r"\b(BULLISH|BEARISH|NEUTRAL)\b", re.IGNORECASE)
-_CONVICTION_RE = re.compile(r"conviction\s*[:=]?\s*(\d)\s*/?\s*5?", re.IGNORECASE)
-_METADATA_LINE_RE = re.compile(
-    r"^(?:\*\*)?\s*(date|analyst|author|source|report|sector|role|objective)\b",
+_CONVICTION_RE = re.compile(
+    r"conviction\s*[*_]{0,2}\s*[:=]?\s*[*_]{0,2}\s*(\d)\s*/?\s*5?",
     re.IGNORECASE,
+)
+_METADATA_LINE_RE = re.compile(
+    r"^(?:[*_]{1,2}\s*)?"
+    r"(?:"
+    r"(?:date|analyst|author|source|report|sector|role|objective)\b"
+    r"|(?:ticker|symbol|company|stock|signal|conviction|horizon|price|verdict|rating|posture|confidence|market|exchange|currency)\s*[*_]{0,2}\s*(?:[:=–—]|\s+-\s+|$)"
+    r")",
+    re.IGNORECASE,
+)
+_BARE_STANCE_RE = re.compile(
+    r"^(?:bullish|bearish|neutral|buy|sell|hold|outperform|underperform|strong\s+buy|strong\s+sell)\.?$",
+    re.IGNORECASE,
+)
+_BARE_TICKER_RE = re.compile(
+    r"^(?:\$?(?:\d{4,6}\.[A-Za-z]{1,3}|[A-Z]{1,5}(?:\.[A-Z]{1,3})?))\.?$"
 )
 
 _LABEL_VALUE_RE = re.compile(
@@ -150,10 +164,6 @@ def classify_signal_type(
     return "TECHNICAL_ONLY"
 
 
-def _clean_line(line: str) -> str:
-    return re.sub(r"\s+", " ", line.strip("# -*_`>\t ")).strip()
-
-
 _INLINE_SOURCE_TAG_RE = re.compile(r"\s*\[SOURCE:\s*[^\]]*(?:\]|$)", re.IGNORECASE)
 _BULLET_STAR_PREFIX_RE = re.compile(r"(?m)^\s*\*\s+")
 _BOLD_STAR_RE = re.compile(r"\*\*([^*]+?)\*\*")
@@ -163,17 +173,32 @@ _ITALIC_UNDERSCORE_RE = re.compile(r"(?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w)")
 _ORPHAN_PUNCT_RE = re.compile(r"\s+([.,;:!?。，；：！？])")
 
 
+def _strip_markdown_emphasis(text: str) -> str:
+    """Strip Markdown bold/italic emphasis wrappers (paired or stray/unbalanced)."""
+    if not text:
+        return ""
+    cleaned = _BOLD_STAR_RE.sub(r"\1", text)
+    cleaned = _BOLD_UNDERSCORE_RE.sub(r"\1", cleaned)
+    cleaned = _ITALIC_STAR_RE.sub(r"\1", cleaned)
+    cleaned = _ITALIC_UNDERSCORE_RE.sub(r"\1", cleaned)
+    cleaned = cleaned.replace("**", "").replace("__", "")
+    cleaned = re.sub(r"([:=])\s*\*+(?=\s|$)", r"\1", cleaned)
+    cleaned = re.sub(r"(?:^\s*\*+\s*|\s*\*+$)", "", cleaned)
+    return cleaned
+
+
+def _clean_line(line: str) -> str:
+    cleaned = _strip_markdown_emphasis(line)
+    return re.sub(r"\s+", " ", cleaned.strip("# -*_`>\t ")).strip()
+
+
 def _strip_inline_markup_and_source_tags(text: str) -> str:
     """Strip inline `[SOURCE: ...]` tags and Markdown emphasis wrappers for plain text."""
     if not text:
         return ""
     cleaned = _INLINE_SOURCE_TAG_RE.sub("", text)
     cleaned = _BULLET_STAR_PREFIX_RE.sub("", cleaned)
-    cleaned = _BOLD_STAR_RE.sub(r"\1", cleaned)
-    cleaned = _BOLD_UNDERSCORE_RE.sub(r"\1", cleaned)
-    cleaned = _ITALIC_STAR_RE.sub(r"\1", cleaned)
-    cleaned = _ITALIC_UNDERSCORE_RE.sub(r"\1", cleaned)
-    cleaned = cleaned.replace("**", "")
+    cleaned = _strip_markdown_emphasis(cleaned)
     cleaned = re.sub(r"(?:^\s*\*+\s+|\s+\*+$)", " ", cleaned)
     cleaned = re.sub(r"\(\s*\)", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -197,7 +222,16 @@ def _is_investor_line(line: str) -> bool:
         return False
     if lowered.startswith(("here is", "below is", "focus:", "corrected weekly analysis")):
         return False
-    return bool(re.search(r"[A-Za-z]{3,}", cleaned))
+    return bool(re.search(r"[A-Za-z]{3,}|[\u4e00-\u9fff]{3,}", cleaned))
+
+
+def _is_thesis_line(line: str) -> bool:
+    if not _is_investor_line(line):
+        return False
+    cleaned = _clean_line(line)
+    if _BARE_STANCE_RE.match(cleaned) or _BARE_TICKER_RE.match(cleaned):
+        return False
+    return True
 
 
 def _first_meaningful_line(block: str) -> str:
@@ -217,18 +251,21 @@ def extract_one_line(text: str) -> str:
         "summary",
         "thesis",
     ))
-    if labeled:
+    if labeled and _is_thesis_line(labeled):
         return labeled[:280]
 
     for marker in ("## Thesis", "## Signal", "## Summary"):
         idx = text.find(marker)
         if idx >= 0:
-            after = text[idx + len(marker):].strip()
+            nl = text.find("\n", idx)
+            if nl < 0:
+                continue
+            after = text[nl + 1:].strip()
             for line in after.splitlines():
-                if _is_investor_line(line):
+                if _is_thesis_line(line):
                     return _clean_line(line)[:280]
     return next(
-        (_clean_line(ln) for ln in text.splitlines() if _is_investor_line(ln)),
+        (_clean_line(ln) for ln in text.splitlines() if _is_thesis_line(ln)),
         "",
     )[:280]
 
