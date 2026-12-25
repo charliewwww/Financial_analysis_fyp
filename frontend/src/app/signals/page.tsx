@@ -84,6 +84,7 @@ import { formatClock, formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const VIEW_KEY = "marketpulse-signals-view";
+const DEFAULT_VISIBLE_SIGNALS = 6;
 
 type ViewMode = "cards" | "compact";
 type DirectionFilter = Signal | "";
@@ -1392,6 +1393,7 @@ export default function SignalsPage() {
   const [latestPerTicker, setLatestPerTicker] = useState(false);
   const [personalFilter, setPersonalFilter] = useState<PersonalFilter>("all");
   const [unreviewedOnly, setUnreviewedOnly] = useState(false);
+  const [expandedForFilter, setExpandedForFilter] = useState<string | null>(null);
   const [inspectedCardId, setInspectedCardId] = useState<number | null>(null);
   const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(null);
   const [blitzQueueOverride, setBlitzQueueOverride] = useState<string[] | null>(null);
@@ -1715,6 +1717,18 @@ export default function SignalsPage() {
     return out;
   }, [displayedItems]);
 
+  // Derived filter-signature expansion state: automatically resets to top 6 on any filter/sort/page change with zero useEffect setState.
+  const filterSignature = `${currentScopeKey}|${signal}|${ticker.trim()}|${sortBy}|${page}|${latestPerTicker ? "1" : "0"}|${effectivePersonalFilter}|${effectiveUnreviewedOnly ? "1" : "0"}`;
+  const effectiveShowAll = expandedForFilter === filterSignature;
+  const isSliced = displayedItems.length > DEFAULT_VISIBLE_SIGNALS;
+  const visibleItems = useMemo(
+    () =>
+      effectiveShowAll || !isSliced
+        ? displayedItems
+        : displayedItems.slice(0, DEFAULT_VISIBLE_SIGNALS),
+    [displayedItems, effectiveShowAll, isSliced],
+  );
+
   const pulseStats = useMemo(() => {
     const items = displayedItems;
     let bullish = 0;
@@ -1811,20 +1825,21 @@ export default function SignalsPage() {
     setLatestPerTicker(false);
     setPersonalFilter("all");
     setUnreviewedOnly(false);
+    setExpandedForFilter(null);
     setPage(1);
   }
 
   const inspectedIndex = useMemo(() => {
     if (inspectedCardId == null) return -1;
-    return displayedItems.findIndex((item) => item.id === inspectedCardId);
-  }, [inspectedCardId, displayedItems]);
+    return visibleItems.findIndex((item) => item.id === inspectedCardId);
+  }, [inspectedCardId, visibleItems]);
 
-  const inspectedCard = inspectedIndex >= 0 ? displayedItems[inspectedIndex] : null;
+  const inspectedCard = inspectedIndex >= 0 ? visibleItems[inspectedIndex] : null;
 
   const clampedFocusedIndex =
-    focusedIndex == null || displayedItems.length === 0
+    focusedIndex == null || visibleItems.length === 0
       ? null
-      : Math.min(Math.max(focusedIndex, 0), displayedItems.length - 1);
+      : Math.min(Math.max(focusedIndex, 0), visibleItems.length - 1);
 
   const setCardNodeRef = useCallback((cardId: number, el: HTMLElement | null) => {
     if (el) {
@@ -1927,18 +1942,18 @@ export default function SignalsPage() {
 
   const handleStepQuickInspect = useCallback(
     (delta: -1 | 1) => {
-      if (displayedItems.length <= 1 || inspectedIndex < 0) return;
-      const nextIdx = (inspectedIndex + delta + displayedItems.length) % displayedItems.length;
-      const nextCard = displayedItems[nextIdx];
+      if (visibleItems.length <= 1 || inspectedIndex < 0) return;
+      const nextIdx = (inspectedIndex + delta + visibleItems.length) % visibleItems.length;
+      const nextCard = visibleItems[nextIdx];
       if (nextCard) {
         setInspectedCardId(nextCard.id);
         setFocusedIndex((prev) => (prev != null ? nextIdx : prev));
       }
     },
-    [inspectedIndex, displayedItems],
+    [inspectedIndex, visibleItems],
   );
 
-  // Keyboard-first analyst triage (J / K to navigate cards, I to quick-inspect, Escape to clear).
+  // Keyboard-first analyst triage (J / K to navigate visible cards, I to quick-inspect, Escape to clear).
   useEffect(() => {
     if (inspectedCard != null || activeBriefTicker != null) return;
 
@@ -1959,7 +1974,7 @@ export default function SignalsPage() {
         return;
       }
 
-      if (displayedItems.length === 0) return;
+      if (visibleItems.length === 0) return;
 
       const key = e.key.toLowerCase();
       if (key === "j") {
@@ -1967,9 +1982,9 @@ export default function SignalsPage() {
         const nextIndex =
           clampedFocusedIndex == null
             ? 0
-            : Math.min(clampedFocusedIndex + 1, displayedItems.length - 1);
+            : Math.min(clampedFocusedIndex + 1, visibleItems.length - 1);
         setFocusedIndex(nextIndex);
-        scrollCardIntoView(displayedItems[nextIndex]?.id);
+        scrollCardIntoView(visibleItems[nextIndex]?.id);
       } else if (key === "k") {
         e.preventDefault();
         const prevIndex =
@@ -1977,11 +1992,11 @@ export default function SignalsPage() {
             ? 0
             : Math.max(clampedFocusedIndex - 1, 0);
         setFocusedIndex(prevIndex);
-        scrollCardIntoView(displayedItems[prevIndex]?.id);
+        scrollCardIntoView(visibleItems[prevIndex]?.id);
       } else if (key === "i") {
         e.preventDefault();
         const targetIndex = clampedFocusedIndex ?? 0;
-        const targetCard = displayedItems[targetIndex];
+        const targetCard = visibleItems[targetIndex];
         if (targetCard) {
           if (clampedFocusedIndex == null) {
             setFocusedIndex(0);
@@ -1993,7 +2008,7 @@ export default function SignalsPage() {
 
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [inspectedCard, activeBriefTicker, clampedFocusedIndex, displayedItems, scrollCardIntoView]);
+  }, [inspectedCard, activeBriefTicker, clampedFocusedIndex, visibleItems, scrollCardIntoView]);
 
   return (
     <div className="min-w-0 max-w-full space-y-5">
@@ -2047,27 +2062,21 @@ export default function SignalsPage() {
 
       <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
 
-      <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div>
-          <div className="al-eyebrow">Evidence library</div>
-          <h1 className="mt-1 text-3xl md:text-4xl">Signal Evidence Library</h1>
-          <p
-            className="mt-2 max-w-3xl text-sm leading-6"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            Every published signal card keeps the thesis, catalyst, risk, sources, and validation
-            status visible so old calls can be challenged later.
-          </p>
-        </div>
-        <div className="shrink-0 self-start md:self-auto">
-          <Pill variant="gold">auditable cards</Pill>
-        </div>
+      <header className="flex min-w-0 max-w-full flex-col gap-1">
+        <h1 className="text-3xl md:text-4xl">Signal Evidence Library</h1>
+        <p
+          data-testid="signals-header-subtitle"
+          className="max-w-2xl text-sm leading-5"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          Published analyst verdicts with cited sources.
+        </p>
       </header>
 
       {/* Live Signal Pulse Summary Strip */}
       <section
         aria-label="Live signal pulse summary"
-        className="al-print-block relative overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]"
+        className="al-print-block relative overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 shadow-[var(--al-shadow-premium)]"
       >
         <div
           aria-hidden="true"
@@ -2079,19 +2088,19 @@ export default function SignalsPage() {
         />
 
         {isLoading ? (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <Skeleton className="h-5 w-60" />
               <div className="flex items-center gap-2">
-                <Skeleton className="h-9 w-28 rounded-xl" />
-                <Skeleton className="h-9 w-32 rounded-xl" />
+                <Skeleton className="h-7 w-28 rounded-xl" />
+                <Skeleton className="h-7 w-24 rounded-xl" />
               </div>
             </div>
             <Skeleton className="h-2.5 w-full rounded-full" />
           </div>
         ) : (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <span
@@ -2152,11 +2161,14 @@ export default function SignalsPage() {
                 </div>
               </div>
 
-              {/* Avg Evidence % + Verified Filings chips */}
+              {/* Compact Avg Evidence % + Verified Filings chips */}
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5">
+                <div
+                  title="Average evidence score across loaded signals"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs"
+                >
                   <ShieldCheck
-                    className="size-4 shrink-0"
+                    className="size-3.5 shrink-0"
                     style={{
                       color:
                         pulseStats.avgEvidencePct != null && pulseStats.avgEvidencePct >= 70
@@ -2165,18 +2177,17 @@ export default function SignalsPage() {
                     }}
                     aria-hidden="true"
                   />
-                  <div className="flex flex-col leading-tight">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                      Avg Evidence
-                    </span>
-                    <span className="font-mono text-xs font-extrabold tabular-nums text-[var(--al-on-surface)]">
-                      {pulseStats.avgEvidencePct != null ? `${pulseStats.avgEvidencePct}%` : "—"}
-                    </span>
-                  </div>
+                  <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                    Avg Evidence
+                  </span>
+                  <span className="font-mono text-xs font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                    {pulseStats.avgEvidencePct != null ? `${pulseStats.avgEvidencePct}%` : "—"}
+                  </span>
                 </div>
 
                 <div
-                  className="inline-flex items-center gap-2 rounded-xl border px-3 py-1.5"
+                  title={`PageIndex verified filings (${pulseStats.pageIndexBacked})`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs"
                   style={
                     pulseStats.pageIndexBacked > 0
                       ? {
@@ -2191,7 +2202,7 @@ export default function SignalsPage() {
                   }
                 >
                   <FileCheck2
-                    className="size-4 shrink-0"
+                    className="size-3.5 shrink-0"
                     style={{
                       color:
                         pulseStats.pageIndexBacked > 0
@@ -2200,18 +2211,12 @@ export default function SignalsPage() {
                     }}
                     aria-hidden="true"
                   />
-                  <div className="flex flex-col leading-tight">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                      Verified Filings
-                    </span>
-                    <span className="font-mono text-xs font-extrabold tabular-nums text-[var(--al-on-surface)]">
-                      {pulseStats.pageIndexBacked}
-                      <span className="font-sans font-medium text-[var(--al-on-surface-muted)]">
-                        {" "}
-                        PageIndex
-                      </span>
-                    </span>
-                  </div>
+                  <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                    Filings
+                  </span>
+                  <span className="font-mono text-xs font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                    {pulseStats.pageIndexBacked}
+                  </span>
                 </div>
               </div>
             </div>
@@ -2523,9 +2528,11 @@ export default function SignalsPage() {
               aria-label="Sort signals"
               className="flex flex-wrap items-center gap-1.5"
             >
-              <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
-                <ArrowUpDown className="size-3.5 text-[var(--al-gold)]" aria-hidden="true" />
-                Sort
+              <span
+                title="Sort signals"
+                className="inline-flex items-center pr-0.5 text-[var(--al-gold)]"
+              >
+                <ArrowUpDown className="size-3.5" aria-hidden="true" />
               </span>
               {SORT_OPTIONS.map((opt) => {
                 const active = sortBy === opt.value;
@@ -2675,10 +2682,11 @@ export default function SignalsPage() {
               <span>inspect</span>
             </span>
             <span data-testid="signals-summary-caption">
-              {activeScopeLabel} · {activeResultsSummary} · {activeFilter} · page{" "}
-              {page}/{totalPages}
+              {activeScopeLabel} · {activeResultsSummary}
+              {hasFilters ? ` · ${activeFilter}` : ""}
+              {totalPages > 1 ? ` · p.${page}/${totalPages}` : ""}
               {dataUpdatedAt ? (
-                <span aria-live="polite"> · updated {formatClock(dataUpdatedAt)}</span>
+                <span aria-live="polite"> · {formatClock(dataUpdatedAt)}</span>
               ) : null}
             </span>
             {hasFilters ? (
@@ -2710,10 +2718,10 @@ export default function SignalsPage() {
           className="min-w-0 space-y-2"
         >
           {isLoading
-            ? Array.from({ length: 8 }).map((_, i) => (
+            ? Array.from({ length: DEFAULT_VISIBLE_SIGNALS }).map((_, i) => (
                 <Skeleton key={i} className="h-12 w-full rounded-xl" />
               ))
-            : displayedItems.map((card, idx) => {
+            : visibleItems.map((card, idx) => {
                 const normalizedTicker = card.ticker.trim().toUpperCase();
                 const canonicalTicker = canonicalizeSignalTicker(card.ticker);
                 const holding = canonicalTicker
@@ -2750,8 +2758,10 @@ export default function SignalsPage() {
           className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
         >
           {isLoading
-            ? Array.from({ length: 6 }).map((_, i) => <CardSkeleton key={i} />)
-            : displayedItems.map((card, idx) => {
+            ? Array.from({ length: DEFAULT_VISIBLE_SIGNALS }).map((_, i) => (
+                <CardSkeleton key={i} />
+              ))
+            : visibleItems.map((card, idx) => {
                 const isKeyboardFocused = clampedFocusedIndex === idx;
                 const normalizedTicker = card.ticker.trim().toUpperCase();
                 const canonicalTicker = canonicalizeSignalTicker(card.ticker);
@@ -2839,10 +2849,52 @@ export default function SignalsPage() {
         </div>
       )}
 
+      {/* Smart default pagination slice footer bar */}
+      {!isLoading && isSliced ? (
+        <div
+          data-testid="signals-pagination-slice-bar"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-gold)]/55 bg-[var(--al-surface-card)] px-4 py-2.5 text-xs shadow-[var(--al-shadow-premium)]"
+        >
+          <span
+            data-testid="signals-slice-count"
+            className="min-w-0 font-mono font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            Showing{" "}
+            <strong className="font-bold text-[var(--al-on-surface)]">
+              {visibleItems.length}
+            </strong>{" "}
+            of{" "}
+            <strong className="font-bold text-[var(--al-on-surface)]">
+              {displayedItems.length}
+            </strong>
+          </span>
+
+          <button
+            type="button"
+            data-testid="signals-toggle-all-cards"
+            aria-expanded={effectiveShowAll}
+            data-expanded={effectiveShowAll ? "true" : "false"}
+            onClick={() => {
+              playDeskSound("tick");
+              setExpandedForFilter((prev) =>
+                prev === filterSignature ? null : filterSignature,
+              );
+            }}
+            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+          >
+            <span>
+              {effectiveShowAll
+                ? `Show top ${DEFAULT_VISIBLE_SIGNALS}`
+                : `Show all ${displayedItems.length} cards`}
+            </span>
+          </button>
+        </div>
+      ) : null}
+
       <SignalQuickInspectDrawer
         card={inspectedCard}
         index={inspectedIndex}
-        total={displayedItems.length}
+        total={visibleItems.length}
         deskSplit={
           inspectedCard
             ? deskSplitByTicker.get(inspectedCard.ticker.trim().toUpperCase())
@@ -2876,7 +2928,7 @@ export default function SignalsPage() {
       {!isLoading && displayedItems.length === 0 && (
         <EmptyState
           title="No signal cards match this filter"
-          detail="Run the Decision Desk board or clear the filter to review previous evidence."
+          detail="Run Decision Desk or clear filters."
           action={
             hasFilters ? (
               <button

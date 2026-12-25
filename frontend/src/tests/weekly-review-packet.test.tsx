@@ -1838,6 +1838,7 @@ describe("ProfilePage mounts WeeklyReviewPacketCard cleanly between DisciplineHe
       </QueryClientProvider>,
     );
 
+    fireEvent.click(await screen.findByTestId("profile-tab-journal"));
     const heatmap = await screen.findByTestId("discipline-heatmap-card");
     const packet = await screen.findByTestId("weekly-review-packet-card");
     const journal = await screen.findByTestId("trade-journal-panel");

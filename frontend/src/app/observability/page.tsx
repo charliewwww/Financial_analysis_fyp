@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
@@ -22,7 +22,8 @@ import {
   Target,
 } from "lucide-react";
 
-import { downloadObservabilityCsv, fetchObservability, type ObservabilitySummary } from "@/lib/api";
+import * as api from "@/lib/api";
+import type { ObservabilitySummary } from "@/lib/api";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
@@ -37,11 +38,21 @@ import {
   type PipelineSlaForecast,
 } from "@/lib/observability-diagnosis";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { cn } from "@/lib/utils";
 import { ErrorState } from "@/components/StateMessage";
 import { HubSubNav } from "@/components/HubSubNav";
+import { PipelineTrustBar } from "@/components/PipelineTrustBar";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { SYSTEM_SUB_NAV } from "@/lib/hub-nav";
 import { Skeleton } from "@/components/ui/skeleton";
+
+function hasApiExport(name: keyof typeof api): boolean {
+  try {
+    return typeof api[name] === "function";
+  } catch {
+    return false;
+  }
+}
 
 const STAGE_TOKEN_COLORS = [
   "#b8860b", // Signature warm gold
@@ -386,7 +397,7 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
     sub:
       data.refetch_count > 0
         ? `${data.refetch_count.toLocaleString("en-US")} refetch${data.refetch_count === 1 ? "" : "es"} recorded`
-        : "Tracked pipeline executions",
+        : "Tracked pipeline runs",
     progressPct: Math.min(100, (runs / 20) * 100),
     barColor: runs >= 10 ? "var(--al-gold)" : runs > 0 ? "var(--al-on-surface-muted)" : "var(--al-outline)",
     pillLabel: runs >= 10 ? "Active sample" : runs > 0 ? "Warming up" : "No runs",
@@ -402,7 +413,7 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
   const refetchGauge: HealthGaugeProps = {
     label: "Refetch rate",
     value: refetchRate == null ? "—" : `${refetchPct.toFixed(0)}%`,
-    sub: refetchRate == null ? "Awaiting completed runs" : "Target ≤ 15% evidence retries",
+    sub: refetchRate == null ? "Awaiting runs" : "Target ≤ 15% retries",
     progressPct: refetchRate == null ? 0 : Math.min(100, Math.max(refetchPct > 0 ? 4 : 0, refetchPct)),
     barColor:
       refetchRate == null
@@ -440,8 +451,8 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
     value: num(articles),
     sub:
       data.avg_retrieval_hits != null
-        ? `Avg ${num(data.avg_retrieval_hits)} retrieval hits / run`
-        : "News & filing breadth per card",
+        ? `Avg ${num(data.avg_retrieval_hits)} hits / run`
+        : "Sources per card",
     progressPct: articles == null ? 0 : Math.min(100, (articles / 10) * 100),
     barColor:
       articles == null
@@ -472,7 +483,7 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
   const precisionGauge: HealthGaugeProps = {
     label: "Same-ticker precision",
     value: precision == null ? "—" : `${precisionPct.toFixed(0)}%`,
-    sub: precision == null ? "Awaiting retrieval telemetry" : "Target ≥ 80% direct ticker match",
+    sub: precision == null ? "Awaiting retrieval" : "Target ≥ 80% direct match",
     progressPct: precision == null ? 0 : precisionPct,
     barColor:
       precision == null
@@ -550,10 +561,13 @@ function HorizonAccuracySection({
   }, [accuracy]);
 
   return (
-    <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
+    <section
+      data-testid="obs-horizon-accuracy-section"
+      className="min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="al-eyebrow">Calibration Check</div>
+          <div className="al-eyebrow">Calibration</div>
           <h2 className="mt-1 text-lg">Accuracy by horizon</h2>
         </div>
         <Target className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
@@ -561,7 +575,7 @@ function HorizonAccuracySection({
 
       {accuracy.length === 0 ? (
         <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-          No scored calls yet. Medium and long stay pending until their window closes.
+          No scored calls yet — windows pending.
         </p>
       ) : null}
 
@@ -670,7 +684,7 @@ function HorizonAccuracySection({
                   className="mt-auto border-t pt-2 text-[11px]"
                   style={{ borderColor: "var(--al-outline)", color: "var(--al-on-surface-muted)" }}
                 >
-                  Awaiting matured closes for this horizon.
+                  Awaiting window close.
                 </div>
               )}
             </article>
@@ -682,8 +696,10 @@ function HorizonAccuracySection({
 }
 
 export default function ObservabilityPage() {
+  const queryClient = useQueryClient();
   const [hoveredTokenStage, setHoveredTokenStage] = useState<string | null>(null);
   const [showFastStages, setShowFastStages] = useState(false);
+  const [showDeepTelemetry, setShowDeepTelemetry] = useState(false);
   const [stageFilter, setStageFilter] = useState<StageFilterMode>("all");
   const [stageSort, setStageSort] = useState<StageSortMode>("order");
   const [slaTargetSeconds, setSlaTargetSeconds] = useState<number>(DEFAULT_SLA_TARGET_SECONDS);
@@ -693,6 +709,9 @@ export default function ObservabilityPage() {
   const isMountedRef = useRef(true);
   const diagnosisMagneticProps = useMagneticPointerProps<HTMLElement>();
   const waterfallKpiMagneticProps = useMagneticPointerProps<HTMLDivElement>();
+
+  const canMountPipelineTrustBar =
+    hasApiExport("fetchPipelineTrust") && hasApiExport("fetchPipelineHealth");
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -707,7 +726,7 @@ export default function ObservabilityPage() {
 
   const report = useQuery({
     queryKey: ["observability"],
-    queryFn: fetchObservability,
+    queryFn: () => api.fetchObservability(),
   });
 
   const isExportDisabled = report.isLoading || !report.data;
@@ -1152,9 +1171,8 @@ export default function ObservabilityPage() {
         <div className="min-w-0">
           <div className="al-eyebrow">Operator</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Observability</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Stage time, cost, failures, news and retrieval quality, and accuracy by horizon.
-            This is an operations view, not financial advice.
+          <p className="mt-1.5 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+            Live pipeline health, stage latency, and retrieval telemetry.
           </p>
         </div>
 
@@ -1165,6 +1183,10 @@ export default function ObservabilityPage() {
             onClick={() => {
               playDeskSound("tick");
               void report.refetch();
+              if (canMountPipelineTrustBar) {
+                void queryClient.invalidateQueries({ queryKey: ["pipeline-trust"] });
+                void queryClient.invalidateQueries({ queryKey: ["pipeline-health"] });
+              }
             }}
             disabled={report.isFetching}
             title="Refresh pipeline telemetry"
@@ -1178,19 +1200,32 @@ export default function ObservabilityPage() {
           </button>
           <button
             type="button"
-            className="al-chip-btn max-w-full whitespace-normal text-left sm:whitespace-nowrap print:hidden"
-            onClick={() => downloadObservabilityCsv("/observability/stage-metrics.csv", "run_stage_metrics.csv")}
+            data-testid="observability-stage-csv-btn"
+            aria-label="Export stage metrics CSV"
+            title="Export stage metrics CSV"
+            className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden"
+            onClick={() =>
+              api.downloadObservabilityCsv(
+                "/observability/stage-metrics.csv",
+                "run_stage_metrics.csv",
+              )
+            }
           >
-            <Download className="size-3.5 shrink-0" aria-hidden />
-            Export stage metrics CSV
+            <Download className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Stage CSV</span>
           </button>
           <button
             type="button"
-            className="al-chip-btn max-w-full whitespace-normal text-left sm:whitespace-nowrap print:hidden"
-            onClick={() => downloadObservabilityCsv("/observability/run-stats.csv", "run_stats.csv")}
+            data-testid="observability-runs-csv-btn"
+            aria-label="Export run stats CSV"
+            title="Export run stats CSV"
+            className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden"
+            onClick={() =>
+              api.downloadObservabilityCsv("/observability/run-stats.csv", "run_stats.csv")
+            }
           >
-            <Download className="size-3.5 shrink-0" aria-hidden />
-            Export run stats CSV
+            <Download className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Run Stats CSV</span>
           </button>
           <button
             type="button"
@@ -1233,14 +1268,20 @@ export default function ObservabilityPage() {
         </div>
       </header>
 
+      {/* Live Pipeline Trust Command Center (Above the Fold) */}
+      {canMountPipelineTrustBar ? <PipelineTrustBar /> : null}
+
       {data.empty ? (
-        <p className="rounded-xl border border-border px-3.5 py-2.5 text-sm">
-          No stage metrics yet. They appear after the next finished run.
+        <p
+          data-testid="observability-empty-notice"
+          className="rounded-xl border border-[var(--al-outline)] bg-white px-3.5 py-2.5 text-sm text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]"
+        >
+          No stage metrics yet — awaiting next run.
         </p>
       ) : null}
 
       {/* Retrieval Quality Health Gauges */}
-      <section aria-label="Retrieval quality health gauges" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <section aria-label="Retrieval quality health gauges" className="grid min-w-0 max-w-full gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {healthGauges.map((gauge) => (
           <HealthGaugeCard key={gauge.label} {...gauge} />
         ))}
@@ -1271,12 +1312,24 @@ export default function ObservabilityPage() {
                   />
                   Pipeline Bottleneck Diagnosis
                 </span>
+                {totalAvgDuration > 0 ? (
+                  <Pill variant="gray" className="normal-case tabular-nums">
+                    {formatStageDuration(totalAvgDuration)} total · {stages.length}{" "}
+                    {stages.length === 1 ? "stage" : "stages"}
+                  </Pill>
+                ) : null}
                 {diagnosis.slotWaitSharePct !== null ? (
                   <Pill
                     variant={diagnosis.slotWaitSharePct >= 30 ? "amber" : "gray"}
                     className="normal-case tabular-nums"
                   >
                     {diagnosis.slotWaitSharePct}% slot wait
+                  </Pill>
+                ) : null}
+                {totalFailures > 0 ? (
+                  <Pill variant="red" className="normal-case tabular-nums">
+                    {totalFailures.toLocaleString("en-US")}{" "}
+                    {totalFailures === 1 ? "failure" : "failures"}
                   </Pill>
                 ) : null}
               </div>
@@ -1309,33 +1362,99 @@ export default function ObservabilityPage() {
         </section>
       ) : null}
 
-      {/* Interactive Pipeline SLA Latency Budget & Throughput Forecaster */}
-      {stages.length > 0 ? (
-        <section
-          data-testid="observability-sla-budget-card"
-          aria-label="Pipeline SLA latency budget and throughput forecaster"
-          className="min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 shadow-xs space-y-4"
+      {/* Progressive Disclosure: Deep Telemetry, SLA Planner & Horizon Accuracy */}
+      <section
+        data-testid="obs-deep-telemetry-section"
+        aria-label="Deep telemetry and SLA planner"
+        className="min-w-0 max-w-full space-y-5"
+      >
+        <button
+          type="button"
+          data-testid="obs-deep-telemetry-toggle"
+          aria-expanded={showDeepTelemetry}
+          aria-controls="obs-deep-telemetry-content"
+          onClick={() => {
+            playDeskSound("tick");
+            setShowDeepTelemetry((prev) => !prev);
+          }}
+          className={cn(
+            "al-print-hide print:hidden flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 rounded-[var(--al-radius-card)] border bg-white px-4 py-3 text-left shadow-[var(--al-shadow-premium)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]",
+            showDeepTelemetry
+              ? "border-[var(--al-gold)]"
+              : "border-[var(--al-outline)] hover:border-[var(--al-gold)]/55",
+          )}
         >
-          <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="min-w-0 space-y-1">
-              <div className="al-eyebrow inline-flex items-center gap-1.5">
-                <Gauge
-                  className="size-3.5 shrink-0"
-                  style={{ color: "var(--al-gold)" }}
-                  aria-hidden="true"
-                />
-                <span>SLA Latency Budget &amp; Throughput Forecaster</span>
-              </div>
-              <h2 className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
-                Target End-to-End Board SLA
-              </h2>
-              <p
-                className="text-xs leading-5"
-                style={{ color: "var(--al-on-surface-muted)" }}
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <Layers
+              className="size-4 shrink-0 text-[var(--al-gold)]"
+              aria-hidden="true"
+            />
+            <span className="text-sm font-bold tracking-tight text-[var(--al-on-surface)]">
+              Deep Telemetry &amp; SLA Planner
+            </span>
+            <span
+              data-testid="obs-deep-telemetry-summary"
+              className="min-w-0 text-xs font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+            >
+              {stages.length > 0
+                ? `SLA Planner · ${stages.length} ${stages.length === 1 ? "Stage" : "Stages"} · Token Share · Horizon Accuracy`
+                : "SLA Planner · Stage Waterfall · Horizon Accuracy"}
+            </span>
+          </span>
+
+          <span
+            data-testid="obs-deep-telemetry-badge"
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors",
+              showDeepTelemetry
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] dark:bg-[#1e293b] dark:text-slate-200",
+            )}
+          >
+            <span>{showDeepTelemetry ? "Hide" : "Expand"}</span>
+            <ChevronDown
+              className={cn(
+                "size-3.5 shrink-0 transition-transform duration-150",
+                showDeepTelemetry && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+
+        {showDeepTelemetry ? (
+          <div
+            id="obs-deep-telemetry-content"
+            data-testid="obs-deep-telemetry-content"
+            className="min-w-0 max-w-full space-y-6"
+          >
+            {/* Interactive Pipeline SLA Latency Budget & Throughput Forecaster */}
+            {stages.length > 0 ? (
+              <section
+                data-testid="observability-sla-budget-card"
+                aria-label="Pipeline SLA latency budget and throughput forecaster"
+                className="min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 shadow-xs space-y-4"
               >
-                Benchmark average multi-agent pipeline duration against cloud or zero-key local Ollama latency targets.
-              </p>
-            </div>
+                <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 space-y-1">
+                    <div className="al-eyebrow inline-flex items-center gap-1.5">
+                      <Gauge
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>SLA Latency Budget</span>
+                    </div>
+                    <h2 className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
+                      Target End-to-End Board SLA
+                    </h2>
+                    <p
+                      className="text-xs leading-5"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Benchmark pipeline latency against cloud or local SLA.
+                    </p>
+                  </div>
 
             <div
               data-testid="obs-sla-status-pill"
@@ -1558,7 +1677,7 @@ export default function ObservabilityPage() {
                 className="text-[11px] leading-4 tabular-nums"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                Estimated hourly board capacity · SLA target pace ~{targetPaceBoardsPerHour.toLocaleString("en-US")}/hr
+                Target pace ~{targetPaceBoardsPerHour.toLocaleString("en-US")}/hr
               </div>
             </div>
 
@@ -1582,8 +1701,8 @@ export default function ObservabilityPage() {
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
                 {slaForecast.slowestStageLabel
-                  ? `${formatStageDuration(slaForecast.slowestStageSeconds)} avg stage runtime`
-                  : "Awaiting positive stage duration"}
+                  ? `${formatStageDuration(slaForecast.slowestStageSeconds)} avg`
+                  : "Awaiting stage timing"}
               </div>
             </div>
           </div>
@@ -1591,7 +1710,7 @@ export default function ObservabilityPage() {
       ) : null}
 
       {/* Pipeline Latency Waterfall + Stacked Token Distribution */}
-      <section className="min-w-0 space-y-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
+      <section className="min-w-0 max-w-full space-y-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0">
             <div className="al-eyebrow flex items-center gap-1.5">
@@ -1600,7 +1719,7 @@ export default function ObservabilityPage() {
             </div>
             <h2 className="mt-1 text-lg sm:text-xl">Stage time and cost</h2>
             <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-              Latency bars scale to the slowest stage; amber leading overlay highlights queue slot wait.
+              Stage duration vs slowest; amber shows slot wait.
             </p>
           </div>
 
@@ -1841,13 +1960,13 @@ export default function ObservabilityPage() {
               >
                 <div className="min-w-0 space-y-0.5">
                   <p className="text-sm font-bold text-[var(--al-on-surface)]">
-                    No pipeline stages match the active filter
+                    No matching stages
                   </p>
                   <p
                     className="text-xs leading-5"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    Switch filter chips or reset to restore the full pipeline waterfall.
+                    Switch filters or reset stage view.
                   </p>
                 </div>
                 <button
@@ -1895,7 +2014,7 @@ export default function ObservabilityPage() {
 
               {activeTokenStages.length === 0 ? (
                 <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                  No token usage recorded across pipeline stages yet.
+                  No stage token usage recorded.
                 </p>
               ) : (
                 <>
@@ -1986,6 +2105,9 @@ export default function ObservabilityPage() {
 
       {/* Horizon Accuracy Cards */}
       <HorizonAccuracySection accuracy={data.accuracy} />
+          </div>
+        ) : null}
+      </section>
     </div>
   );
 }

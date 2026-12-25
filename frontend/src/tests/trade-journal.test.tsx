@@ -3487,6 +3487,7 @@ describe("ProfilePage TradeJournalPanel mount", () => {
       </QueryClientProvider>,
     );
 
+    fireEvent.click(await screen.findByTestId("profile-tab-journal"));
     const panel = await screen.findByTestId("trade-journal-panel");
     expect(panel).toHaveAttribute("id", "trade-journal");
     await waitFor(() => {

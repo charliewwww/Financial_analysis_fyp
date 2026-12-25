@@ -652,20 +652,19 @@ describe("ProfilePage mount verification & Next.js 16 export compliance", () => 
       </QueryClientProvider>,
     );
 
-    const journal = await screen.findByTestId("trade-journal-panel");
+    // Switch to Journal & Streaks tab to verify TradeJournalPanel mounts cleanly
+    fireEvent.click(await screen.findByTestId("profile-tab-journal"));
+    expect(await screen.findByTestId("trade-journal-panel")).toBeInTheDocument();
+
+    // Switch to Notes & Backup tab to verify ProfileNotebookCard directly above WorkspaceBackupCard
+    fireEvent.click(screen.getByTestId("profile-tab-notes"));
     const notebookCard = await screen.findByTestId("profile-notebook-card");
     const backupCard = await screen.findByTestId("workspace-backup-card");
 
     expect(container.querySelector(".al-glass")).toBeNull();
     expect(notebookCard).toHaveAttribute("id", "private-notebook");
 
-    // Mounted cleanly between TradeJournalPanel and directly above WorkspaceBackupCard
-    expect(
-      Boolean(
-        journal.compareDocumentPosition(notebookCard) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ),
-    ).toBe(true);
+    // Mounted cleanly directly above WorkspaceBackupCard inside Notes & Backup tab
     expect(
       Boolean(
         notebookCard.compareDocumentPosition(backupCard) &

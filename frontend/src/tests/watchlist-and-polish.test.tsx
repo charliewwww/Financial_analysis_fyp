@@ -723,6 +723,7 @@ describe("ProfilePage (US company names & balanced Watchlist grid)", () => {
     const { default: ProfilePage } = await import("@/app/profile/page");
     renderWithProviders(<ProfilePage />);
 
+    fireEvent.click(await screen.findByTestId("profile-tab-notes"));
     const grid = await screen.findByTestId("watchlist-strip-grid");
     expect(grid.className).toContain("grid");
     expect(grid.className).toContain("grid-cols-1");

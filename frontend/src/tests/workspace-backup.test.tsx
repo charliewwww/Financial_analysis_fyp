@@ -989,16 +989,14 @@ describe("ProfilePage integration & Next.js 16 export compliance", () => {
       </QueryClientProvider>,
     );
 
-    const journal = await screen.findByTestId("trade-journal-panel");
+    fireEvent.click(await screen.findByTestId("profile-tab-journal"));
+    expect(await screen.findByTestId("trade-journal-panel")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("profile-tab-notes"));
     const backupCard = await screen.findByTestId("workspace-backup-card");
 
     expect(container.querySelector(".al-glass")).toBeNull();
-    expect(
-      Boolean(
-        journal.compareDocumentPosition(backupCard) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ),
-    ).toBe(true);
+    expect(backupCard).toBeInTheDocument();
   });
 });
 

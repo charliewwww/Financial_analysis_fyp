@@ -28,6 +28,14 @@ function renderWithQueryClient(ui: React.ReactElement) {
   return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
 }
 
+async function expandDeepTelemetry() {
+  const toggle = await screen.findByTestId("obs-deep-telemetry-toggle");
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(toggle);
+  }
+  return toggle;
+}
+
 function makeSummary(
   stages: ObservabilitySummary["stages"],
   overrides: Partial<ObservabilitySummary> = {},
@@ -109,6 +117,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
   it("2. renders obs-sla-custom-group directly below presets inside observability-sla-budget-card with label, numeric input attributes, and s suffix adornment", async () => {
     renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
 
     const card = await screen.findByTestId("observability-sla-budget-card");
     const presetGroup = within(card).getByRole("group", {
@@ -139,6 +148,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
   it("3. syncs custom input to initial 60s preset, hides custom badge & reset button on standard preset, and omits card when stages are empty", async () => {
     const { unmount } = renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
 
     const card = await screen.findByTestId("observability-sla-budget-card");
     const input = within(card).getByTestId("obs-sla-custom-input") as HTMLInputElement;
@@ -152,6 +162,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     mockFetchObservability.mockResolvedValueOnce(makeSummary([]));
     renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     await screen.findByText("No stages recorded.");
     expect(screen.queryByTestId("observability-sla-budget-card")).not.toBeInTheDocument();
     expect(screen.queryByTestId("obs-sla-custom-input")).not.toBeInTheDocument();
@@ -162,6 +173,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       const card = await screen.findByTestId("observability-sla-budget-card");
       const input = within(card).getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -201,6 +213,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -230,6 +243,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -261,6 +275,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -288,6 +303,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -318,6 +334,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -347,6 +364,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -376,6 +394,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -409,6 +428,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -430,6 +450,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
   it("13. typing a standard preset value (120 or 30) into the custom input activates that preset and hides custom badge/reset", async () => {
     renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     await screen.findByTestId("observability-sla-budget-card");
     const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -452,6 +473,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -484,6 +506,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -518,6 +541,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
       const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
       const copyBtn = screen.getByTestId("observability-copy-brief-btn");
@@ -563,6 +587,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
   it("17. applies high-contrast brushed-gold Light/Dark styling to active custom badge & input, zero .al-chip-btn, zero duplicate checkmarks", async () => {
     renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     await screen.findByTestId("observability-sla-budget-card");
     const input = screen.getByTestId("obs-sla-custom-input") as HTMLInputElement;
 
@@ -589,6 +614,7 @@ describe("Cycle 176C: ObservabilityPage Interactive Custom SLA Target Input (10s
 
   it("18. enforces zero .al-glass, zero backdrop-blur, print:hidden, mobile-safe flex-wrap containers, and zero setState in useEffect", async () => {
     const { container } = renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     const card = await screen.findByTestId("observability-sla-budget-card");
     const customGroup = within(card).getByTestId("obs-sla-custom-group");
 

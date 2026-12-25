@@ -32,6 +32,14 @@ function renderWithQueryClient(ui: React.ReactElement) {
   return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
 }
 
+async function expandDeepTelemetry() {
+  const toggle = await screen.findByTestId("obs-deep-telemetry-toggle");
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(toggle);
+  }
+  return toggle;
+}
+
 function makeSummary(
   stages: ObservabilitySummary["stages"],
   overrides: Partial<ObservabilitySummary> = {},
@@ -265,6 +273,7 @@ describe("ObservabilityPage bottleneck diagnosis banner & sub-100ms collapse", (
   it("collapses sub-100ms 0.0s · 0 errors stages by default, keeps 0.0s stages with errors visible, and expands/collapses cleanly", async () => {
     renderWithQueryClient(<ObservabilityPage />);
 
+    await expandDeepTelemetry();
     const primaryList = await screen.findByTestId("obs-primary-stages-list");
 
     // Primary stages stay visible, including 0.0s stage with errors > 0
@@ -306,6 +315,7 @@ describe("ObservabilityPage bottleneck diagnosis banner & sub-100ms collapse", (
     mockFetchObservability.mockResolvedValue(makeSummary([]));
     renderWithQueryClient(<ObservabilityPage />);
 
+    await expandDeepTelemetry();
     await screen.findByText("No stages recorded.");
     expect(screen.queryByTestId("observability-bottleneck-banner")).not.toBeInTheDocument();
     expect(screen.queryByTestId("obs-toggle-fast-stages")).not.toBeInTheDocument();
@@ -449,6 +459,7 @@ describe("ObservabilityPage Copy Telemetry Brief, Print / PDF & print masthead",
     try {
       const { unmount } = renderWithQueryClient(<ObservabilityPage />);
 
+      await expandDeepTelemetry();
       await screen.findByText("No stages recorded.");
 
       const masthead = screen.getByTestId("observability-print-masthead");
@@ -590,6 +601,7 @@ describe("Cycle 78B: ObservabilityPage zero-glass craft, magnetic specular hover
       expect(mockFetchObservability.mock.calls.length).toBeGreaterThan(callsBeforeRefresh);
 
       // Sub-100ms stage filter toggle fires opt-in playDeskSound("tick")
+      await expandDeepTelemetry();
       soundSpy.mockClear();
       fireEvent.click(screen.getByTestId("obs-toggle-fast-stages"));
       expect(soundSpy).toHaveBeenCalledWith("tick");
@@ -757,6 +769,7 @@ describe("Cycle 104C: Pipeline SLA Latency Budget & Throughput Forecaster", () =
   it("mounts observability-sla-budget-card with default 60s SLA KPIs and omits it when stages are empty", async () => {
     const { unmount } = renderWithQueryClient(<ObservabilityPage />);
 
+    await expandDeepTelemetry();
     const card = await screen.findByTestId("observability-sla-budget-card");
     expect(card).toBeInTheDocument();
 
@@ -787,6 +800,7 @@ describe("Cycle 104C: Pipeline SLA Latency Budget & Throughput Forecaster", () =
     // Omit card cleanly when stages is empty
     mockFetchObservability.mockResolvedValue(makeSummary([]));
     renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     await screen.findByText("No stages recorded.");
     expect(screen.queryByTestId("observability-sla-budget-card")).not.toBeInTheDocument();
   });
@@ -797,6 +811,7 @@ describe("Cycle 104C: Pipeline SLA Latency Budget & Throughput Forecaster", () =
     try {
       renderWithQueryClient(<ObservabilityPage />);
 
+      await expandDeepTelemetry();
       const card = await screen.findByTestId("observability-sla-budget-card");
       const btn30 = screen.getByTestId("obs-sla-target-30");
       const btn60 = screen.getByTestId("obs-sla-target-60");
@@ -874,6 +889,7 @@ describe("Cycle 104C: Pipeline SLA Latency Budget & Throughput Forecaster", () =
 
     renderWithQueryClient(<ObservabilityPage />);
 
+    await expandDeepTelemetry();
     const card = await screen.findByTestId("observability-sla-budget-card");
     const statusPill = screen.getByTestId("obs-sla-status-pill");
 
@@ -894,6 +910,7 @@ describe("Cycle 104C: Pipeline SLA Latency Budget & Throughput Forecaster", () =
     expect(typeof observabilityModule.default).toBe("function");
 
     const { container } = renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     const card = await screen.findByTestId("observability-sla-budget-card");
 
     // Solid opaque museum-editorial surface: zero .al-glass, zero backdrop-blur
@@ -948,6 +965,7 @@ describe("Cycle 118C: SLA-enriched telemetry brief & waterfall stage focus filte
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
 
       const copyBtn = screen.getByTestId("observability-copy-brief-btn");
@@ -1042,6 +1060,7 @@ describe("Cycle 118C: SLA-enriched telemetry brief & waterfall stage focus filte
       );
 
       const { unmount } = renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("observability-sla-budget-card");
 
       await act(async () => {
@@ -1062,6 +1081,7 @@ describe("Cycle 118C: SLA-enriched telemetry brief & waterfall stage focus filte
       // Empty stages -> no SLA Forecast table emitted
       mockFetchObservability.mockResolvedValueOnce(makeSummary([]));
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByText("No stages recorded.");
 
       await act(async () => {
@@ -1080,6 +1100,7 @@ describe("Cycle 118C: SLA-enriched telemetry brief & waterfall stage focus filte
   it("renders filter chips with exact counts (All, LLM Only, Slow >=5s, With Errors) and filters waterfall rows while preserving original stage numbers", async () => {
     renderWithQueryClient(<ObservabilityPage />);
 
+    await expandDeepTelemetry();
     const controls = await screen.findByTestId("obs-stage-controls");
     const filterGroup = within(controls).getByRole("group", {
       name: "Filter pipeline stages",
@@ -1160,6 +1181,7 @@ describe("Cycle 118C: SLA-enriched telemetry brief & waterfall stage focus filte
       .mockResolvedValueOnce(zeroErrorSummary);
 
     const { unmount } = renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     const errBtn = await screen.findByTestId("obs-stage-filter-errors");
     fireEvent.click(errBtn);
     expect(errBtn).toHaveAttribute("aria-pressed", "true");
@@ -1179,6 +1201,7 @@ describe("Cycle 118C: SLA-enriched telemetry brief & waterfall stage focus filte
     // Empty stages -> omit obs-stage-controls completely
     mockFetchObservability.mockResolvedValueOnce(makeSummary([]));
     renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     await screen.findByText("No stages recorded.");
     expect(screen.queryByTestId("obs-stage-controls")).not.toBeInTheDocument();
   });
@@ -1208,6 +1231,7 @@ describe("Cycle 118C: SLA-enriched telemetry brief & waterfall stage focus filte
     );
 
     renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     const slowBtn = await screen.findByTestId("obs-stage-filter-slow");
     expect(slowBtn).toHaveTextContent("Slow ≥5s (0)");
     expect(screen.getByTestId("obs-stage-filter-llm")).toHaveTextContent("LLM Only (0)");
@@ -1291,6 +1315,7 @@ describe("Cycle 118C: SLA-enriched telemetry brief & waterfall stage focus filte
     );
 
     renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     await screen.findByTestId("obs-stage-controls");
 
     // Default Pipeline Order + All keeps rag_query collapsed behind obs-toggle-fast-stages
@@ -1374,6 +1399,7 @@ describe("Cycle 118C: SLA-enriched telemetry brief & waterfall stage focus filte
 
     try {
       renderWithQueryClient(<ObservabilityPage />);
+      await expandDeepTelemetry();
       await screen.findByTestId("obs-stage-controls");
 
       const clickTargets = [
@@ -1403,6 +1429,7 @@ describe("Cycle 118C: SLA-enriched telemetry brief & waterfall stage focus filte
     expect(typeof observabilityModule.default).toBe("function");
 
     const { container } = renderWithQueryClient(<ObservabilityPage />);
+    await expandDeepTelemetry();
     const controls = await screen.findByTestId("obs-stage-controls");
 
     // print:hidden & solid editorial surface (zero .al-glass, zero backdrop-blur)

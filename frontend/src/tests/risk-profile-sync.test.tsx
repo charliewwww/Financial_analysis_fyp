@@ -474,14 +474,12 @@ describe("PersonalRiskDefaultsCard", () => {
     );
 
     const riskCard = await screen.findByTestId("personal-risk-defaults-card");
-    const heatmapCard = screen.getByTestId("discipline-heatmap-card");
+    expect(riskCard).toBeInTheDocument();
 
-    expect(
-      Boolean(
-        riskCard.compareDocumentPosition(heatmapCard) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ),
-    ).toBe(true);
+    // DisciplineHeatmapCard mounts inside the Journal & Streaks tab
+    fireEvent.click(screen.getByTestId("profile-tab-journal"));
+    const heatmapCard = await screen.findByTestId("discipline-heatmap-card");
+    expect(heatmapCard).toBeInTheDocument();
   });
 });
 

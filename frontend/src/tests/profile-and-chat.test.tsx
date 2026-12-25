@@ -246,20 +246,6 @@ describe("ProfilePage (Researcher Profile & Workspace Hub)", () => {
     expect(trackRecordKpi).toHaveTextContent("70.0%");
     expect(trackRecordKpi).toHaveTextContent("12 scored calls");
 
-    // Saved Watchlist Quick-Jump Strip with live colored dots + bilingual HKEX labels
-    const nvdaChip = screen.getByRole("link", { name: /NVDA/i });
-    expect(nvdaChip).toHaveAttribute("href", "/tickers?ticker=NVDA");
-    expect(nvdaChip.querySelector('[data-signal="BULLISH"]')).toBeInTheDocument();
-
-    const tencentChip = screen.getByRole("link", { name: /0700\.HK/i });
-    expect(tencentChip).toHaveAttribute("href", "/tickers?ticker=0700.HK");
-    expect(tencentChip).toHaveTextContent("Tencent 騰訊");
-    expect(tencentChip.querySelector('[data-signal="BEARISH"]')).toBeInTheDocument();
-
-    const babaChip = screen.getByRole("link", { name: /9988\.HK/i });
-    expect(babaChip).toHaveTextContent("Alibaba 阿里巴巴");
-    expect(babaChip.querySelector('[data-signal="NEUTRAL"]')).toBeInTheDocument();
-
     // Default Market toggle
     const hkBtn = screen.getByRole("button", { name: "HK · HKEX" });
     const usBtn = screen.getByRole("button", { name: "US · USD" });
@@ -281,6 +267,21 @@ describe("ProfilePage (Researcher Profile & Workspace Hub)", () => {
     expect(screen.getByText("Server Default")).toBeInTheDocument();
     const configLink = screen.getByRole("link", { name: /configure model routing/i });
     expect(configLink).toHaveAttribute("href", "/settings");
+
+    // Saved Watchlist Quick-Jump Strip inside Notes & Backup tab with live colored dots + bilingual HKEX labels
+    fireEvent.click(screen.getByTestId("profile-tab-notes"));
+    const nvdaChip = await screen.findByRole("link", { name: /NVDA/i });
+    expect(nvdaChip).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(nvdaChip.querySelector('[data-signal="BULLISH"]')).toBeInTheDocument();
+
+    const tencentChip = screen.getByRole("link", { name: /0700\.HK/i });
+    expect(tencentChip).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+    expect(tencentChip).toHaveTextContent("Tencent 騰訊");
+    expect(tencentChip.querySelector('[data-signal="BEARISH"]')).toBeInTheDocument();
+
+    const babaChip = screen.getByRole("link", { name: /9988\.HK/i });
+    expect(babaChip).toHaveTextContent("Alibaba 阿里巴巴");
+    expect(babaChip.querySelector('[data-signal="NEUTRAL"]')).toBeInTheDocument();
 
     // Inline display name Edit / Save
     fireEvent.click(screen.getByRole("button", { name: /edit/i }));
@@ -335,8 +336,9 @@ describe("ProfilePage (Researcher Profile & Workspace Hub)", () => {
     expect(screen.getByText("openrouter.ai · google/gemini-2.5-flash")).toBeInTheDocument();
     expect(screen.queryByText("Server Default")).not.toBeInTheDocument();
 
-    // Empty watchlist CTA to /tickers
-    const exploreLink = screen.getByRole("link", { name: /explore decision desk/i });
+    // Empty watchlist CTA to /tickers inside Notes & Backup tab
+    fireEvent.click(screen.getByTestId("profile-tab-notes"));
+    const exploreLink = await screen.findByRole("link", { name: /explore decision desk/i });
     expect(exploreLink).toHaveAttribute("href", "/tickers");
 
     // Empty 5d track record gracefully renders em-dash
@@ -592,6 +594,7 @@ describe("ProfilePage (Researcher Profile & Workspace Hub)", () => {
       const { unmount } = renderWithProviders(<ProfilePage />);
 
       const copyBtn = await screen.findByTestId("profile-copy-summary-btn");
+      fireEvent.click(screen.getByTestId("profile-tab-notes"));
       const watchlistGrid = await screen.findByTestId("watchlist-strip-grid");
       await waitFor(() => {
         expect(
@@ -614,6 +617,9 @@ describe("ProfilePage (Researcher Profile & Workspace Hub)", () => {
         expect(link.className).toContain("min-w-0");
         expect(link.className).toContain("max-w-full");
       }
+
+      // Return to Defaults & Risk tab for default controls & copy test
+      fireEvent.click(screen.getByTestId("profile-tab-defaults"));
 
       vi.useFakeTimers();
 

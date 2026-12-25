@@ -1023,6 +1023,9 @@ describe("SignalsPage specialist desk attribution & multi-market triage (Track 2
       const { container } = renderSignalsPage();
       await screen.findAllByTestId("signal-card-desk-badge");
 
+      // Expand default 6-card slice to all 10 cards so --stagger-idx cap at 8 (idx 9 -> 8) is verified
+      fireEvent.click(screen.getByTestId("signals-toggle-all-cards"));
+
       // Every SignalCardItem card carries .al-magnetic-card, solid bg-card, and zero .al-glass
       const cardEls = Array.from(container.querySelectorAll<HTMLElement>('[data-slot="card"]'));
       expect(cardEls).toHaveLength(10);
@@ -1075,6 +1078,9 @@ describe("SignalsPage specialist desk attribution & multi-market triage (Track 2
       fireEvent.click(screen.getByRole("button", { name: /compact/i }));
       await screen.findAllByTestId("signal-row-desk-badge");
       expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Expand default 6-row slice after Latest per ticker reset so 10th row stagger cap is verified
+      fireEvent.click(screen.getByTestId("signals-toggle-all-cards"));
 
       tenCards.forEach((card, idx) => {
         const row = screen.getByTestId(`signal-row-${card.id}`);

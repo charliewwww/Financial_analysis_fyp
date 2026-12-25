@@ -13,8 +13,10 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  Flame,
   Globe,
   Moon,
+  NotebookPen,
   Pencil,
   RotateCcw,
   Scale,
@@ -177,21 +179,101 @@ const COMMUTE_ROUTINE_PRESETS: readonly CommuteRoutinePreset[] = [
     key: "post_us_close",
     shortTime: "08:15 HKT",
     label: "08:15 HKT · Post-US Close Brief",
-    description: "Catch overnight US moves on your morning commute.",
+    description: "Overnight US moves on morning commute.",
   },
   {
     key: "hkex_lunch",
     shortTime: "12:15 HKT",
     label: "12:15 HKT · HKEX Lunch Check",
-    description: "Review morning HKEX setups during midday break.",
+    description: "Morning HKEX setups at midday break.",
   },
   {
     key: "pre_us_open",
     shortTime: "21:00 HKT",
     label: "21:00 HKT · Pre-US Open Plan",
-    description: "Set alerts or limit orders before US cash open.",
+    description: "Alerts and limits before US open.",
   },
 ] as const;
+
+type ProfileWorkspaceTab = "defaults" | "journal" | "notes";
+
+const PROFILE_WORKSPACE_TABS: ReadonlyArray<{
+  id: ProfileWorkspaceTab;
+  label: string;
+  testId: string;
+}> = [
+  {
+    id: "defaults",
+    label: "Defaults & Risk",
+    testId: "profile-tab-defaults",
+  },
+  {
+    id: "journal",
+    label: "Journal & Streaks",
+    testId: "profile-tab-journal",
+  },
+  {
+    id: "notes",
+    label: "Notes & Backup",
+    testId: "profile-tab-notes",
+  },
+] as const;
+
+function resolveProfileTabFromHash(
+  hash: string | null | undefined,
+): ProfileWorkspaceTab | null {
+  const clean = (hash ?? "").trim().replace(/^#/, "").toLowerCase();
+  if (!clean) return null;
+  if (
+    clean === "discipline-heatmap" ||
+    clean === "weekly-review" ||
+    clean === "weekly-review-packet" ||
+    clean === "trade-journal"
+  ) {
+    return "journal";
+  }
+  if (
+    clean === "pinned-ideas" ||
+    clean === "saved-watchlist" ||
+    clean === "private-notebook" ||
+    clean === "workspace-backup"
+  ) {
+    return "notes";
+  }
+  if (
+    clean === "risk-defaults" ||
+    clean === "commuter-defaults" ||
+    clean === "workspace-preferences"
+  ) {
+    return "defaults";
+  }
+  return null;
+}
+
+let locationHashChangeSeq = 0;
+
+function subscribeLocationHash(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleChange = () => {
+    locationHashChangeSeq += 1;
+    onStoreChange();
+  };
+  window.addEventListener("hashchange", handleChange);
+  window.addEventListener("popstate", handleChange);
+  return () => {
+    window.removeEventListener("hashchange", handleChange);
+    window.removeEventListener("popstate", handleChange);
+  };
+}
+
+function getLocationHashSnapshot(): string {
+  if (typeof window === "undefined") return "";
+  return `${locationHashChangeSeq}|${window.location.hash ?? ""}`;
+}
+
+function getLocationHashServerSnapshot(): string {
+  return "";
+}
 
 function isPositiveFinite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -633,6 +715,37 @@ export default function ProfilePage() {
     [rawRoutine],
   );
 
+  const locationHashSnapshot = useSyncExternalStore(
+    subscribeLocationHash,
+    getLocationHashSnapshot,
+    getLocationHashServerSnapshot,
+  );
+
+  const rawLocationHash = useMemo(() => {
+    const sep = locationHashSnapshot.indexOf("|");
+    return sep >= 0 ? locationHashSnapshot.slice(sep + 1) : locationHashSnapshot;
+  }, [locationHashSnapshot]);
+
+  const [manualTabSelection, setManualTabSelection] = useState<{
+    tab: ProfileWorkspaceTab;
+    snapshotAtSelection: string;
+  } | null>(null);
+
+  const hashRequestedTab = resolveProfileTabFromHash(rawLocationHash);
+  const activeTab: ProfileWorkspaceTab =
+    manualTabSelection &&
+    manualTabSelection.snapshotAtSelection === locationHashSnapshot
+      ? manualTabSelection.tab
+      : (hashRequestedTab ?? manualTabSelection?.tab ?? "defaults");
+
+  const tabButtonRefs = useRef<
+    Record<ProfileWorkspaceTab, HTMLButtonElement | null>
+  >({
+    defaults: null,
+    journal: null,
+    notes: null,
+  });
+
   const { reviewedTickers, clearReviewed } = useCommuteReviewed();
   const reviewedCount = reviewedTickers.size;
   const reviewedPreviewList = useMemo(() => {
@@ -718,6 +831,22 @@ export default function ProfilePage() {
       }
     };
   }, []);
+
+  const isProfileReady = !isLoading && !isError && Boolean(profile);
+
+  useEffect(() => {
+    if (!isProfileReady || typeof document === "undefined") return;
+    const targetId = rawLocationHash.trim().replace(/^#/, "");
+    if (!targetId) return;
+    const resolvedId =
+      targetId.toLowerCase() === "weekly-review"
+        ? "weekly-review-packet"
+        : targetId;
+    const targetEl = document.getElementById(resolvedId);
+    if (targetEl && typeof targetEl.scrollIntoView === "function") {
+      targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [isProfileReady, rawLocationHash, activeTab]);
 
   const mutation = useMutation({
     mutationFn: (body: UserUpdateRequest) => updateMe(body),
@@ -855,6 +984,43 @@ export default function ProfilePage() {
     playDeskSound("tick");
   }
 
+  function handleSelectWorkspaceTab(tab: ProfileWorkspaceTab) {
+    if (tab === activeTab) return;
+    setManualTabSelection({
+      tab,
+      snapshotAtSelection: locationHashSnapshot,
+    });
+    playDeskSound("tick");
+  }
+
+  function handleWorkspaceTabKeyDown(
+    event: React.KeyboardEvent<HTMLDivElement>,
+  ) {
+    const currentIdx = PROFILE_WORKSPACE_TABS.findIndex(
+      (tab) => tab.id === activeTab,
+    );
+    if (currentIdx === -1) return;
+
+    let nextIdx: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIdx = (currentIdx + 1) % PROFILE_WORKSPACE_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIdx =
+        (currentIdx - 1 + PROFILE_WORKSPACE_TABS.length) %
+        PROFILE_WORKSPACE_TABS.length;
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = PROFILE_WORKSPACE_TABS.length - 1;
+    }
+
+    if (nextIdx === null) return;
+    event.preventDefault();
+    const nextTab = PROFILE_WORKSPACE_TABS[nextIdx];
+    handleSelectWorkspaceTab(nextTab.id);
+    tabButtonRefs.current[nextTab.id]?.focus();
+  }
+
   async function handleCopyProfile() {
     const markdown = buildWorkspaceProfileMarkdown({
       market,
@@ -898,8 +1064,7 @@ export default function ProfilePage() {
         <div className="al-eyebrow">Researcher workspace</div>
         <h1 className="text-2xl sm:text-3xl">Profile &amp; Workspace Hub</h1>
         <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-          Identity, live desk snapshot, commuter routine &amp; trade-plan defaults, and
-          environment preferences.
+          Identity, risk defaults, journal, and workspace backup.
         </p>
       </header>
 
@@ -907,7 +1072,7 @@ export default function ProfilePage() {
       <section
         aria-label="Researcher identity"
         {...magneticIdentityProps}
-        className="al-magnetic-card relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
+        className="al-magnetic-card relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
       >
         <span
           aria-hidden
@@ -1132,10 +1297,10 @@ export default function ProfilePage() {
           </div>
           <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
             {watchlistQuery.isLoading
-              ? "Loading saved tickers…"
+              ? "Loading…"
               : watchlist.length === 1
-                ? "1 pinned ticker · Open list"
-                : `${watchlist.length} pinned tickers · Open list`}
+                ? "1 pinned · Open list"
+                : `${watchlist.length} pinned · Open list`}
           </div>
         </Link>
 
@@ -1162,10 +1327,10 @@ export default function ProfilePage() {
           </div>
           <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
             {agentsQuery.isLoading
-              ? "Loading analyst desks…"
+              ? "Loading…"
               : customAgentCount > 0
                 ? `${builtinAgentCount} core · ${customAgentCount} custom`
-                : `${agents.length} active research desks`}
+                : `${agents.length} active desks`}
           </div>
         </Link>
 
@@ -1192,657 +1357,724 @@ export default function ProfilePage() {
           </div>
           <div className="truncate text-xs tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
             {perfQuery.isLoading
-              ? "Loading 5d accuracy…"
+              ? "Loading…"
               : scoredCalls > 0
-                ? `${scoredCalls} scored ${scoredCalls === 1 ? "call" : "calls"} · 5d horizon`
-                : "No scored 5d calls yet"}
+                ? `${scoredCalls} scored ${scoredCalls === 1 ? "call" : "calls"}`
+                : "No scored calls yet"}
           </div>
         </Link>
       </section>
 
-      {/* 3. Unified Commuter & Trade-Plan Defaults Control Center */}
-      <section
-        data-testid="profile-commuter-defaults"
-        aria-label="Commuter and trade-plan defaults"
-        className="min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
+      {/* 3-Tab Profile Workspace Hub Navigation */}
+      <div
+        data-testid="profile-workspace-tabs"
+        role="tablist"
+        aria-label="Profile workspace sections"
+        onKeyDown={handleWorkspaceTabKeyDown}
+        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-1.5 shadow-[var(--al-shadow-premium)]"
       >
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-2.5">
-            <Scale
-              className="mt-0.5 size-4 shrink-0"
-              style={{ color: "var(--al-gold)" }}
-              aria-hidden
-            />
-            <div className="min-w-0">
-              <div className="al-eyebrow">Commuter routine &amp; trade discipline</div>
-              <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
-                Commuter &amp; Trade-Plan Defaults
-              </h2>
-              <p className="mt-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                Synced live across Commute Brief (/), Watchlist Risk Guard (/list), and
-                Sleep-Well Position Sizer (/tickers).
-              </p>
-            </div>
-          </div>
-          <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
+        {PROFILE_WORKSPACE_TABS.map((tab) => {
+          const active = activeTab === tab.id;
+          return (
             <button
+              key={tab.id}
+              ref={(node) => {
+                tabButtonRefs.current[tab.id] = node;
+              }}
+              id={`profile-tab-${tab.id}`}
               type="button"
-              data-testid="profile-defaults-privacy-btn"
-              aria-pressed={hideAmounts}
-              data-active={hideAmounts ? "true" : "false"}
-              aria-label={hideAmounts ? "Show dollar amounts" : "Hide dollar amounts"}
-              title={
-                hideAmounts
-                  ? "Show dollar account sizes, per-trade risk caps, and copied Markdown amounts"
-                  : "Hide dollar account sizes and per-trade risk caps for commute privacy and Markdown export"
-              }
-              onClick={handleToggleHideAmounts}
+              role="tab"
+              aria-selected={active}
+              aria-controls={`profile-tabpanel-${tab.id}`}
+              tabIndex={active ? 0 : -1}
+              data-testid={tab.testId}
+              data-active={active ? "true" : "false"}
+              onClick={() => handleSelectWorkspaceTab(tab.id)}
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-                hideAmounts
+                "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:text-sm",
+                active
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  : "border-transparent bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
               )}
             >
-              {hideAmounts ? (
-                <>
-                  <Eye className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Show $</span>
-                </>
+              {tab.id === "defaults" ? (
+                <SlidersHorizontal className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : tab.id === "journal" ? (
+                <Flame className="size-3.5 shrink-0" aria-hidden="true" />
               ) : (
-                <>
-                  <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Hide $</span>
-                </>
+                <NotebookPen className="size-3.5 shrink-0" aria-hidden="true" />
               )}
+              <span>{tab.label}</span>
             </button>
-            <Pill variant="gold" className="shrink-0 normal-case">
-              Live Synced
-            </Pill>
-          </div>
-        </div>
+          );
+        })}
+      </div>
 
-        <div className="divide-y divide-[var(--al-outline)]/75">
-          {/* A. Trade-Sizer & Overnight Risk Budget Sync */}
-          <div className="min-w-0 space-y-4 py-4 first:pt-1">
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
-                <ShieldCheck
-                  className="size-3.5 shrink-0"
+      {/* Active Workspace Tab Panel */}
+      <div
+        role="tabpanel"
+        id={`profile-tabpanel-${activeTab}`}
+        aria-labelledby={`profile-tab-${activeTab}`}
+        data-testid={`profile-tabpanel-${activeTab}`}
+        data-active-tab={activeTab}
+        className="min-w-0 max-w-full space-y-6"
+      >
+        {activeTab === "defaults" ? (
+          <>
+            {/* Tab 1A. Unified Commuter & Trade-Plan Defaults Control Center */}
+            <section
+              id="commuter-defaults"
+              data-testid="profile-commuter-defaults"
+              aria-label="Commuter and trade-plan defaults"
+              className="min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
+            >
+              <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <Scale
+                    className="mt-0.5 size-4 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  <div className="min-w-0">
+                    <div className="al-eyebrow">Commuter routine &amp; trade discipline</div>
+                    <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
+                      Commuter &amp; Trade-Plan Defaults
+                    </h2>
+                    <p className="mt-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                      Synced live across brief, watchlist, and sizer.
+                    </p>
+                  </div>
+                </div>
+                <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="profile-defaults-privacy-btn"
+                    aria-pressed={hideAmounts}
+                    data-active={hideAmounts ? "true" : "false"}
+                    aria-label={hideAmounts ? "Show dollar amounts" : "Hide dollar amounts"}
+                    title={
+                      hideAmounts
+                        ? "Show dollar amounts and Markdown figures"
+                        : "Hide dollar amounts for commute privacy"
+                    }
+                    onClick={handleToggleHideAmounts}
+                    className={cn(
+                      "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      hideAmounts
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    {hideAmounts ? (
+                      <>
+                        <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>Show $</span>
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>Hide $</span>
+                      </>
+                    )}
+                  </button>
+                  <Pill variant="gold" className="shrink-0 normal-case">
+                    Live Synced
+                  </Pill>
+                </div>
+              </div>
+
+              <div className="divide-y divide-[var(--al-outline)]/75">
+                {/* A. Trade-Sizer & Overnight Risk Budget Sync */}
+                <div className="min-w-0 space-y-4 py-4 first:pt-1">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                      <ShieldCheck
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden
+                      />
+                      Trade-Sizer &amp; Overnight Risk Budget
+                    </div>
+                    <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                      Default US/HKEX sizes and stop-loss cap.
+                    </p>
+                  </div>
+
+                  <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+                    {/* US Account Size */}
+                    <div className="min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="al-eyebrow">US Account Size</span>
+                        <span
+                          data-testid="profile-us-account-readout"
+                          className="font-mono text-[11px] font-semibold tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {hideAmounts ? "••••" : fmtCash(tradeSizer.accountUsd, "$")}
+                          {isCustomUsAccount ? " · Custom" : ""}
+                        </span>
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="US account size"
+                        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                      >
+                        {US_ACCOUNT_PRESETS.map((preset) => {
+                          const active = tradeSizer.accountUsd === preset.value;
+                          return (
+                            <button
+                              key={preset.value}
+                              type="button"
+                              data-testid={`profile-us-account-${preset.value}`}
+                              aria-pressed={active}
+                              data-active={active ? "true" : "false"}
+                              onClick={() =>
+                                writeTradeSizerPrefs({ accountUsd: preset.value }, false)
+                              }
+                              className="al-chip-btn px-3 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* HK Account Size */}
+                    <div className="min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="al-eyebrow">HK Account Size</span>
+                        <span
+                          data-testid="profile-hk-account-readout"
+                          className="font-mono text-[11px] font-semibold tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {hideAmounts ? "••••" : fmtCash(tradeSizer.accountHkd, "HK$")}
+                          {isCustomHkAccount ? " · Custom" : ""}
+                        </span>
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="HK account size"
+                        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                      >
+                        {HK_ACCOUNT_PRESETS.map((preset) => {
+                          const active = tradeSizer.accountHkd === preset.value;
+                          return (
+                            <button
+                              key={preset.value}
+                              type="button"
+                              data-testid={`profile-hk-account-${preset.value}`}
+                              aria-pressed={active}
+                              data-active={active ? "true" : "false"}
+                              onClick={() =>
+                                writeTradeSizerPrefs({ accountHkd: preset.value }, false)
+                              }
+                              className="al-chip-btn px-3 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Default Risk per Trade */}
+                  <div className="min-w-0 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="al-eyebrow">Default Risk per Trade</span>
+                      <span
+                        className="text-[11px]"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        Syncs Sizer and Heat Budget
+                      </span>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Default risk per trade"
+                      className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+                    >
+                      {RISK_PCT_OPTIONS.map((opt) => {
+                        const active = tradeSizer.riskPct === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-testid={`profile-risk-pct-${opt.value}`}
+                            aria-pressed={active}
+                            data-active={active ? "true" : "false"}
+                            onClick={() =>
+                              writeTradeSizerPrefs({ riskPct: opt.value }, true)
+                            }
+                            className="al-chip-btn px-3 py-1.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                          >
+                            <span className="font-mono font-bold">{opt.label}</span>
+                            <span className="font-medium opacity-85">{opt.tag}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Live Risk & Sleep-Well Preview Line */}
+                  <div
+                    data-testid="profile-risk-preview"
+                    className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 px-3.5 py-2.5 text-xs leading-5 tabular-nums text-[var(--al-on-surface-muted)]"
+                  >
+                    Max risk per trade:{" "}
+                    <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
+                      {hideAmounts ? "••••" : fmtCash(usMaxRisk, "$")} (US)
+                    </strong>{" "}
+                    ·{" "}
+                    <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
+                      {hideAmounts ? "••••" : fmtCash(hkMaxRisk, "HK$")} (HKEX)
+                    </strong>{" "}
+                    · 5% Sleep-Well cap ={" "}
+                    <strong className="font-semibold text-[var(--al-on-surface)]">
+                      {maxConcurrentTrades}{" "}
+                      {maxConcurrentTrades === 1 ? "concurrent trade" : "concurrent trades"}
+                    </strong>
+                  </div>
+                </div>
+
+                {/* B. HKT Auto-Brief Routine Sync */}
+                <div className="min-w-0 space-y-3 py-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                        <Clock
+                          className="size-3.5 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden
+                        />
+                        HKT Auto-Brief Routine
+                      </div>
+                      <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                        Preferred HKT check-in windows.
+                      </p>
+                    </div>
+                    <Pill variant="gray" className="shrink-0 normal-case tabular-nums">
+                      {enabledRoutineCount}/3 active
+                    </Pill>
+                  </div>
+
+                  <div className="grid min-w-0 max-w-full grid-cols-1 gap-2">
+                    {COMMUTE_ROUTINE_PRESETS.map((preset) => {
+                      const enabled = commuteRoutine[preset.key];
+                      return (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          role="switch"
+                          aria-checked={enabled}
+                          data-testid={`profile-routine-${preset.key}`}
+                          data-active={enabled ? "true" : "false"}
+                          onClick={() => handleToggleRoutineWindow(preset.key)}
+                          className={cn(
+                            "flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-150",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            enabled
+                              ? "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/25"
+                              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/55 hover:border-[var(--al-gold)]/40",
+                          )}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-xs font-semibold text-[var(--al-on-surface)] sm:text-sm">
+                              {preset.label}
+                            </div>
+                            <p
+                              className="text-xs leading-4"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              {preset.description}
+                            </p>
+                          </div>
+
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
+                              enabled
+                                ? "border-transparent bg-[var(--al-gold)]"
+                                : "border-[var(--al-outline)] bg-[var(--al-bar-track)]",
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "inline-block size-3.5 rounded-full bg-white shadow-xs transition-transform duration-150",
+                                enabled ? "translate-x-4.5" : "translate-x-0.5",
+                              )}
+                            />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* C. Today's Commute Triage Progress Strip */}
+                <div
+                  data-testid="profile-triage-progress"
+                  className="flex min-w-0 max-w-full flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                        <Check
+                          className="size-3.5 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden
+                        />
+                        Today&apos;s Commute Triage
+                      </span>
+                      <Pill
+                        variant={reviewedCount > 0 ? "gold" : "gray"}
+                        data-testid="profile-reviewed-count"
+                        className="normal-case tabular-nums"
+                      >
+                        {reviewedCount} reviewed today
+                      </Pill>
+                    </div>
+                    <p
+                      className="min-w-0 break-words text-xs"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {reviewedCount > 0
+                        ? `Reviewed today: ${reviewedPreviewList}.`
+                        : "Daily HKT triage checkmarks reset automatically."}
+                    </p>
+                  </div>
+
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      data-testid="profile-reset-reviewed-btn"
+                      onClick={clearReviewed}
+                      disabled={reviewedCount === 0}
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        reviewedCount === 0
+                          ? "cursor-not-allowed opacity-45"
+                          : "cursor-pointer hover:border-[var(--al-gold)]/55",
+                      )}
+                    >
+                      <RotateCcw className="size-3 shrink-0" aria-hidden />
+                      Reset today&apos;s checkmarks
+                    </button>
+                    <Link
+                      href="/"
+                      className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      style={{ color: "var(--al-gold)" }}
+                    >
+                      Open Commute Brief →
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Tab 1B. Personal Risk & Broker Defaults Synced to Trade Planner */}
+            <PersonalRiskDefaultsCard
+              hideMoney={hideAmounts}
+              onToggleHideMoney={handleToggleHideAmounts}
+            />
+
+            {/* Tab 1C. Workspace Preferences & Model Routing Card */}
+            <section
+              id="workspace-preferences"
+              aria-label="Workspace preferences and model routing"
+              className="min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
+            >
+              <div className="mb-4 flex items-center gap-2">
+                <SlidersHorizontal
+                  className="size-4 shrink-0"
                   style={{ color: "var(--al-gold)" }}
                   aria-hidden
                 />
-                Trade-Sizer &amp; Overnight Risk Budget
-              </div>
-              <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                Set default US &amp; HKEX account sizes and per-trade stop-loss risk cap.
-              </p>
-            </div>
-
-            <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
-              {/* US Account Size */}
-              <div className="min-w-0 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="al-eyebrow">US Account Size</span>
-                  <span
-                    data-testid="profile-us-account-readout"
-                    className="font-mono text-[11px] font-semibold tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    {hideAmounts ? "••••" : fmtCash(tradeSizer.accountUsd, "$")}
-                    {isCustomUsAccount ? " · Custom" : ""}
-                  </span>
-                </div>
-                <div
-                  role="group"
-                  aria-label="US account size"
-                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-                >
-                  {US_ACCOUNT_PRESETS.map((preset) => {
-                    const active = tradeSizer.accountUsd === preset.value;
-                    return (
-                      <button
-                        key={preset.value}
-                        type="button"
-                        data-testid={`profile-us-account-${preset.value}`}
-                        aria-pressed={active}
-                        data-active={active ? "true" : "false"}
-                        onClick={() =>
-                          writeTradeSizerPrefs({ accountUsd: preset.value }, false)
-                        }
-                        className="al-chip-btn px-3 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
+                <div>
+                  <div className="al-eyebrow">Preferences &amp; runtime</div>
+                  <h2 className="text-base font-bold text-[var(--al-on-surface)]">
+                    Workspace Preferences &amp; Model Routing
+                  </h2>
                 </div>
               </div>
 
-              {/* HK Account Size */}
-              <div className="min-w-0 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="al-eyebrow">HK Account Size</span>
-                  <span
-                    data-testid="profile-hk-account-readout"
-                    className="font-mono text-[11px] font-semibold tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    {hideAmounts ? "••••" : fmtCash(tradeSizer.accountHkd, "HK$")}
-                    {isCustomHkAccount ? " · Custom" : ""}
-                  </span>
-                </div>
-                <div
-                  role="group"
-                  aria-label="HK account size"
-                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-                >
-                  {HK_ACCOUNT_PRESETS.map((preset) => {
-                    const active = tradeSizer.accountHkd === preset.value;
-                    return (
-                      <button
-                        key={preset.value}
-                        type="button"
-                        data-testid={`profile-hk-account-${preset.value}`}
-                        aria-pressed={active}
-                        data-active={active ? "true" : "false"}
-                        onClick={() =>
-                          writeTradeSizerPrefs({ accountHkd: preset.value }, false)
-                        }
-                        className="al-chip-btn px-3 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {/* Default Risk per Trade */}
-            <div className="min-w-0 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <span className="al-eyebrow">Default Risk per Trade</span>
-                <span
-                  className="text-[11px]"
-                  style={{ color: "var(--al-on-surface-muted)" }}
-                >
-                  Updates Position Sizer &amp; Overnight Heat Budget together
-                </span>
-              </div>
-              <div
-                role="group"
-                aria-label="Default risk per trade"
-                className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
-              >
-                {RISK_PCT_OPTIONS.map((opt) => {
-                  const active = tradeSizer.riskPct === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      data-testid={`profile-risk-pct-${opt.value}`}
-                      aria-pressed={active}
-                      data-active={active ? "true" : "false"}
-                      onClick={() =>
-                        writeTradeSizerPrefs({ riskPct: opt.value }, true)
-                      }
-                      className="al-chip-btn px-3 py-1.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                    >
-                      <span className="font-mono font-bold">{opt.label}</span>
-                      <span className="font-medium opacity-85">{opt.tag}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Live Risk & Sleep-Well Preview Line */}
-            <div
-              data-testid="profile-risk-preview"
-              className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 px-3.5 py-2.5 text-xs leading-5 tabular-nums text-[var(--al-on-surface-muted)]"
-            >
-              Max risk per trade:{" "}
-              <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
-                {hideAmounts ? "••••" : fmtCash(usMaxRisk, "$")} (US)
-              </strong>{" "}
-              ·{" "}
-              <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
-                {hideAmounts ? "••••" : fmtCash(hkMaxRisk, "HK$")} (HKEX)
-              </strong>{" "}
-              · 5% Sleep-Well cap ={" "}
-              <strong className="font-semibold text-[var(--al-on-surface)]">
-                {maxConcurrentTrades}{" "}
-                {maxConcurrentTrades === 1 ? "concurrent trade" : "concurrent trades"}
-              </strong>
-            </div>
-          </div>
-
-          {/* B. HKT Auto-Brief Routine Sync */}
-          <div className="min-w-0 space-y-3 py-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
-                  <Clock
-                    className="size-3.5 shrink-0"
-                    style={{ color: "var(--al-gold)" }}
-                    aria-hidden
-                  />
-                  HKT Auto-Brief Routine
-                </div>
-                <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                  Choose your preferred check-in windows synced directly with the Commute Brief
-                  on /.
-                </p>
-              </div>
-              <Pill variant="gray" className="shrink-0 normal-case tabular-nums">
-                {enabledRoutineCount}/3 active
-              </Pill>
-            </div>
-
-            <div className="grid min-w-0 max-w-full grid-cols-1 gap-2">
-              {COMMUTE_ROUTINE_PRESETS.map((preset) => {
-                const enabled = commuteRoutine[preset.key];
-                return (
-                  <button
-                    key={preset.key}
-                    type="button"
-                    role="switch"
-                    aria-checked={enabled}
-                    data-testid={`profile-routine-${preset.key}`}
-                    data-active={enabled ? "true" : "false"}
-                    onClick={() => handleToggleRoutineWindow(preset.key)}
-                    className={cn(
-                      "flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-150",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                      enabled
-                        ? "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/25"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/55 hover:border-[var(--al-gold)]/40",
-                    )}
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="text-xs font-semibold text-[var(--al-on-surface)] sm:text-sm">
-                        {preset.label}
-                      </div>
-                      <p
-                        className="text-xs leading-4"
-                        style={{ color: "var(--al-on-surface-muted)" }}
-                      >
-                        {preset.description}
-                      </p>
+              <div className="divide-y divide-[var(--al-outline)]/75">
+                {/* Default Market */}
+                <div className="flex flex-col gap-3 py-4 first:pt-1 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                      <Globe className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                      Default Market
                     </div>
+                    <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                      Default exchange for quick-picks and boards.
+                    </p>
+                  </div>
 
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
-                        enabled
-                          ? "border-transparent bg-[var(--al-gold)]"
-                          : "border-[var(--al-outline)] bg-[var(--al-bar-track)]",
+                  <div
+                    role="group"
+                    aria-label="Default market"
+                    className="inline-flex w-fit shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)]/80 p-1"
+                  >
+                    {(
+                      [
+                        ["us", "US · USD"],
+                        ["hk", "HK · HKEX"],
+                      ] as const
+                    ).map(([id, label]) => {
+                      const active = market === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setMarket(id)}
+                          className={cn(
+                            "cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            active
+                              ? "al-gold-gradient shadow-xs"
+                              : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                          )}
+                          style={active ? { color: "var(--al-gold-on)" } : undefined}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Appearance */}
+                <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                      {theme === "dark" ? (
+                        <Moon className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                      ) : (
+                        <Sun className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
                       )}
-                    >
-                      <span
-                        className={cn(
-                          "inline-block size-3.5 rounded-full bg-white shadow-xs transition-transform duration-150",
-                          enabled ? "translate-x-4.5" : "translate-x-0.5",
-                        )}
-                      />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                      Appearance
+                    </div>
+                    <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                      Light or dark surface theme.
+                    </p>
+                  </div>
 
-          {/* C. Today's Commute Triage Progress Strip */}
-          <div
-            data-testid="profile-triage-progress"
-            className="flex min-w-0 max-w-full flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
-                  <Check
-                    className="size-3.5 shrink-0"
-                    style={{ color: "var(--al-gold)" }}
-                    aria-hidden
-                  />
-                  Today&apos;s Commute Triage
-                </span>
-                <Pill
-                  variant={reviewedCount > 0 ? "gold" : "gray"}
-                  data-testid="profile-reviewed-count"
-                  className="normal-case tabular-nums"
-                >
-                  {reviewedCount} reviewed today
-                </Pill>
-              </div>
-              <p
-                className="min-w-0 break-words text-xs"
-                style={{ color: "var(--al-on-surface-muted)" }}
-              >
-                {reviewedCount > 0
-                  ? `Synced live with your HKT commute session: ${reviewedPreviewList}.`
-                  : "Checkmarks from 30s Read triage sync live here and reset daily in HKT."}
-              </p>
-            </div>
+                  <div
+                    role="group"
+                    aria-label="Appearance"
+                    className="inline-flex w-fit shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)]/80 p-1"
+                  >
+                    {(
+                      [
+                        ["light", "Light", Sun],
+                        ["dark", "Dark", Moon],
+                      ] as const
+                    ).map(([mode, label, Icon]) => {
+                      const active = theme === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => applyTheme(mode)}
+                          className={cn(
+                            "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            active
+                              ? "al-gold-gradient shadow-xs"
+                              : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                          )}
+                          style={active ? { color: "var(--al-gold-on)" } : undefined}
+                        >
+                          <Icon className="size-3.5 shrink-0" aria-hidden />
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                data-testid="profile-reset-reviewed-btn"
-                onClick={clearReviewed}
-                disabled={reviewedCount === 0}
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                  reviewedCount === 0
-                    ? "cursor-not-allowed opacity-45"
-                    : "cursor-pointer hover:border-[var(--al-gold)]/55",
-                )}
-              >
-                <RotateCcw className="size-3 shrink-0" aria-hidden />
-                Reset today&apos;s checkmarks
-              </button>
-              <Link
-                href="/"
-                className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                style={{ color: "var(--al-gold)" }}
-              >
-                Open Commute Brief →
-              </Link>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 4. Saved Watchlist Quick-Jump Strip */}
-      <section
-        aria-label="Saved watchlist quick jump"
-        className="min-w-0 max-w-full space-y-3.5 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
-      >
-        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="al-eyebrow">Quick jump</div>
-            <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
-              Saved Watchlist Strip
-            </h2>
-          </div>
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-            <Pill variant="gold" className="normal-case tabular-nums">
-              {watchlistQuery.isLoading ? "…" : `${watchlist.length} saved`}
-            </Pill>
-            <Link
-              href="/list"
-              className="text-xs font-semibold transition-colors hover:underline"
-              style={{ color: "var(--al-gold)" }}
-            >
-              Manage →
-            </Link>
-          </div>
-        </div>
-
-        {watchlistQuery.isLoading ? (
-          <div className="grid min-w-0 max-w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            <Skeleton className="h-10 w-full rounded-xl" />
-            <Skeleton className="h-10 w-full rounded-xl" />
-            <Skeleton className="h-10 w-full rounded-xl" />
-          </div>
-        ) : watchlist.length > 0 ? (
-          <div
-            data-testid="watchlist-strip-grid"
-            className="grid min-w-0 max-w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
-          >
-            {watchlist.map((item) => {
-              const normalized = item.ticker.trim().toUpperCase();
-              const latest = latestSignalByTicker.get(normalized);
-              const companyLabel = TICKER_SHORT_LABELS[normalized];
-              const signalTitle = latest
-                ? `${normalized}${companyLabel ? ` (${companyLabel})` : ""}: ${latest.signal}${latest.conviction != null ? ` (${Math.round(latest.conviction)}/5)` : ""}`
-                : `${normalized}${companyLabel ? ` (${companyLabel})` : ""}: No signal card yet`;
-
-              return (
-                <Link
-                  key={item.id ?? normalized}
-                  href={`/tickers?ticker=${encodeURIComponent(normalized)}`}
-                  onClick={() => setMarket(marketForTicker(normalized))}
-                  title={signalTitle}
-                  className={cn(
-                    "group flex min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-xl border px-3.5 py-2 text-xs font-medium",
-                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)]",
-                    "transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/30 active:scale-[0.98]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                  )}
-                >
-                  <span className="flex min-w-0 max-w-full flex-1 items-center gap-2 overflow-hidden">
-                    <span
-                      data-signal={latest?.signal ?? "NONE"}
-                      aria-label={latest ? `${latest.signal} signal` : "No signal"}
-                      className={cn("size-2 shrink-0 rounded-full", signalDotClass(latest?.signal))}
-                    />
-                    <span className="max-w-full shrink-0 truncate font-mono font-bold tracking-tight">
-                      {normalized}
-                    </span>
-                    {companyLabel ? (
-                      <span
-                        className="min-w-0 truncate text-[11px] font-normal"
-                        style={{ color: "var(--al-on-surface-muted)" }}
-                      >
-                        {companyLabel}
+                {/* Active Model Routing */}
+                <div className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                        <Cpu className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                        Active Model Routing
                       </span>
-                    ) : null}
-                  </span>
-                  <ArrowUpRight
-                    className="size-3.5 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--al-gold)] group-hover:opacity-100"
-                    aria-hidden
-                  />
-                </Link>
-              );
-            })}
-          </div>
-        ) : (
-          <div
-            className="flex min-w-0 max-w-full flex-col items-start justify-between gap-3 rounded-xl border border-dashed p-4 sm:flex-row sm:items-center"
-            style={{ borderColor: "var(--al-outline)" }}
-          >
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-sm font-semibold text-[var(--al-on-surface)]">
-                No tickers pinned yet
-              </p>
-              <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                Pin US or HKEX names to see live stance dots and jump straight into multi-analyst
-                verdicts.
-              </p>
-            </div>
-            <Link
-              href="/tickers"
-              className="al-gold-gradient inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
-              style={{ color: "var(--al-gold-on)" }}
-            >
-              <Compass className="size-3.5 shrink-0" aria-hidden />
-              Explore Decision Desk →
-            </Link>
-          </div>
-        )}
-      </section>
+                      {byoActive ? (
+                        <Pill variant="gold" className="max-w-full truncate normal-case">
+                          {formatHost(savedCreds.baseUrl)}
+                          {savedCreds.model.trim() ? ` · ${savedCreds.model.trim()}` : ""}
+                        </Pill>
+                      ) : (
+                        <Pill variant="green" className="normal-case">
+                          Server Default
+                        </Pill>
+                      )}
+                    </div>
+                    <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                      {byoActive
+                        ? "Browser-local BYO API routing active."
+                        : "Managed platform model routing active."}
+                    </p>
+                  </div>
 
-      {/* 5. Personal Risk & Broker Defaults Synced to Trade Planner */}
-      <PersonalRiskDefaultsCard
-        hideMoney={hideAmounts}
-        onToggleHideMoney={handleToggleHideAmounts}
-      />
-
-      {/* 6. Sleep-Well Discipline Ritual & 30-Day Heatmap */}
-      <DisciplineHeatmapCard />
-
-      {/* 7. 1-Click Weekly Review Executive Packet */}
-      <WeeklyReviewPacketCard />
-
-      {/* 8. Personal Trade Plan Journal & Discipline Ledger */}
-      <TradeJournalPanel />
-
-      {/* 9. Private Investment Notebook Manager */}
-      <ProfileNotebookCard />
-
-      {/* 10. Private Full-Workspace Backup & Instant Restore */}
-      <WorkspaceBackupCard />
-
-      {/* 11. Workspace Preferences & Model Routing Card */}
-      <section
-        aria-label="Workspace preferences and model routing"
-        className="min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
-      >
-        <div className="mb-4 flex items-center gap-2">
-          <SlidersHorizontal
-            className="size-4 shrink-0"
-            style={{ color: "var(--al-gold)" }}
-            aria-hidden
-          />
-          <div>
-            <div className="al-eyebrow">Preferences &amp; runtime</div>
-            <h2 className="text-base font-bold text-[var(--al-on-surface)]">
-              Workspace Preferences &amp; Model Routing
-            </h2>
-          </div>
-        </div>
-
-        <div className="divide-y divide-[var(--al-outline)]/75">
-          {/* Default Market */}
-          <div className="flex flex-col gap-3 py-4 first:pt-1 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
-                <Globe className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-                Default Market
-              </div>
-              <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                Scopes quick-picks, sector boards, and benchmark comparisons across desks.
-              </p>
-            </div>
-
-            <div
-              role="group"
-              aria-label="Default market"
-              className="inline-flex w-fit shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)]/80 p-1"
-            >
-              {(
-                [
-                  ["us", "US · USD"],
-                  ["hk", "HK · HKEX"],
-                ] as const
-              ).map(([id, label]) => {
-                const active = market === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setMarket(id)}
+                  <Link
+                    href="/settings"
                     className={cn(
-                      "cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                      active
-                        ? "al-gold-gradient shadow-xs"
-                        : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                      "al-chip-btn w-fit max-w-full shrink-0 px-4 py-2 text-xs font-semibold",
+                      "text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
                     )}
-                    style={active ? { color: "var(--al-gold-on)" } : undefined}
                   >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Appearance */}
-          <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
-                {theme === "dark" ? (
-                  <Moon className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-                ) : (
-                  <Sun className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-                )}
-                Appearance
+                    Configure Model Routing →
+                  </Link>
+                </div>
               </div>
-              <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                Instant zero-flash surface theme applied across all MarketPulse panels.
-              </p>
-            </div>
+            </section>
+          </>
+        ) : null}
 
-            <div
-              role="group"
-              aria-label="Appearance"
-              className="inline-flex w-fit shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)]/80 p-1"
+        {activeTab === "journal" ? (
+          <>
+            {/* Tab 2A. Sleep-Well Discipline Ritual & 30-Day Heatmap */}
+            <DisciplineHeatmapCard />
+
+            {/* Tab 2B. 1-Click Weekly Review Executive Packet */}
+            <WeeklyReviewPacketCard />
+
+            {/* Tab 2C. Personal Trade Plan Journal & Discipline Ledger */}
+            <TradeJournalPanel />
+          </>
+        ) : null}
+
+        {activeTab === "notes" ? (
+          <>
+            {/* Tab 3A. Pinned Ideas / Saved Watchlist Quick-Jump Strip */}
+            <section
+              id="pinned-ideas"
+              aria-label="Saved watchlist quick jump"
+              className="min-w-0 max-w-full space-y-3.5 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
             >
-              {(
-                [
-                  ["light", "Light", Sun],
-                  ["dark", "Dark", Moon],
-                ] as const
-              ).map(([mode, label, Icon]) => {
-                const active = theme === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => applyTheme(mode)}
-                    className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                      active
-                        ? "al-gold-gradient shadow-xs"
-                        : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
-                    )}
-                    style={active ? { color: "var(--al-gold-on)" } : undefined}
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="al-eyebrow">Quick jump</div>
+                  <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
+                    Saved Watchlist Strip
+                  </h2>
+                </div>
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                  <Pill variant="gold" className="normal-case tabular-nums">
+                    {watchlistQuery.isLoading ? "…" : `${watchlist.length} saved`}
+                  </Pill>
+                  <Link
+                    href="/list"
+                    className="text-xs font-semibold transition-colors hover:underline"
+                    style={{ color: "var(--al-gold)" }}
                   >
-                    <Icon className="size-3.5 shrink-0" aria-hidden />
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Active Model Routing */}
-          <div className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
-                  <Cpu className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-                  Active Model Routing
-                </span>
-                {byoActive ? (
-                  <Pill variant="gold" className="max-w-full truncate normal-case">
-                    {formatHost(savedCreds.baseUrl)}
-                    {savedCreds.model.trim() ? ` · ${savedCreds.model.trim()}` : ""}
-                  </Pill>
-                ) : (
-                  <Pill variant="green" className="normal-case">
-                    Server Default
-                  </Pill>
-                )}
+                    Manage →
+                  </Link>
+                </div>
               </div>
-              <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                {byoActive
-                  ? "Using browser-local BYO credentials for new analyst runs."
-                  : "Using MarketPulse managed provider & curated model routing."}
-              </p>
-            </div>
 
-            <Link
-              href="/settings"
-              className={cn(
-                "al-chip-btn w-fit max-w-full shrink-0 px-4 py-2 text-xs font-semibold",
-                "text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
+              {watchlistQuery.isLoading ? (
+                <div className="grid min-w-0 max-w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  <Skeleton className="h-10 w-full rounded-xl" />
+                  <Skeleton className="h-10 w-full rounded-xl" />
+                  <Skeleton className="h-10 w-full rounded-xl" />
+                </div>
+              ) : watchlist.length > 0 ? (
+                <div
+                  data-testid="watchlist-strip-grid"
+                  className="grid min-w-0 max-w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
+                >
+                  {watchlist.map((item) => {
+                    const normalized = item.ticker.trim().toUpperCase();
+                    const latest = latestSignalByTicker.get(normalized);
+                    const companyLabel = TICKER_SHORT_LABELS[normalized];
+                    const signalTitle = latest
+                      ? `${normalized}${companyLabel ? ` (${companyLabel})` : ""}: ${latest.signal}${latest.conviction != null ? ` (${Math.round(latest.conviction)}/5)` : ""}`
+                      : `${normalized}${companyLabel ? ` (${companyLabel})` : ""}: No signal card yet`;
+
+                    return (
+                      <Link
+                        key={item.id ?? normalized}
+                        href={`/tickers?ticker=${encodeURIComponent(normalized)}`}
+                        onClick={() => setMarket(marketForTicker(normalized))}
+                        title={signalTitle}
+                        className={cn(
+                          "group flex min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-xl border px-3.5 py-2 text-xs font-medium",
+                          "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)]",
+                          "transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/30 active:scale-[0.98]",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        )}
+                      >
+                        <span className="flex min-w-0 max-w-full flex-1 items-center gap-2 overflow-hidden">
+                          <span
+                            data-signal={latest?.signal ?? "NONE"}
+                            aria-label={latest ? `${latest.signal} signal` : "No signal"}
+                            className={cn("size-2 shrink-0 rounded-full", signalDotClass(latest?.signal))}
+                          />
+                          <span className="max-w-full shrink-0 truncate font-mono font-bold tracking-tight">
+                            {normalized}
+                          </span>
+                          {companyLabel ? (
+                            <span
+                              className="min-w-0 truncate text-[11px] font-normal"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              {companyLabel}
+                            </span>
+                          ) : null}
+                        </span>
+                        <ArrowUpRight
+                          className="size-3.5 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--al-gold)] group-hover:opacity-100"
+                          aria-hidden
+                        />
+                      </Link>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  className="flex min-w-0 max-w-full flex-col items-start justify-between gap-3 rounded-xl border border-dashed p-4 sm:flex-row sm:items-center"
+                  style={{ borderColor: "var(--al-outline)" }}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-sm font-semibold text-[var(--al-on-surface)]">
+                      No tickers pinned yet
+                    </p>
+                    <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                      Pin US or HKEX names for quick-jump.
+                    </p>
+                  </div>
+                  <Link
+                    href="/tickers"
+                    className="al-gold-gradient inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
+                    style={{ color: "var(--al-gold-on)" }}
+                  >
+                    <Compass className="size-3.5 shrink-0" aria-hidden />
+                    Explore Decision Desk →
+                  </Link>
+                </div>
               )}
-            >
-              Configure Model Routing →
-            </Link>
-          </div>
-        </div>
-      </section>
+            </section>
+
+            {/* Tab 3B. Private Investment Notebook Manager */}
+            <ProfileNotebookCard />
+
+            {/* Tab 3C. Private Full-Workspace Backup & Instant Restore */}
+            <WorkspaceBackupCard />
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -624,7 +624,8 @@ describe("Profile Commuter Defaults — Hide $ / Show $ Privacy Mask & Masked Pr
     try {
       await renderProfilePage();
 
-      // Wait for watchlist signal dots to load
+      // Wait for watchlist signal dots to load inside Notes & Backup tab, then return to Defaults & Risk
+      fireEvent.click(screen.getByTestId("profile-tab-notes"));
       await waitFor(() => {
         expect(
           screen
@@ -632,6 +633,7 @@ describe("Profile Commuter Defaults — Hide $ / Show $ Privacy Mask & Masked Pr
             .querySelector('[data-signal="BULLISH"]'),
         ).toBeInTheDocument();
       });
+      fireEvent.click(screen.getByTestId("profile-tab-defaults"));
 
       // Enable Hide $ then copy profile summary
       fireEvent.click(screen.getByTestId("profile-defaults-privacy-btn"));
