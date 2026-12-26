@@ -6,8 +6,8 @@
  * a rough dollar estimate so users can see what a run costs.
  *
  * Prices are published per-1M-token rates (USD) and change over time, so every
- * figure here is an ESTIMATE. Unknown / self-hosted models return null cost and
- * the UI shows tokens only.
+ * figure here is an ESTIMATE. Self-hosted local models resolve to $0.00;
+ * unknown models return null cost and the UI shows tokens only.
  */
 
 export interface ModelPrice {
@@ -17,6 +17,16 @@ export interface ModelPrice {
   outputPerM: number;
 }
 
+const ZERO_COST_PRICE: ModelPrice = { inputPerM: 0, outputPerM: 0 };
+
+/**
+ * Matches generic Ollama `<family>:<quant/size>` local model tags (e.g.
+ * `qwen3.5:9b`, `llama3.2:8b`, `gemma3:12b`, `deepseek-r1:14b`, `yi:34b-q4_k_m`).
+ * Excludes slash-prefixed cloud aggregator ids such as `google/gemini-2.5-flash`.
+ */
+const OLLAMA_TAG_PATTERN =
+  /^[a-z0-9._-]+:(?:[0-9]+(?:\.[0-9]+)?b|latest|fp16|q[0-9][a-z0-9_]*|instruct|chat|mini|small|medium|large)(?:[-a-z0-9._]*)?$/i;
+
 /**
  * Substring-keyed price table. The first key that appears in the (lower-cased)
  * model id wins, so order from most specific to least specific. Rates are
@@ -25,9 +35,21 @@ export interface ModelPrice {
  */
 const MODEL_PRICES: Array<[match: string, price: ModelPrice]> = [
   // Self-hosted / local — no marginal API cost.
-  ["ollama", { inputPerM: 0, outputPerM: 0 }],
-  ["llama3.1", { inputPerM: 0, outputPerM: 0 }],
-  ["qwen2.5", { inputPerM: 0, outputPerM: 0 }],
+  ["ollama", ZERO_COST_PRICE],
+  ["llama3.1", ZERO_COST_PRICE],
+  ["llama3.2", ZERO_COST_PRICE],
+  ["llama3.3", ZERO_COST_PRICE],
+  ["llama3:", ZERO_COST_PRICE],
+  ["qwen3.5", ZERO_COST_PRICE],
+  ["qwen3", ZERO_COST_PRICE],
+  ["qwen2.5:", ZERO_COST_PRICE],
+  ["qwen2:", ZERO_COST_PRICE],
+  ["gemma3", ZERO_COST_PRICE],
+  ["gemma2", ZERO_COST_PRICE],
+  ["phi4", ZERO_COST_PRICE],
+  ["phi3", ZERO_COST_PRICE],
+  ["mistral:", ZERO_COST_PRICE],
+  ["deepseek-r1:", ZERO_COST_PRICE],
   // DeepSeek official API, cache-miss off-peak (peak hours are about 2x).
   // deepseek-flash is V4.1 Flash. More specific ids must come first.
   ["deepseek-v4-pro", { inputPerM: 0.66, outputPerM: 1.98 }],
@@ -46,6 +68,8 @@ const MODEL_PRICES: Array<[match: string, price: ModelPrice]> = [
   ["claude-3.5-sonnet", { inputPerM: 3, outputPerM: 15 }],
   ["claude", { inputPerM: 3, outputPerM: 15 }],
   // Google.
+  ["gemini-2.5-pro", { inputPerM: 1.25, outputPerM: 10 }],
+  ["gemini-2.5-flash", { inputPerM: 0.15, outputPerM: 0.6 }],
   ["gemini-2.0-flash", { inputPerM: 0.1, outputPerM: 0.4 }],
   ["gemini-1.5-flash", { inputPerM: 0.075, outputPerM: 0.3 }],
   ["gemini-1.5-pro", { inputPerM: 1.25, outputPerM: 5 }],
@@ -58,11 +82,21 @@ const MODEL_PRICES: Array<[match: string, price: ModelPrice]> = [
 /** Look up the price for a model id, or null when it is not in the table. */
 export function priceForModel(model: string | null | undefined): ModelPrice | null {
   if (!model) return null;
-  const id = model.toLowerCase();
+  const id = model.trim().toLowerCase();
+  if (!id) return null;
   for (const [match, price] of MODEL_PRICES) {
     if (id.includes(match)) return price;
   }
+  if (OLLAMA_TAG_PATTERN.test(id)) {
+    return ZERO_COST_PRICE;
+  }
   return null;
+}
+
+/** True iff the model resolves to a zero-marginal-cost local / self-hosted rate. */
+export function isLocalZeroCostModel(model: string | null | undefined): boolean {
+  const price = priceForModel(model);
+  return price !== null && price.inputPerM === 0 && price.outputPerM === 0;
 }
 
 export interface TokenUsage {

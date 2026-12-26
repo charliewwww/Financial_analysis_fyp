@@ -17,12 +17,12 @@ export interface MetricChipProps {
  */
 export function MetricChip({ label, value, sub, className, hint }: MetricChipProps) {
   return (
-    <div className={cn("al-metric-chip", className)}>
+    <div className={cn("al-metric-chip min-w-0", className)}>
       <span className="al-metric-chip-label inline-flex items-center gap-1">
         {label}
-        {hint ? <InfoHint label={hint} srLabel={`What \"${label}\" means`} /> : null}
+        {hint ? <InfoHint label={hint} srLabel={`What "${label}" means`} /> : null}
       </span>
-      <span className="al-metric-chip-value">{value}</span>
+      <span className="al-metric-chip-value tabular-nums">{value}</span>
       {sub ? <span className="al-metric-chip-sub">{sub}</span> : null}
     </div>
   );

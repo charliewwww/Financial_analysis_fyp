@@ -1,6 +1,6 @@
 /**
  * Unit tests for v2 UI/UX upgrades:
- * - 5-hub AppNav & HubSubNav longest-prefix active routing
+ * - 4-step primary AppNav + compact Tools dropdown & HubSubNav routing
  * - CommandPalette (open/filter/custom ticker/actions)
  * - CitationDrawer & ProvenanceSummaryBar (PageIndex breadcrumb + page badge + filters)
  * - AnalystDebateStrip (4-desk debate matrix + vote split + dissent callout)
@@ -8,11 +8,20 @@
  */
 
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as api from "@/lib/api";
 import { MarketProvider } from "@/lib/market-context";
 import { AppNav } from "@/components/AppNav";
+import { UserMenu } from "@/components/UserMenu";
+import {
+  KeyboardShortcuts,
+  triggerKeyboardShortcutsModal,
+} from "@/components/KeyboardShortcuts";
+import { KeyboardShortcutsModal, OPEN_SHORTCUTS_EVENT } from "@/components/KeyboardShortcutsModal";
+import { MobileNav } from "@/components/MobileNav";
 import { HubSubNav } from "@/components/HubSubNav";
 import { CommandPalette } from "@/components/CommandPalette";
 import {
@@ -26,70 +35,486 @@ import {
   linkifyCitations,
   parseInteractiveCitationHref,
   resolveCitationEntry,
+  stripCitationTags,
 } from "@/lib/citations";
-import { DESK_SUB_NAV, PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
+import {
+  DESK_SUB_NAV,
+  PERFORMANCE_SUB_NAV,
+  RESEARCH_SUB_NAV,
+  SYSTEM_SUB_NAV,
+} from "@/lib/hub-nav";
 
 let mockedPathname = "/tickers";
 
+const mockRouterPush = vi.fn();
+
 vi.mock("next/navigation", () => ({
   usePathname: () => mockedPathname,
+  useRouter: () => ({ push: mockRouterPush }),
 }));
 
 afterEach(() => {
   cleanup();
   mockedPathname = "/tickers";
+  window.localStorage.removeItem("marketpulse-portfolio-holdings-v1");
   vi.clearAllMocks();
 });
 
-// ── 5-Hub Navigation ──────────────────────────────────────────────────────────
+// ── 5-Step Primary Navigation + Tools Dropdown ───────────────────────────────
 
-describe("AppNav (5-hub consolidation)", () => {
-  it("renders exactly 5 focused top-level hubs", () => {
+describe("AppNav (5-step primary navigation + Tools dropdown)", () => {
+  it("renders all 5 primary destinations (including Portfolio) plus the compact Tools dropdown button", () => {
     render(<AppNav />);
     const links = screen.getAllByRole("link");
     expect(links.map((el) => el.textContent?.trim())).toEqual([
-      "Desk",
-      "Research",
-      "Performance",
-      "Analysts",
-      "System",
+      "Insight",
+      "Analyze",
+      "Portfolio",
+      "Library",
+      "Track Record",
     ]);
+    expect(links.map((el) => el.getAttribute("href"))).toEqual([
+      "/",
+      "/tickers",
+      "/portfolio",
+      "/signals",
+      "/performance",
+    ]);
+
+    const toolsBtn = screen.getByRole("button", { name: /tools/i });
+    expect(toolsBtn).toHaveAttribute("aria-haspopup", "menu");
+    expect(toolsBtn).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("highlights Desk when visiting legacy /list or /sectors routes", () => {
+  it("highlights Insight exclusively on /", () => {
+    mockedPathname = "/";
+    render(<AppNav />);
+    expect(screen.getByRole("link", { name: "Insight" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Analyze" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("button", { name: /tools/i })).toHaveAttribute("data-active", "false");
+  });
+
+  it("highlights Analyze when visiting /list or /sectors routes", () => {
     mockedPathname = "/sectors";
     render(<AppNav />);
-    expect(screen.getByRole("link", { name: "Desk" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("link", { name: "Research" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "Analyze" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Library" })).not.toHaveAttribute("aria-current");
   });
 
-  it("highlights Performance when visiting legacy /accuracy route", () => {
+  it("highlights Library when visiting /reports and Track Record when visiting /accuracy", () => {
+    mockedPathname = "/reports";
+    const { rerender } = render(<AppNav />);
+    expect(screen.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
+
     mockedPathname = "/accuracy";
-    render(<AppNav />);
-    expect(screen.getByRole("link", { name: "Performance" })).toHaveAttribute("aria-current", "page");
+    rerender(<AppNav />);
+    expect(screen.getByRole("link", { name: "Track Record" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Library" })).not.toHaveAttribute("aria-current");
   });
 
-  it("highlights System when visiting /spend or /settings", () => {
+  it("opens Tools dropdown with all 6 workspace/system/plans tools, highlights active tool route, and closes on Escape or outside click", () => {
     mockedPathname = "/spend";
     render(<AppNav />);
-    expect(screen.getByRole("link", { name: "System" })).toHaveAttribute("aria-current", "page");
+
+    const toolsBtn = screen.getByRole("button", { name: /tools/i });
+    expect(toolsBtn).toHaveAttribute("data-active", "true");
+
+    // Open Tools dropdown
+    fireEvent.click(toolsBtn);
+    expect(toolsBtn).toHaveAttribute("aria-expanded", "true");
+
+    const menu = screen.getByRole("menu", { name: /workspace tools/i });
+    expect(menu).toHaveAttribute("id", "workspace-tools-menu");
+    // 100% solid opaque Light & Dark surface (never al-glass or backdrop-blur)
+    expect(menu.className).toContain("bg-white");
+    expect(menu.className).toContain("dark:bg-[#161e2e]");
+    expect(menu.className).not.toContain("al-glass");
+    expect(menu.className).not.toContain("backdrop-blur");
+    expect(menu.style.isolation).toBe("isolate");
+    const items = within(menu).getAllByRole("menuitem");
+    const routeItems = items.filter((el) => el.hasAttribute("href"));
+    expect(routeItems.map((el) => el.getAttribute("href"))).toEqual([
+      "/agents",
+      "/supply-chain",
+      "/observability",
+      "/spend",
+      "/settings",
+      "/plans",
+    ]);
+    expect(within(menu).getByRole("menuitem", { name: /Specialist Analysts/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Supply Chain Map/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Telemetry & RAG/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Token Spend/i })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(within(menu).getByRole("menuitem", { name: /Model Settings/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Plans & Proof/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Keyboard Shortcuts/i })).toBeInTheDocument();
+
+    // Closes on Escape
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: /workspace tools/i })).not.toBeInTheDocument();
+    expect(toolsBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Re-open and close on outside click
+    fireEvent.click(toolsBtn);
+    expect(screen.getByRole("menu", { name: /workspace tools/i })).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu", { name: /workspace tools/i })).not.toBeInTheDocument();
+  });
+
+  it("closes Tools dropdown automatically on route change", () => {
+    mockedPathname = "/";
+    const { rerender } = render(<AppNav />);
+    const toolsBtn = screen.getByRole("button", { name: /tools/i });
+    fireEvent.click(toolsBtn);
+    expect(screen.getByRole("menu", { name: /workspace tools/i })).toBeInTheDocument();
+
+    mockedPathname = "/agents";
+    rerender(<AppNav />);
+    expect(screen.queryByRole("menu", { name: /workspace tools/i })).not.toBeInTheDocument();
+    expect(toolsBtn).toHaveAttribute("data-active", "true");
+  });
+
+  it("MobileNav mirrors the 5 primary destinations and separated Workspace Tools section", () => {
+    mockedPathname = "/supply-chain";
+    render(<MobileNav />);
+    fireEvent.click(screen.getByRole("button", { name: /open navigation menu/i }));
+
+    const dialog = screen.getByRole("dialog", { name: /navigation/i });
+    expect(within(dialog).getByText("Workspace Tools")).toBeInTheDocument();
+    const links = within(dialog).getAllByRole("link");
+    expect(links.map((el) => el.getAttribute("href"))).toEqual([
+      "/",
+      "/tickers",
+      "/portfolio",
+      "/signals",
+      "/performance",
+      "/agents",
+      "/supply-chain",
+      "/observability",
+      "/spend",
+      "/settings",
+      "/plans",
+    ]);
+    expect(within(dialog).getByRole("link", { name: /Supply Chain Map/i })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  it("highlights Tools button when visiting /agents, /supply-chain, /observability, /settings, or /plans", () => {
+    for (const route of ["/agents", "/supply-chain", "/observability", "/settings", "/plans"]) {
+      mockedPathname = route;
+      const { unmount } = render(<AppNav />);
+      expect(screen.getByRole("button", { name: /tools/i })).toHaveAttribute("data-active", "true");
+      expect(screen.getByRole("link", { name: "Insight" })).not.toHaveAttribute("aria-current");
+      expect(screen.getByRole("link", { name: "Analyze" })).not.toHaveAttribute("aria-current");
+      expect(screen.getByTestId("nav-portfolio-link")).not.toHaveAttribute("aria-current");
+      expect(screen.getByRole("link", { name: "Library" })).not.toHaveAttribute("aria-current");
+      expect(screen.getByRole("link", { name: "Track Record" })).not.toHaveAttribute("aria-current");
+      unmount();
+    }
+  });
+
+  it("renders Portfolio link in AppNav & MobileNav pointing to /portfolio, shows live holdings count badge only when holdings exist, and reacts to mp-portfolio-change & storage events", () => {
+    mockedPathname = "/portfolio";
+    render(
+      <div>
+        <AppNav />
+        <MobileNav />
+      </div>,
+    );
+
+    // 1. Empty state: Portfolio links exist & highlight on /portfolio with ZERO count badge
+    const desktopPortfolioLink = screen.getByTestId("nav-portfolio-link");
+    expect(desktopPortfolioLink).toHaveAttribute("href", "/portfolio");
+    expect(desktopPortfolioLink).toHaveAttribute("aria-current", "page");
+    expect(desktopPortfolioLink.textContent?.trim()).toBe("Portfolio");
+    expect(screen.queryByTestId("nav-portfolio-count")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /open navigation menu/i }));
+    const mobileDrawer = document.getElementById("mobile-nav-drawer");
+    expect(mobileDrawer).not.toBeNull();
+    expect(mobileDrawer!.className).toContain("bg-white");
+    expect(mobileDrawer!.className).toContain("dark:bg-[#161e2e]");
+    expect(mobileDrawer!.className).not.toContain("al-glass");
+    expect(mobileDrawer!.style.isolation).toBe("isolate");
+
+    const mobilePortfolioLink = screen.getByTestId("mobile-nav-portfolio-link");
+    expect(mobilePortfolioLink).toHaveAttribute("href", "/portfolio");
+    expect(mobilePortfolioLink).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByTestId("mobile-nav-portfolio-count")).not.toBeInTheDocument();
+
+    // 2. Populated object payload ({ holdings: [...] }) + mp-portfolio-change -> live count pill "4"
+    window.localStorage.setItem(
+      "marketpulse-portfolio-holdings-v1",
+      JSON.stringify({
+        holdings: [
+          { ticker: "NVDA", shares: 10, avgCost: 120 },
+          { ticker: "MSFT", shares: 5, avgCost: 410 },
+          { ticker: "0700.HK", shares: 100, avgCost: 380 },
+          { ticker: "LLY", shares: 2, avgCost: 780 },
+        ],
+        cashUsd: 5000,
+      }),
+    );
+    fireEvent(window, new Event("mp-portfolio-change"));
+
+    expect(screen.getByTestId("nav-portfolio-count")).toHaveTextContent("4");
+    expect(screen.getByTestId("mobile-nav-portfolio-count")).toHaveTextContent("4");
+
+    // 3. Array payload + cross-tab storage event -> live updates to "2" (ignoring zero-share items)
+    window.localStorage.setItem(
+      "marketpulse-portfolio-holdings-v1",
+      JSON.stringify([
+        { ticker: "NVDA", shares: 10 },
+        { ticker: "0700.HK", shares: 100 },
+        { ticker: "TSLA", shares: 0 },
+      ]),
+    );
+    fireEvent(
+      window,
+      new StorageEvent("storage", { key: "marketpulse-portfolio-holdings-v1" }),
+    );
+
+    expect(screen.getByTestId("nav-portfolio-count")).toHaveTextContent("2");
+    expect(screen.getByTestId("mobile-nav-portfolio-count")).toHaveTextContent("2");
+
+    // 4. Malformed JSON or empty array -> stays clean with zero badge
+    window.localStorage.setItem("marketpulse-portfolio-holdings-v1", "{broken");
+    fireEvent(window, new Event("mp-portfolio-change"));
+    expect(screen.queryByTestId("nav-portfolio-count")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-nav-portfolio-count")).not.toBeInTheDocument();
+
+    window.localStorage.setItem("marketpulse-portfolio-holdings-v1", JSON.stringify([]));
+    fireEvent(window, new Event("mp-portfolio-change"));
+    expect(screen.queryByTestId("nav-portfolio-count")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-nav-portfolio-count")).not.toBeInTheDocument();
+  });
+});
+
+// ── KeyboardShortcutsModal (? Cheatsheet) ────────────────────────────────────
+
+describe("KeyboardShortcutsModal (? cheatsheet & AppNav Tools wiring)", () => {
+  it("opens on pressing ?, uses a solid-surface dialog, lists all 7 shortcuts, and closes on Escape or backdrop", () => {
+    render(<AppNav />);
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    // Press `?` globally to open
+    fireEvent.keyDown(document, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(modal).toBeInTheDocument();
+    expect(modal).toHaveAttribute("role", "dialog");
+    expect(modal).toHaveAttribute("aria-modal", "true");
+
+    // Solid-surface modal rule: solid elevated surface, never al-glass or backdrop-blur on panel
+    expect(modal.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(modal.className).not.toContain("al-glass");
+    expect(modal.className).not.toContain("backdrop-blur");
+
+    // Verify all 10 live Superhuman & 30s Blitz shortcuts are rendered cleanly
+    const list = within(modal).getByRole("list", { name: /available keyboard shortcuts/i });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(10);
+    expect(within(list).getByText(/Pin \/ Unpin Stock Inside 30s Blitz/i)).toBeInTheDocument();
+    expect(within(list).getByText(/Open Anti-FOMO Buy Check Inside 30s Blitz/i)).toBeInTheDocument();
+    expect(screen.getByTestId("keyboard-shortcuts-backdrop").className).not.toContain("backdrop-blur");
+    expect(within(modal).getByTestId("shortcuts-scope-filter")).toBeInTheDocument();
+
+    expect(within(list).getByText("⌘K")).toBeInTheDocument();
+    expect(within(list).getByText("Ctrl+K")).toBeInTheDocument();
+    expect(within(list).getByText("U")).toBeInTheDocument();
+    expect(within(list).getByText(/NVDA vs MSFT/i)).toBeInTheDocument();
+
+    expect(within(list).getByText("J")).toBeInTheDocument();
+    expect(within(list).getByText("K")).toBeInTheDocument();
+    expect(
+      within(list).getByText(/Step down \/ up rows in Library \(\/signals\) & Watchlist \(\/list\)/i),
+    ).toBeInTheDocument();
+
+    expect(within(list).getByText("I")).toBeInTheDocument();
+    expect(
+      within(list).getByText(/Open Quick-Inspect \(\/signals\) or 30s Instant Brief \(\/list\)/i),
+    ).toBeInTheDocument();
+
+    expect(within(list).getByText("←")).toBeInTheDocument();
+    expect(within(list).getByText("→")).toBeInTheDocument();
+    expect(
+      within(list).getByText(/Step Prev \/ Next stock inside 30s Instant Brief & Quick-Inspect Drawers/i),
+    ).toBeInTheDocument();
+
+    expect(within(list).getByText("R")).toBeInTheDocument();
+    expect(
+      within(list).getByText(
+        /Mark stock reviewed & auto-advance inside 30s Instant Brief \(Commute Blitz\)/i,
+      ),
+    ).toBeInTheDocument();
+
+    expect(within(list).getByText("Esc")).toBeInTheDocument();
+    expect(
+      within(list).getByText(/Close any open drawer, modal, or clear keyboard focus/i),
+    ).toBeInTheDocument();
+
+    expect(within(list).getByText("?")).toBeInTheDocument();
+    expect(within(list).getByText(/Toggle this Keyboard Shortcuts guide/i)).toBeInTheDocument();
+
+    // Press Escape to close
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    // Re-open via Tools dropdown button, then close via backdrop click
+    fireEvent.click(screen.getByRole("button", { name: /tools/i }));
+    fireEvent.click(screen.getByTestId("tools-keyboard-shortcuts-btn"));
+    expect(screen.queryByRole("menu", { name: /workspace tools/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId("keyboard-shortcuts-modal")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("keyboard-shortcuts-backdrop"));
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+  });
+
+  it("ignores ? while typing inside an <input>, <textarea>, or with modifier keys, and supports marketpulse:open-shortcuts", () => {
+    render(
+      <div>
+        <input aria-label="Ticker search" />
+        <textarea aria-label="Analyst note" />
+        <KeyboardShortcutsModal />
+      </div>,
+    );
+
+    const input = screen.getByLabelText("Ticker search");
+    input.focus();
+    fireEvent.keyDown(input, { key: "?", shiftKey: true });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    const textarea = screen.getByLabelText("Analyst note");
+    textarea.focus();
+    fireEvent.keyDown(textarea, { key: "?", shiftKey: true });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    // Blur editable fields, then verify modifier combos are ignored
+    textarea.blur();
+    fireEvent.keyDown(document, { key: "?", ctrlKey: true });
+    fireEvent.keyDown(document, { key: "?", metaKey: true });
+    fireEvent.keyDown(document, { key: "?", altKey: true });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    // Programmatic custom window event opens it cleanly, and X button closes it
+    fireEvent(window, new CustomEvent(OPEN_SHORTCUTS_EVENT));
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(modal).toBeInTheDocument();
+    fireEvent.click(within(modal).getByRole("button", { name: /close keyboard shortcuts/i }));
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+  });
+
+  it("unifies footer ? Shortcuts and ? hotkey across AppNav + KeyboardShortcuts into one solid-opaque modal with G chords and never stacks two dialogs", async () => {
+    render(
+      <div>
+        <AppNav />
+        <button
+          type="button"
+          onClick={triggerKeyboardShortcutsModal}
+          aria-label="Show keyboard shortcuts"
+        >
+          ? Shortcuts
+        </button>
+        <KeyboardShortcuts />
+      </div>,
+    );
+
+    const footerBtn = screen.getByRole("button", { name: /show keyboard shortcuts/i });
+    footerBtn.focus();
+
+    // 1. Clicking footer ? Shortcuts opens EXACTLY ONE solid-opaque unified modal
+    fireEvent.click(footerBtn);
+    const dialogsAfterFooter = screen.getAllByRole("dialog");
+    expect(dialogsAfterFooter).toHaveLength(1);
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(modal.className).toContain("bg-white");
+    expect(modal.className).toContain("dark:bg-[#161e2e]");
+    expect(modal.className).not.toContain("al-glass");
+    expect(modal.className).not.toContain("backdrop-blur");
+    expect(modal.style.isolation).toBe("isolate");
+
+    // Contains BOTH Workspace & 60s Blitz commands (including R, U, P, B and ←/→) AND Quick Navigation Chords (G then H/D/L/R/P/A/S)
+    const commandsList = within(modal).getByRole("list", {
+      name: /available keyboard shortcuts/i,
+    });
+    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(10);
+    expect(within(commandsList).getByText("R")).toBeInTheDocument();
+    expect(within(commandsList).getByText("U")).toBeInTheDocument();
+    expect(within(commandsList).getByText("P")).toBeInTheDocument();
+    expect(within(commandsList).getByText("B")).toBeInTheDocument();
+    expect(within(modal).getByTestId("shortcuts-scope-blitz")).toBeInTheDocument();
+    expect(screen.getByTestId("keyboard-shortcuts-backdrop").className).not.toContain("backdrop-blur");
+    expect(within(commandsList).getByText("←")).toBeInTheDocument();
+    expect(within(commandsList).getByText("→")).toBeInTheDocument();
+
+    const chordsRegion = within(modal).getByRole("region", {
+      name: /workspace navigation chords/i,
+    });
+    expect(within(chordsRegion).getByText("Quick Navigation Chords")).toBeInTheDocument();
+    const chordLinks = within(chordsRegion).getAllByRole("link");
+    expect(chordLinks.map((el) => el.getAttribute("href"))).toEqual([
+      "/",
+      "/tickers",
+      "/list",
+      "/signals",
+      "/performance",
+      "/agents",
+      "/observability",
+    ]);
+
+    // 2. Pressing ? while open via footer closes the single dialog (never stacks a second modal)
+    fireEvent.keyDown(document, { key: "?", shiftKey: true });
+    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+
+    // 3. Pressing ? opens the EXACT SAME single unified modal (still 1 dialog, never 2)
+    footerBtn.focus();
+    fireEvent.keyDown(document, { key: "?", shiftKey: true });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    const modalFromKey = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(
+      within(modalFromKey).getByRole("region", { name: /workspace navigation chords/i }),
+    ).toBeInTheDocument();
+
+    // 4. Pressing Escape closes cleanly and restores focus to the previous trigger
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(footerBtn);
+    });
   });
 });
 
 describe("HubSubNav", () => {
-  it("marks active sub-route tab with aria-current='page'", () => {
+  it("marks active Track Record sub-route tab with aria-current='page'", () => {
     mockedPathname = "/accuracy";
     render(<HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />);
-    expect(screen.getByRole("link", { name: "Track Record" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("link", { name: "Performance" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "Audit Ledger" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Overview" })).not.toHaveAttribute("aria-current");
   });
 
-  it("renders all Desk sub-tabs", () => {
+  it("renders updated Analyze, Library, and System sub-tabs", () => {
     mockedPathname = "/tickers";
-    render(<HubSubNav items={DESK_SUB_NAV} />);
-    expect(screen.getByRole("link", { name: "Decision Desk" })).toHaveAttribute("aria-current", "page");
+    const { rerender } = render(<HubSubNav items={DESK_SUB_NAV} />);
+    expect(screen.getByRole("link", { name: "Single Stock" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Watchlist" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Sectors" })).toBeInTheDocument();
+
+    mockedPathname = "/signals";
+    rerender(<HubSubNav items={RESEARCH_SUB_NAV} />);
+    expect(screen.getByRole("link", { name: "Signal History" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Sector Reports" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Supply Chain/i })).not.toBeInTheDocument();
+
+    mockedPathname = "/settings";
+    rerender(<HubSubNav items={SYSTEM_SUB_NAV} />);
+    expect(screen.getByRole("link", { name: "Telemetry" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Token Spend" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Model Settings" })).toHaveAttribute("aria-current", "page");
   });
 });
 
@@ -250,5 +675,84 @@ describe("citations helpers", () => {
 
     const byTitle = resolveCitationEntry("SEC NVDA 10-Q", SAMPLE_SOURCES);
     expect(byTitle.sourceId).toBe("src-1");
+
+    expect(
+      stripCitationTags("Hyperscaler capex revisions up 14% YoY [SOURCE: Yahoo Finance]."),
+    ).toBe("Hyperscaler capex revisions up 14% YoY.");
+    expect(stripCitationTags(null)).toBe("");
+  });
+});
+
+// ── UserMenu Solid-Opaque Dark Mode Dropdown ──────────────────────────────────
+
+describe("UserMenu (solid-opaque dropdown & Escape focus restoration)", () => {
+  it("opens with 100% solid opaque Light/Dark classes (zero al-glass/backdrop-blur), closes on Escape, and restores focus to trigger", async () => {
+    const fetchMeSpy = vi.spyOn(api, "fetchMe").mockResolvedValue({
+      id: 1,
+      email: "alice@fund.io",
+      username: "Alice Chen",
+      saved_sectors: [],
+      preferences: {},
+      role: "admin",
+      status: "active",
+      picture: null,
+      last_login_at: "2026-06-09T12:00:00Z",
+      created_at: "2026-01-15T08:00:00Z",
+      updated_at: "2026-06-09T12:00:00Z",
+    });
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <UserMenu />
+        </QueryClientProvider>,
+      );
+
+      const trigger = screen.getByTestId("user-menu-trigger");
+      expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+      // Open dropdown
+      fireEvent.click(trigger);
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+      const menu = screen.getByRole("menu", { name: /account menu/i });
+      expect(menu.className).toContain("rounded-2xl");
+      expect(menu.className).toContain("bg-white");
+      expect(menu.className).toContain("dark:bg-[#161e2e]");
+      expect(menu.className).toContain("dark:border-slate-700");
+      expect(menu.className).toContain("shadow-2xl");
+      expect(menu.className).not.toContain("al-glass");
+      expect(menu.className).not.toContain("backdrop-blur");
+      expect(menu.innerHTML).not.toContain("al-glass");
+      expect(menu.innerHTML).not.toContain("backdrop-blur");
+      expect(menu.style.opacity).toBe("1");
+      expect(menu.style.isolation).toBe("isolate");
+
+      // Crisp solid Dark Mode item hover surfaces
+      const profileItem = within(menu).getByRole("menuitem", { name: "Profile" });
+      expect(profileItem.className).toContain("dark:hover:bg-[#1e293b]");
+      expect(within(menu).getByRole("menuitem", { name: /Analysts/i })).toBeInTheDocument();
+      expect(within(menu).getByRole("menuitem", { name: /Model Settings/i })).toBeInTheDocument();
+      expect(within(menu).getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
+
+      // Escape closes menu and restores focus to trigger
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("menu", { name: /account menu/i })).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(document.activeElement).toBe(trigger);
+
+      // Re-open and close on outside click
+      fireEvent.click(trigger);
+      expect(screen.getByRole("menu", { name: /account menu/i })).toBeInTheDocument();
+      fireEvent.mouseDown(document.body);
+      expect(screen.queryByRole("menu", { name: /account menu/i })).not.toBeInTheDocument();
+    } finally {
+      fetchMeSpy.mockRestore();
+    }
   });
 });

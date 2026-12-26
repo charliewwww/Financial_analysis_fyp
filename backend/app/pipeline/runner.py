@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -57,6 +58,10 @@ from app.pipeline.signal_extractor import (  # noqa: E402
     SignalCardDraft,
     from_pipeline_state,
     is_failed_validation_status,
+)
+from app.services.prediction_resolver import (  # noqa: E402
+    _canonicalize_ticker,
+    _is_valid_price,
 )
 
 logger = logging.getLogger(__name__)
@@ -196,6 +201,27 @@ async def _db_update(run_id: str, **kwargs: Any) -> None:
         await repo.update_run_status(conn, run_id, **kwargs)
 
 
+def _finite_real_or_none(value: Any) -> float | None:
+    """Return ``float(value)`` for finite real numbers, rejecting bool/NaN/Inf."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    return num if math.isfinite(num) else None
+
+
+def _sanitize_probability(value: Any) -> float | None:
+    """Return a finite probability clamped to ``[0.0, 1.0]``, else ``None``."""
+    num = _finite_real_or_none(value)
+    if num is None:
+        return None
+    return max(0.0, min(1.0, num))
+
+
+def _positive_price_or_none(value: Any) -> float | None:
+    """Return ``float(value)`` for finite strictly positive real numbers, else ``None``."""
+    return float(value) if _is_valid_price(value) else None
+
+
 def _prediction_rows_from_state(state: Any, primary_ticker: str | None = None) -> list[dict[str, Any]]:
     """Build prediction rows from the legacy PipelineState price snapshots.
 
@@ -210,7 +236,7 @@ def _prediction_rows_from_state(state: Any, primary_ticker: str | None = None) -
     structured = extract_structured_call(text)
     horizons = extract_horizons(text) or (getattr(state, "horizons", None) or {})
     fallback_signal = structured.get("signal") or (extract_signal(text) if text else None)
-    primary = str(primary_ticker or "").upper()
+    primary = _canonicalize_ticker(primary_ticker)
     try:
         from agents.llm_client import REASONING_MODEL
     except Exception:
@@ -218,30 +244,39 @@ def _prediction_rows_from_state(state: Any, primary_ticker: str | None = None) -
     model = getattr(state, "model_override", "") or REASONING_MODEL
 
     ai_predictions = getattr(state, "ai_predictions", None) or []
-    ai_by_ticker = {
-        str(pred.get("ticker", "")).upper(): pred
-        for pred in ai_predictions
-        if isinstance(pred, dict) and pred.get("ticker")
-    }
+    ai_by_ticker: dict[str, dict[str, Any]] = {}
+    for pred in ai_predictions:
+        if not isinstance(pred, dict) or not pred.get("ticker"):
+            continue
+        canonical_pred = _canonicalize_ticker(pred.get("ticker"))
+        if canonical_pred:
+            ai_by_ticker[canonical_pred] = pred
 
     rows: list[dict[str, Any]] = []
     for price in getattr(state, "prices", None) or []:
-        if not isinstance(price, dict) or price.get("error") or not price.get("price"):
+        if not isinstance(price, dict) or price.get("error"):
             continue
-        ticker = str(price.get("ticker", "")).upper()
+        price_val = price.get("price")
+        if not _is_valid_price(price_val):
+            continue
+        ticker = _canonicalize_ticker(price.get("ticker"))
         if not ticker:
             continue
+        price_at_report = float(price_val)
+        change_1w = _finite_real_or_none(price.get("change_1w_pct"))
         ai = ai_by_ticker.get(ticker, {})
         direction = ai.get("direction")
         if not direction and ticker == primary:
             direction = fallback_signal
-        expected = ai.get("expected_move_pct")
+        expected = _finite_real_or_none(ai.get("expected_move_pct"))
         if expected is None and ticker == primary:
-            expected = structured.get("expected_move_pct")
+            expected = _finite_real_or_none(structured.get("expected_move_pct"))
         predicted_text = ai.get("predicted_change") or ai.get("predicted_change_pct")
         if expected is None:
-            expected = midpoint_pct(predicted_text)
+            expected = _finite_real_or_none(midpoint_pct(predicted_text))
         if ticker == primary and horizons:
+            short_prob = _sanitize_probability(structured.get("probability_up"))
+            short_stop = _positive_price_or_none(structured.get("invalidation_price"))
             for key, days in HORIZON_WINDOWS.items():
                 block = horizons.get(key) or {}
                 stance = block.get("stance")
@@ -249,36 +284,40 @@ def _prediction_rows_from_state(state: Any, primary_ticker: str | None = None) -
                     continue
                 rows.append({
                     "ticker": ticker,
-                    "price_at_report": price.get("price"),
-                    "change_1w_at_report": price.get("change_1w_pct"),
+                    "price_at_report": price_at_report,
+                    "change_1w_at_report": change_1w,
                     "ai_direction": stance,
                     "ai_predicted_change": predicted_text if key == "short" else None,
                     "ai_reasoning": block.get("why") or structured.get("catalyst"),
                     "ai_risk": block.get("invalidated_if") or structured.get("risk"),
-                    "probability_up": structured.get("probability_up") if key == "short" else None,
+                    "probability_up": short_prob if key == "short" else None,
                     "expected_move_pct": expected if key == "short" else None,
                     "horizon_days": days,
-                    "stop_price": structured.get("invalidation_price") if key == "short" else None,
+                    "stop_price": short_stop if key == "short" else None,
                     "model": model,
                     "prompt_version": PROMPT_VERSION,
                 })
             continue
+        probability_up = _sanitize_probability(ai.get("probability_up"))
+        if probability_up is None and ticker == primary:
+            probability_up = _sanitize_probability(structured.get("probability_up"))
+        stop_price = _positive_price_or_none(ai.get("invalidation_price"))
+        if stop_price is None:
+            stop_price = _positive_price_or_none(ai.get("stop_price"))
+        if stop_price is None and ticker == primary:
+            stop_price = _positive_price_or_none(structured.get("invalidation_price"))
         rows.append({
             "ticker": ticker,
-            "price_at_report": price.get("price"),
-            "change_1w_at_report": price.get("change_1w_pct"),
+            "price_at_report": price_at_report,
+            "change_1w_at_report": change_1w,
             "ai_direction": direction,
             "ai_predicted_change": predicted_text,
             "ai_reasoning": ai.get("reasoning") or (structured.get("catalyst") if ticker == primary else None),
             "ai_risk": ai.get("key_risk") or ai.get("risk_level") or (structured.get("risk") if ticker == primary else None),
-            "probability_up": ai.get("probability_up") if ai.get("probability_up") is not None else (
-                structured.get("probability_up") if ticker == primary else None
-            ),
+            "probability_up": probability_up,
             "expected_move_pct": expected,
             "horizon_days": ai.get("horizon_days") or structured.get("horizon_days") or HORIZON_TRADING_DAYS,
-            "stop_price": ai.get("invalidation_price") or (
-                structured.get("invalidation_price") if ticker == primary else None
-            ),
+            "stop_price": stop_price,
             "model": model,
             "prompt_version": PROMPT_VERSION,
         })
@@ -328,7 +367,9 @@ async def _maybe_autogenerate_verdict(
     from app.db.tables import pipeline_runs
     from app.services.chief_strategist import generate_verdict
 
-    symbol = ticker.upper()
+    symbol = _canonicalize_ticker(ticker)
+    if not symbol:
+        return
     try:
         async with get_engine().begin() as conn:
             # Are any sibling analyst runs for this ticker still in flight?

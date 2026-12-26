@@ -6,7 +6,9 @@ simple. The frontend calls them lazily from the Accuracy → "Ablation" tab.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, is_dataclass
+from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -18,9 +20,48 @@ from app.pipeline import runner as _runner  # noqa: F401 — sys.path patch
 from app.services import accuracy_resolver, prediction_resolver
 from app.services.performance import build_performance
 
+logger = logging.getLogger(__name__)
+
 DB = Annotated[AsyncConnection, Depends(get_db)]
 
 router = APIRouter(tags=["evaluations"])
+
+_ALLOWED_MARKETS = frozenset({"", "all", "us", "hk"})
+_ALLOWED_SOURCES = frozenset({"all", "analyst", "house"})
+_ALLOWED_HORIZONS = frozenset({"", "all", "5", "63", "252"})
+
+
+def _parse_iso_date(value: str | None) -> tuple[date | None, str | None]:
+    """Validate and normalize an optional YYYY-MM-DD query date."""
+    if value is None or not value.strip():
+        return None, None
+    cleaned = value.strip()
+    try:
+        parsed = date.fromisoformat(cleaned)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid date format. Use YYYY-MM-DD.",
+        ) from exc
+    if parsed.isoformat() != cleaned:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid date format. Use YYYY-MM-DD.",
+        )
+    return parsed, parsed.isoformat()
+
+
+def _concise_error_summary(exc: Exception, *, max_len: int = 160) -> str:
+    """Return a single-line, traceback-free summary for client-visible error notes."""
+    first_line = next(
+        (line.strip() for line in str(exc).splitlines() if line.strip()),
+        "",
+    )
+    if not first_line or "traceback" in first_line.lower():
+        return type(exc).__name__
+    if len(first_line) > max_len:
+        return f"{first_line[: max_len - 1].rstrip()}…"
+    return first_line
 
 
 def _to_dict(obj: Any) -> Any:
@@ -37,7 +78,9 @@ def _to_dict(obj: Any) -> Any:
     "/evaluations/ablation",
     summary="Run the validation-layer ablation study",
 )
-async def get_ablation(max_reports: int = 100) -> dict:
+async def get_ablation(
+    max_reports: int = Query(default=100, ge=1, le=500),
+) -> dict:
     try:
         from evals.ablation_study import run_ablation_study  # type: ignore[import]
     except Exception as exc:
@@ -79,15 +122,46 @@ async def get_performance(
     date_to: str | None = Query(default=None, description="YYYY-MM-DD"),
     horizon: str | None = Query(default="all", description="5 | 63 | 252 | all"),
 ) -> dict[str, Any]:
+    raw_market = (market or "").strip().lower()
+    if raw_market not in _ALLOWED_MARKETS:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid market filter. Use 'us', 'hk', or 'all'.",
+        )
+    clean_market = None if raw_market in {"", "all"} else raw_market
+
+    clean_source = source.strip().lower()
+    if clean_source not in _ALLOWED_SOURCES:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid source filter. Use 'all', 'analyst', or 'house'.",
+        )
+
+    raw_horizon = (horizon or "").strip().lower()
+    if raw_horizon not in _ALLOWED_HORIZONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid horizon filter. Use 'all', '5', '63', or '252'.",
+        )
+    clean_horizon = "all" if raw_horizon in {"", "all"} else raw_horizon
+
+    from_dt, clean_date_from = _parse_iso_date(date_from)
+    to_dt, clean_date_to = _parse_iso_date(date_to)
+    if from_dt is not None and to_dt is not None and from_dt > to_dt:
+        raise HTTPException(
+            status_code=400,
+            detail="date_from cannot be later than date_to.",
+        )
+
     return await build_performance(
         db,
         user_email=user,
-        market=market,
-        source=source,
+        market=clean_market,
+        source=clean_source,
         agent=agent,
-        date_from=date_from,
-        date_to=date_to,
-        horizon=horizon,
+        date_from=clean_date_from,
+        date_to=clean_date_to,
+        horizon=clean_horizon,
     )
 
 
@@ -98,10 +172,31 @@ async def get_performance(
 async def resolve_now(db: DB, user: CurrentUser) -> dict[str, Any]:
     """Backfill missing directions, then score predictions and house verdicts."""
     del user  # auth gate; resolution itself is global for this local desk
-    predictions_resolved = await prediction_resolver.resolve_predictions(db)
-    verdicts = await accuracy_resolver.run_resolution(db)
+    errors: list[str] = []
+
+    predictions_resolved = 0
+    try:
+        raw_predictions = await prediction_resolver.resolve_predictions(db)
+        predictions_resolved = int(raw_predictions or 0)
+    except Exception as exc:
+        logger.warning("Prediction resolution failed: %s", exc)
+        errors.append(f"Prediction scoring skipped: {_concise_error_summary(exc)}")
+
+    verdicts_resolved = 0
+    lessons_updated = False
+    try:
+        verdicts = await accuracy_resolver.run_resolution(db)
+        if isinstance(verdicts, dict):
+            verdicts_resolved = int(verdicts.get("resolved", 0) or 0)
+            lessons_updated = bool(verdicts.get("lessons_updated", False))
+    except Exception as exc:
+        logger.warning("House verdict resolution failed: %s", exc)
+        errors.append(f"House verdict scoring skipped: {_concise_error_summary(exc)}")
+
     return {
         "predictions_resolved": predictions_resolved,
-        "verdicts_resolved": int(verdicts.get("resolved", 0)),
-        "lessons_updated": bool(verdicts.get("lessons_updated", False)),
+        "verdicts_resolved": verdicts_resolved,
+        "lessons_updated": lessons_updated,
+        "partial_error": bool(errors),
+        "errors": errors,
     }

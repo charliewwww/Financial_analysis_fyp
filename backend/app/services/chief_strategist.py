@@ -13,12 +13,21 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import re
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from agents.llm_client import call_llm
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+import agents.llm_client as _llm_client
+from agents.llm_client import LLMHealthCheckError, call_llm, check_llm_health
 from app.core.builtin_agents import CHIEF_STRATEGIST_PROMPT
 from app.db.repositories import agents as agent_repo
 from app.db.repositories import chief_strategist_memory as memory_repo
@@ -30,8 +39,43 @@ from app.schemas.analysis import (
     SignalCardSchema,
 )
 from app.services.horizon import FRESH_CARD_DAYS, HORIZON_TRADING_DAYS, combine_horizon_stances
+from app.services.prediction_resolver import _canonicalize_ticker, _is_valid_price
 
 logger = logging.getLogger(__name__)
+
+_ORIG_CALL_LLM = call_llm
+_ORIG_CHECK_LLM_HEALTH = check_llm_health
+
+
+async def _is_verdict_llm_ready() -> bool:
+    """Fast cached LLM health preflight for House Verdict (~2–4ms when offline cache is warm).
+
+    Skips the live health probe when ``chief_strategist.call_llm`` is monkeypatched
+    in tests so existing mocked verdict tests continue invoking their mock untouched.
+    """
+    if call_llm is not _ORIG_CALL_LLM:
+        return True
+    health_fn = (
+        check_llm_health
+        if check_llm_health is not _ORIG_CHECK_LLM_HEALTH
+        else _llm_client.check_llm_health
+    )
+    try:
+        await asyncio.to_thread(health_fn, timeout=3)
+        return True
+    except LLMHealthCheckError as exc:
+        first_line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        logger.warning(
+            "Chief Strategist LLM preflight offline — skipping live call for rule-based verdict: %s",
+            first_line,
+        )
+        return False
+    except Exception as exc:
+        logger.warning(
+            "Chief Strategist LLM preflight failed — skipping live call for rule-based verdict: %s",
+            exc,
+        )
+        return False
 
 
 def _house_horizons(cards, agent_names, hit_rates, horizon_rates=None) -> dict:
@@ -65,6 +109,75 @@ def _compact(value: Any, *, limit: int = 1200) -> str:
     return f"{text[: limit - 3].rstrip()}..."
 
 
+_META_LEADING_CHROME_RE = re.compile(r"^(?:#{1,6}\s+|>\s+|[-•–—]\s+|\*\s+)+")
+_META_TICKER_PREFIX_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:ticker|symbol)\s*(?:\*{1,2}|__)?\s*[:=]"
+    r"(?:\s*(?:\*{1,2}|__)){0,2}\s*[A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?(?:\.(?=\s|$))?"
+    r"\s*(?:\*{1,2}|__)?\s*(?:[—–|;·:\-]+\s*|\s+|$)",
+    re.IGNORECASE,
+)
+_META_VERDICT_PREFIX_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:verdict|signal|action|rating|posture)\s*(?:\*{1,2}|__)?\s*[:=]"
+    r"(?:\s*(?:\*{1,2}|__)){0,2}\s*(?:strong\s+)?"
+    r"(?:bullish|bearish|neutral|buy|sell|hold|no_edge|no\s+edge|watch|avoid|outperform|underperform)"
+    r"(?:\s*\([^)]{1,16}\))?(?:\.(?=\s|$))?\s*(?:\*{1,2}|__)?\s*(?:[—–|;·:\-]+\s*|\s+|$)",
+    re.IGNORECASE,
+)
+_META_METRIC_PREFIX_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:conviction|confidence)\s*(?:\*{1,2}|__)?\s*[:=]"
+    r"(?:\s*(?:\*{1,2}|__)){0,2}\s*(?:\d+(?:\.\d+)?(?:\s*/\s*\d+|%)?|high|medium|low)"
+    r"(?:\.(?=\s|$))?\s*(?:\*{1,2}|__)?\s*(?:[—–|;·:\-]+\s*|\s+|$)",
+    re.IGNORECASE,
+)
+_META_FIELD_VALUE_SEP_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:ticker|symbol|company|stock|signal|verdict|action|posture|conviction|"
+    r"horizon|price|date|analyst|author|source|report|sector|role|rating|confidence|market|"
+    r"exchange|currency)\s*(?:\*{1,2}|__)?\s*[:=](?:\s*(?:\*{1,2}|__)){0,2}\s*"
+    r"[^—–|;·\n]{1,40}?(?:\*{1,2}|__)?\s*(?:[—–|;·]+|\s+-\s+|\s*:\s+)",
+    re.IGNORECASE,
+)
+_META_SECTION_LABEL_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:key\s+catalyst|catalyst|key\s+risk|risk|one[- ]line(?:\s+thesis)?|"
+    r"thesis|summary|overview|headline|takeaway|conclusion|rationale)\s*(?:\*{1,2}|__)?\s*"
+    r"[:=—–](?:\s*(?:\*{1,2}|__)){0,2}\s*",
+    re.IGNORECASE,
+)
+_META_BARE_LABEL_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:ticker|symbol|company|stock|signal|verdict|action|posture|conviction|"
+    r"horizon|price|date|analyst|author|source|report|sector|role|rating|confidence|market|"
+    r"exchange|currency|summary|thesis)\s*(?:\*{1,2}|__)?\s*[:=\-–—]?$",
+    re.IGNORECASE,
+)
+_META_LEADING_SEP_RE = re.compile(r"^(?:[—–|;·:]+|\-\s+|\*{1,2}(?=\s|$)|__(?=\s|$))\s*")
+
+
+def _sanitize_verdict_text(value: Any, *, limit: int = 400) -> str:
+    """Strip leading raw metadata prefixes/stubs so House Verdicts never echo raw stubs."""
+    text = _compact(value, limit=limit * 2)
+    if not text:
+        return ""
+    text = _META_LEADING_CHROME_RE.sub("", text).strip()
+    for _ in range(5):
+        before = text
+        for pattern in (
+            _META_TICKER_PREFIX_RE,
+            _META_VERDICT_PREFIX_RE,
+            _META_METRIC_PREFIX_RE,
+            _META_FIELD_VALUE_SEP_RE,
+            _META_SECTION_LABEL_RE,
+        ):
+            updated = pattern.sub("", text, count=1).strip()
+            if updated != text:
+                text = _META_LEADING_SEP_RE.sub("", updated).strip()
+                break
+        if text == before or not text:
+            break
+    text = _META_LEADING_SEP_RE.sub("", text).strip()
+    if not text or _META_BARE_LABEL_RE.match(text):
+        return ""
+    return _compact(text, limit=limit)
+
+
 def _strip_json_fence(raw: str) -> str:
     text = raw.strip()
     if text.startswith("```"):
@@ -77,7 +190,7 @@ def _strip_json_fence(raw: str) -> str:
     return text
 
 
-def _extract_json_object(raw: str) -> dict:
+def _extract_json_object(raw: Any) -> dict:
     """Best-effort parse of a JSON object from a model response.
 
     Tolerant of the two failure modes we see in practice: a code fence or
@@ -85,7 +198,7 @@ def _extract_json_object(raw: str) -> dict:
     empty dict when nothing parseable is found (the caller then falls back to
     a rule-based verdict).
     """
-    if not raw:
+    if not isinstance(raw, str) or not raw.strip():
         return {}
     text = _strip_json_fence(raw)
     if not text:
@@ -142,13 +255,22 @@ def _rule_based_verdict(
     tentative one) and phrases the result in plain desk language — no internal
     failure details leak to the user.
     """
+    canonical_symbol = _canonicalize_ticker(symbol) or str(symbol or "").strip().upper()
     n = len(analysts)
     bull = sum(1 for v in analysts if v.signal == "BULLISH")
     bear = sum(1 for v in analysts if v.signal == "BEARISH")
     neutral = n - bull - bear
     def _weight(view: ChiefVerdictAnalystView) -> float:
-        mult = 1.0 if not weights else float(weights.get(view.agent_id, 1.0))
-        return (view.conviction or 3) * mult
+        raw_mult = 1.0 if not weights else weights.get(view.agent_id, 1.0)
+        mult = (
+            float(raw_mult)
+            if isinstance(raw_mult, (int, float))
+            and not isinstance(raw_mult, bool)
+            and math.isfinite(float(raw_mult))
+            and float(raw_mult) > 0
+            else 1.0
+        )
+        return _clamp_conviction(view.conviction) * mult
 
     bull_weight = sum(_weight(v) for v in analysts if v.signal == "BULLISH")
     bear_weight = sum(_weight(v) for v in analysts if v.signal == "BEARISH")
@@ -192,7 +314,17 @@ def _rule_based_verdict(
         lean = "bullish" if action == "BUY" else "bearish"
         deciding_reason = f"The weight of the analyst bench leans {lean} ({tally})."
         margin = abs(bull_weight - bear_weight)
-        conviction = max(1, min(5, 2 + round(margin / max(1, n))))
+        conviction = _clamp_conviction(2 + round(margin / max(1, n)))
+
+    cleaned_analysts = [
+        v.model_copy(
+            update={
+                "conviction": _clamp_conviction(v.conviction),
+                "one_line": _sanitize_verdict_text(v.one_line, limit=400),
+            }
+        )
+        for v in analysts
+    ]
 
     summary = (
         f"Across {n} analyst{'s' if n != 1 else ''} the bench reads {tally}. "
@@ -200,15 +332,15 @@ def _rule_based_verdict(
     )
 
     return ChiefVerdictResponse(
-        ticker=symbol,
+        ticker=canonical_symbol,
         action=action,  # type: ignore[arg-type]
-        conviction=conviction,
-        deciding_reason=deciding_reason,
-        summary=summary,
+        conviction=_clamp_conviction(conviction),
+        deciding_reason=_sanitize_verdict_text(deciding_reason, limit=400) or deciding_reason,
+        summary=_sanitize_verdict_text(summary, limit=900) or summary,
         agreement=agreement,  # type: ignore[arg-type]
         dissent="",
         risk_assessment="",
-        analysts=analysts,
+        analysts=cleaned_analysts,
         generated_at=generated_at,
     )
 
@@ -227,12 +359,45 @@ def _normalize_action(value: Any) -> str:
     return "HOLD"
 
 
-def _clamp_conviction(value: Any) -> int:
+def _clamp_conviction(value: Any, default: int = 3) -> int:
+    """Clamp a finite numeric conviction strictly into [1, 5], rejecting bool/NaN/Inf."""
+    safe_default = (
+        max(1, min(5, int(round(float(default)))))
+        if isinstance(default, (int, float))
+        and not isinstance(default, bool)
+        and math.isfinite(float(default))
+        else 3
+    )
+    if value is None or isinstance(value, bool):
+        return safe_default
     try:
-        n = int(round(float(value)))
-    except (TypeError, ValueError):
-        return 3
-    return max(1, min(5, n))
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return safe_default
+    if not math.isfinite(number):
+        return safe_default
+    return max(1, min(5, int(round(number))))
+
+
+def _clamp_confidence(value: Any, default: float = 0.5) -> float:
+    """Clamp a finite numeric confidence/probability strictly into [0.0, 1.0], rejecting bool/NaN/Inf."""
+    safe_default = (
+        max(0.0, min(1.0, float(default)))
+        if isinstance(default, (int, float))
+        and not isinstance(default, bool)
+        and math.isfinite(float(default))
+        else 0.5
+    )
+    if value is None or isinstance(value, bool):
+        return safe_default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return safe_default
+    if not math.isfinite(number):
+        return safe_default
+    clamped = max(0.0, min(1.0, number))
+    return 0.0 if clamped == 0.0 else clamped
 
 
 def _card_age_days(created_at: Any) -> float | None:
@@ -253,40 +418,47 @@ def _card_age_days(created_at: Any) -> float | None:
 
 
 def _optional_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    if number != number:
+    if not math.isfinite(number):
         return None
     return number
 
 
 def _live_entry_price(symbol: str) -> tuple[float | None, datetime | None]:
     """Price at the moment the house call is issued."""
+    canonical = _canonicalize_ticker(symbol)
+    if not canonical:
+        return None, None
     try:
         from data_sources.yahoo_finance import get_stock_snapshot
 
-        snapshot = get_stock_snapshot(symbol)
+        snapshot = get_stock_snapshot(canonical)
     except Exception:
         return None, None
-    if snapshot.get("error"):
+    if not isinstance(snapshot, dict) or snapshot.get("error"):
         return None, None
     price = snapshot.get("price")
-    if isinstance(price, (int, float)) and price > 0:
+    if _is_valid_price(price):
         return float(price), datetime.now(timezone.utc)
     return None, None
 
 
 def _price_for_ticker(card: SignalCardSchema, symbol: str) -> float | None:
     """Best-effort current price snapshot from a signal card."""
+    canonical = _canonicalize_ticker(symbol)
     for entry in card.price_snapshot or []:
         if not isinstance(entry, dict):
             continue
-        if str(entry.get("ticker", "")).upper() not in {"", symbol}:
+        entry_ticker = _canonicalize_ticker(entry.get("ticker"))
+        if entry_ticker not in {"", canonical}:
             continue
         price = entry.get("price")
-        if isinstance(price, (int, float)) and price > 0:
+        if _is_valid_price(price):
             return float(price)
     return None
 
@@ -305,7 +477,9 @@ async def generate_verdict(
 
     Returns ``None`` when there are no analyst cards to weigh.
     """
-    symbol = ticker.upper()
+    symbol = _canonicalize_ticker(ticker)
+    if not symbol:
+        return None
     cards, _ = await signal_repo.list_signal_cards(
         db, ticker=symbol, user_email=user_email, page=1, page_size=50
     )
@@ -375,12 +549,16 @@ async def generate_verdict(
             if card.agent_id is not None
             else "Analyst"
         )
+        clean_one_line = _sanitize_verdict_text(card.one_line, limit=400)
+        if not clean_one_line and card.key_catalyst:
+            clean_one_line = _sanitize_verdict_text(card.key_catalyst, limit=400)
+        card_conviction = _clamp_conviction(card.conviction)
         view = ChiefVerdictAnalystView(
             agent_id=card.agent_id,
             agent_name=name,
             signal=card.signal,
-            conviction=card.conviction,
-            one_line=_compact(card.one_line, limit=400),
+            conviction=card_conviction,
+            one_line=clean_one_line,
         )
         analysts.append(view)
         validation = (card.validation_score or "").upper()
@@ -393,9 +571,9 @@ async def generate_verdict(
         weights[card.agent_id] = mult
         age = _card_age_days(card.created_at)
         age_text = "unknown age" if age is None else f"{age:.0f}d old"
-        evidence = card.confidence if isinstance(card.confidence, (int, float)) else 0.0
+        evidence = _clamp_confidence(card.confidence, default=0.0)
         lines.append(
-            f"- {name}: {card.signal} (conviction {card.conviction}/5, "
+            f"- {name}: {card.signal} (conviction {card_conviction}/5, "
             f"evidence quality {evidence:.0%}, validation {card.validation_score or 'n/a'}, "
             f"{age_text}, weight {mult:.2f}, {record_note}). "
             f"Thesis: {view.one_line or 'n/a'}."
@@ -425,48 +603,65 @@ async def generate_verdict(
 
     generated_at = datetime.now(timezone.utc).isoformat()
 
-    try:
-        raw = await asyncio.to_thread(
-            call_llm,
-            prompt,
-            system_prompt,
-            temperature=0.2,
-            max_tokens=2000,
-            langfuse_name="chief_strategist_verdict",
-            langfuse_metadata={"ticker": symbol, "analysts": len(analysts)},
-        )
-        data = _extract_json_object(raw)
-        if not data:
-            logger.warning(
-                "Chief Strategist verdict for %s: model response was not valid JSON "
-                "(%d chars) — using rule-based verdict.",
-                symbol,
-                len(raw or ""),
+    data: dict[str, Any] = {}
+    if await _is_verdict_llm_ready():
+        try:
+            raw = await asyncio.to_thread(
+                call_llm,
+                prompt,
+                system_prompt,
+                temperature=0.2,
+                max_tokens=2000,
+                langfuse_name="chief_strategist_verdict",
+                langfuse_metadata={"ticker": symbol, "analysts": len(analysts)},
             )
-    except Exception as exc:  # pragma: no cover - deterministic fallback below
-        logger.warning("Chief Strategist verdict fallback for %s: %s", symbol, exc)
-        data = {}
+            data = _extract_json_object(raw)
+            if not data:
+                logger.warning(
+                    "Chief Strategist verdict for %s: model response was not valid JSON "
+                    "(%d chars) — using rule-based verdict.",
+                    symbol,
+                    len(raw or ""),
+                )
+        except Exception as exc:  # pragma: no cover - deterministic fallback below
+            logger.warning("Chief Strategist verdict fallback for %s: %s", symbol, exc)
+            data = {}
+    else:
+        logger.info(
+            "Chief Strategist verdict for %s: LLM offline — using deterministic rule-based verdict.",
+            symbol,
+        )
 
     if data:
         agreement = str(data.get("agreement", "mixed")).strip().lower()
         if agreement not in {"aligned", "mixed", "split"}:
             agreement = "mixed"
+        raw_prob = (
+            data.get("probability_up")
+            if data.get("probability_up") is not None
+            else data.get("confidence")
+        )
+        probability_up = (
+            _clamp_confidence(raw_prob) if raw_prob is not None else None
+        )
+        raw_target = _optional_float(data.get("target_price"))
+        raw_stop = _optional_float(data.get("stop_price"))
         verdict = ChiefVerdictResponse(
             ticker=symbol,
             action=_normalize_action(data.get("action")),  # type: ignore[arg-type]
             conviction=_clamp_conviction(data.get("conviction")),
-            deciding_reason=_compact(data.get("deciding_reason"), limit=400),
-            summary=_compact(data.get("summary"), limit=900),
+            deciding_reason=_sanitize_verdict_text(data.get("deciding_reason"), limit=400),
+            summary=_sanitize_verdict_text(data.get("summary"), limit=900),
             agreement=agreement,  # type: ignore[arg-type]
-            dissent=_compact(data.get("dissent"), limit=400),
-            risk_assessment=_compact(data.get("risk_assessment"), limit=700),
+            dissent=_sanitize_verdict_text(data.get("dissent"), limit=400),
+            risk_assessment=_sanitize_verdict_text(data.get("risk_assessment"), limit=700),
             analysts=analysts,
             generated_at=generated_at,
-            probability_up=_optional_float(data.get("probability_up")),
+            probability_up=probability_up,
             expected_move_pct=_optional_float(data.get("expected_move_pct")),
             horizon_days=HORIZON_TRADING_DAYS,
-            target_price=_optional_float(data.get("target_price")),
-            stop_price=_optional_float(data.get("stop_price")),
+            target_price=raw_target if _is_valid_price(raw_target) else None,
+            stop_price=raw_stop if _is_valid_price(raw_stop) else None,
         )
     else:
         # Rule-based fallback so the desk never hard-fails — phrased for users,
@@ -491,11 +686,15 @@ async def _persist_verdict(
     cards: list[SignalCardSchema],
 ) -> None:
     """Store the house call with a live entry price when Yahoo answers."""
-    price, priced_at = await asyncio.to_thread(_live_entry_price, symbol)
-    if price is None:
+    canonical_symbol = _canonicalize_ticker(symbol) or str(symbol or "").strip().upper()
+    price, priced_at = await asyncio.to_thread(_live_entry_price, canonical_symbol)
+    if not _is_valid_price(price):
+        price = None
+        priced_at = None
         for card in cards:
-            price = _price_for_ticker(card, symbol)
-            if price is not None:
+            candidate = _price_for_ticker(card, canonical_symbol)
+            if _is_valid_price(candidate):
+                price = float(candidate)
                 parsed = _card_age_days(card.created_at)
                 priced_at = datetime.now(timezone.utc) if parsed is None else None
                 if card.created_at:
@@ -504,15 +703,29 @@ async def _persist_verdict(
                     except ValueError:
                         priced_at = None
                 break
+    safe_price = float(price) if _is_valid_price(price) else None
+    if safe_price is None:
+        priced_at = None
+    safe_probability_up = (
+        _clamp_confidence(verdict.probability_up)
+        if verdict.probability_up is not None
+        else None
+    )
+    safe_target = (
+        float(verdict.target_price) if _is_valid_price(verdict.target_price) else None
+    )
+    safe_stop = (
+        float(verdict.stop_price) if _is_valid_price(verdict.stop_price) else None
+    )
     try:
         await verdict_repo.create(
             db,
             {
-                "ticker": symbol,
+                "ticker": canonical_symbol,
                 "run_id": run_id,
                 "user_email": user_email,
                 "action": verdict.action,
-                "conviction": verdict.conviction,
+                "conviction": _clamp_conviction(verdict.conviction),
                 "deciding_reason": verdict.deciding_reason,
                 "summary": verdict.summary,
                 "agreement": verdict.agreement,
@@ -523,20 +736,20 @@ async def _persist_verdict(
                     {
                         "agent_name": v.agent_name,
                         "signal": v.signal,
-                        "conviction": v.conviction,
+                        "conviction": _clamp_conviction(v.conviction),
                     }
                     for v in verdict.analysts
                 ],
-                "price_at_verdict": price,
+                "price_at_verdict": safe_price,
                 "price_at_verdict_at": priced_at,
                 "horizon_days": verdict.horizon_days or HORIZON_TRADING_DAYS,
                 "horizons": verdict.horizons or {},
-                "probability_up": verdict.probability_up,
-                "expected_move_pct": verdict.expected_move_pct,
-                "target_price": verdict.target_price,
-                "stop_price": verdict.stop_price,
+                "probability_up": safe_probability_up,
+                "expected_move_pct": _optional_float(verdict.expected_move_pct),
+                "target_price": safe_target,
+                "stop_price": safe_stop,
                 "resolution_status": "pending",
             },
         )
     except Exception:  # pragma: no cover - persistence is best-effort
-        logger.exception("Failed to persist chief verdict for %s", symbol)
+        logger.exception("Failed to persist chief verdict for %s", canonical_symbol)

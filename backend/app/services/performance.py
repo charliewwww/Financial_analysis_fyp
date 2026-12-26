@@ -8,6 +8,8 @@ until 30 scored calls exist. This is a track record, not financial advice.
 from __future__ import annotations
 
 import json
+import math
+import re
 from datetime import datetime
 from typing import Any
 
@@ -17,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.db.tables import agents, chief_verdicts, predictions, signal_cards
 from app.services.horizon import (
     MIN_MEANINGFUL_SAMPLES,
+    _is_finite_real,
     binomial_p_value,
     brier_score,
     directional_breakdown,
@@ -36,6 +39,21 @@ _PRICE_TABLE = (
     ("claude", 3.0, 15.0),
     ("gemini", 0.1, 0.4),
 )
+
+_PAID_CLOUD_PREFIXES = (
+    "openrouter/",
+    "openai/",
+    "anthropic/",
+    "google/",
+    "deepseek/",
+    "gpt-",
+    "claude",
+    "gemini",
+)
+
+# Local Ollama model tag format such as `qwen3.5:9b`, `qwen2.5:14b`, `llama3.2:latest`,
+# `mistral:7b`, `phi4:latest`, `gemma3:12b` (excludes slash-prefixed cloud aggregators).
+_LOCAL_OLLAMA_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$")
 
 
 def _loads_json(value: Any) -> Any:
@@ -98,13 +116,31 @@ def _tokens(raw: Any) -> tuple[int, int, str]:
     )
 
 
+def _is_local_ollama_model(ident: str) -> bool:
+    if not ident:
+        return False
+    if "ollama" in ident:
+        return True
+    if any(ident.startswith(prefix) for prefix in _PAID_CLOUD_PREFIXES):
+        return False
+    return bool(_LOCAL_OLLAMA_TAG_RE.match(ident))
+
+
 def _estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float | None:
-    if prompt_tokens <= 0 and completion_tokens <= 0:
+    if not _is_finite_real(prompt_tokens) or not _is_finite_real(completion_tokens):
         return None
-    ident = (model or "").lower()
+    prompt_tok = int(prompt_tokens)
+    completion_tok = int(completion_tokens)
+    if prompt_tok <= 0 and completion_tok <= 0:
+        return None
+    prompt_tok = max(0, prompt_tok)
+    completion_tok = max(0, completion_tok)
+    ident = (model or "").strip().lower()
     for key, input_per_m, output_per_m in _PRICE_TABLE:
         if key in ident:
-            return (prompt_tokens * input_per_m + completion_tokens * output_per_m) / 1_000_000
+            return (prompt_tok * input_per_m + completion_tok * output_per_m) / 1_000_000
+    if _is_local_ollama_model(ident):
+        return 0.0
     return None
 
 
@@ -131,7 +167,11 @@ def _validation_bucket(status: str | None) -> str:
 
 def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
     """Pure metrics over already-loaded call dicts."""
-    scored = [c for c in calls if c.get("correct") is not None and c.get("change_pct") is not None]
+    scored = [
+        c
+        for c in calls
+        if c.get("correct") is not None and _is_finite_real(c.get("change_pct"))
+    ]
     pending = [c for c in calls if c.get("change_pct") is None and c.get("direction")]
     correct_n = sum(1 for c in scored if c["correct"])
     n = len(scored)
@@ -153,7 +193,10 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
     cost_known = False
 
     for call in scored:
-        change = float(call["change_pct"])
+        raw_change = call.get("change_pct")
+        if not _is_finite_real(raw_change):
+            continue
+        change = float(raw_change)
         direction = str(call.get("direction") or "")
         label = direction.upper()
         if label in {"BULLISH", "BEARISH", "BUY", "SELL"}:
@@ -161,31 +204,34 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
             if change > 0:
                 always_up_hits += 1
             prior = call.get("change_at_report")
-            if isinstance(prior, (int, float)):
+            if _is_finite_real(prior):
                 momentum_n += 1
-                predicted_up = prior > 0
+                predicted_up = float(prior) > 0
                 if predicted_up == (change > 0):
                     momentum_hits += 1
         signed = strategy_return(direction, change)
-        if signed is not None:
+        if signed is not None and _is_finite_real(signed):
             followed.append(signed)
             bench = call.get("benchmark_return")
-            if isinstance(bench, (int, float)):
-                excess_followed.append(signed - float(bench))
-                bench_returns.append(float(bench))
+            if _is_finite_real(bench):
+                bench_val = float(bench)
+                excess_followed.append(signed - bench_val)
+                bench_returns.append(bench_val)
         probability = call.get("probability_up")
-        if isinstance(probability, (int, float)):
+        if _is_finite_real(probability):
             brier_pairs.append((float(probability), 1 if change > 0 else 0))
         expected = call.get("expected_move_pct")
-        if isinstance(expected, (int, float)):
+        if _is_finite_real(expected):
             ic_pred.append(float(expected))
             ic_actual.append(change)
+        raw_prompt = call.get("prompt_tokens")
+        raw_completion = call.get("completion_tokens")
         estimate = _estimate_cost(
             str(call.get("model") or ""),
-            int(call.get("prompt_tokens") or 0),
-            int(call.get("completion_tokens") or 0),
+            int(raw_prompt) if _is_finite_real(raw_prompt) else 0,
+            int(raw_completion) if _is_finite_real(raw_completion) else 0,
         )
-        if estimate is not None:
+        if estimate is not None and _is_finite_real(estimate):
             cost_total += estimate
             cost_known = True
 
@@ -223,20 +269,29 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
 
     calibration = _calibration(brier_pairs)
     latest: dict[str, dict[str, Any]] = {}
-    ordered = sorted(calls, key=lambda c: (c.get("created_at") or "", c.get("id") or 0))
+    ordered = sorted(
+        calls,
+        key=lambda c: (
+            1 if c.get("source") == "house" else 0,
+            1 if c.get("change_pct") is not None else 0,
+            c.get("created_at") or "",
+            c.get("id") or 0,
+        ),
+    )
     for call in ordered:
         if not call.get("ticker"):
             continue
+        has_change = _is_finite_real(call.get("change_pct"))
         status = "pending"
-        if call.get("change_pct") is not None and call.get("correct") is True:
+        if has_change and call.get("correct") is True:
             status = "hit"
-        elif call.get("change_pct") is not None and call.get("correct") is False:
+        elif has_change and call.get("correct") is False:
             status = "miss"
-        elif call.get("change_pct") is not None:
+        elif has_change:
             status = "unscored"
         latest[str(call["ticker"]).upper()] = {
             "status": status,
-            "return_pct": call.get("change_pct"),
+            "return_pct": float(call["change_pct"]) if has_change else None,
             "direction": call.get("direction"),
             "source": call.get("source"),
             "signal_card_id": call.get("signal_card_id"),
@@ -306,7 +361,8 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _bucket_call(call: dict[str, Any]) -> str:
-    return _bucket(call.get("confidence") if isinstance(call.get("confidence"), (int, float)) else None)
+    conf = call.get("confidence")
+    return _bucket(float(conf) if _is_finite_real(conf) else None)
 
 
 def _calibration(pairs: list[tuple[float, int]]) -> list[dict[str, Any]]:
@@ -334,8 +390,11 @@ def _equity_curve(house_calls: list[dict[str, Any]]) -> dict[str, Any]:
     returns = []
     trades = 0
     for call in ordered:
-        signed = strategy_return(str(call.get("direction") or ""), float(call["change_pct"]))
-        if signed is None:
+        raw_change = call.get("change_pct")
+        if not _is_finite_real(raw_change):
+            continue
+        signed = strategy_return(str(call.get("direction") or ""), float(raw_change))
+        if signed is None or not _is_finite_real(signed):
             continue
         label = str(call.get("direction") or "").upper()
         cost = 0.001 if label in {"BUY", "SELL"} else 0.0
@@ -352,8 +411,10 @@ def _equity_curve(house_calls: list[dict[str, Any]]) -> dict[str, Any]:
     if len(returns) >= 2:
         mean = sum(returns) / len(returns)
         var = sum((r - mean) ** 2 for r in returns) / (len(returns) - 1)
-        if var > 0:
-            sharpe = round((mean / (var ** 0.5)) * (52 ** 0.5), 3)
+        if var > 0 and math.isfinite(var):
+            sharpe_raw = (mean / (var ** 0.5)) * (52 ** 0.5)
+            if math.isfinite(sharpe_raw):
+                sharpe = round(sharpe_raw, 3)
     return {
         "points": points,
         "max_drawdown_pct": round(max_dd * 100, 2),
@@ -363,6 +424,11 @@ def _equity_curve(house_calls: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _public_call(call: dict[str, Any]) -> dict[str, Any]:
+    verdict_id = call.get("verdict_id")
+    if verdict_id is None and call.get("source") == "house":
+        verdict_id = call.get("id")
+    raw_change = call.get("change_pct")
+    raw_excess = call.get("excess_return")
     return {
         "id": call.get("id"),
         "source": call.get("source"),
@@ -370,11 +436,12 @@ def _public_call(call: dict[str, Any]) -> dict[str, Any]:
         "agent_name": call.get("agent_name"),
         "direction": call.get("direction"),
         "conviction": call.get("conviction"),
-        "change_pct": call.get("change_pct"),
-        "excess_return_pct": call.get("excess_return"),
+        "change_pct": float(raw_change) if _is_finite_real(raw_change) else None,
+        "excess_return_pct": float(raw_excess) if _is_finite_real(raw_excess) else None,
         "correct": call.get("correct"),
         "created_at": call.get("created_at"),
         "signal_card_id": call.get("signal_card_id"),
+        "verdict_id": verdict_id,
         "market": call.get("market"),
     }
 
@@ -464,6 +531,7 @@ async def build_performance(
             "correct": _truthy(row["prediction_correct"]),
             "created_at": created,
             "signal_card_id": row["signal_card_id"],
+            "verdict_id": None,
             "signal_type": row["signal_type"],
             "validation_status": row["validation_score"],
             "confidence": row["confidence"],
@@ -491,6 +559,7 @@ async def build_performance(
                 scored = days == scored_days
                 calls.append({
                     "id": int(row["id"]),
+                    "verdict_id": int(row["id"]),
                     "source": "house",
                     "ticker": str(row["ticker"] or "").upper(),
                     "agent_id": None,
@@ -518,6 +587,7 @@ async def build_performance(
             continue
         calls.append({
             "id": int(row["id"]),
+            "verdict_id": int(row["id"]),
             "source": "house",
             "ticker": str(row["ticker"] or "").upper(),
             "agent_id": None,

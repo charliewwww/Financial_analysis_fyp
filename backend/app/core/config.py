@@ -209,12 +209,30 @@ class Settings(BaseSettings):
 
     @property
     def bootstrap_admin_emails(self) -> list[str]:
-        """Parsed, normalized list of bootstrap-admin emails."""
-        return [
-            e.strip().lower()
-            for e in self.auth_bootstrap_admin_emails.split(",")
-            if e.strip()
-        ]
+        """Parsed, normalized, deduplicated list of bootstrap-admin emails."""
+        return list(
+            dict.fromkeys(
+                e.strip().lower()
+                for e in self.auth_bootstrap_admin_emails.split(",")
+                if e.strip()
+            )
+        )
+
+    @property
+    def sanitized_cors_origins(self) -> list[str]:
+        """Trimmed, trailing-slash-stripped, deduplicated CORS origins."""
+        cleaned: list[str] = []
+        for raw in self.cors_origins:
+            if not isinstance(raw, str):
+                continue
+            origin = raw.strip()
+            if not origin:
+                continue
+            if origin != "*":
+                origin = origin.rstrip("/")
+            if origin:
+                cleaned.append(origin)
+        return list(dict.fromkeys(cleaned))
 
 
 # Single shared instance — import this everywhere.

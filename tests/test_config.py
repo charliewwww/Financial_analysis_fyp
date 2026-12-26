@@ -72,3 +72,44 @@ class TestSectorConfig:
             for company, info in sector["supply_chain_map"].items():
                 assert "role" in info, \
                     f"Sector '{sid}', company '{company}' missing 'role' in supply_chain_map"
+
+
+class TestMarketConfig:
+    """Test US/HK market definitions in config/markets.py."""
+
+    def test_no_dead_hstech_symbol_in_sectors_or_benchmarks(self):
+        from config.markets import MARKETS, list_markets
+
+        for market_id, market in MARKETS.items():
+            for sector in market.get("sectors", []):
+                instrument = str(sector.get("instrument", "")).strip().upper()
+                assert instrument != "^HSTECH", (
+                    f"Market '{market_id}' sector '{sector.get('id')}' uses dead symbol ^HSTECH"
+                )
+            for benchmark in market.get("benchmarks", []):
+                ticker = str(benchmark.get("ticker", "")).strip().upper()
+                assert ticker != "^HSTECH", (
+                    f"Market '{market_id}' benchmark '{benchmark.get('name')}' uses dead symbol ^HSTECH"
+                )
+
+        for market in list_markets():
+            for benchmark in market.get("benchmarks", []):
+                assert str(benchmark.get("ticker", "")).strip().upper() != "^HSTECH"
+
+    def test_hk_tech_maps_to_3033_hk(self):
+        from config.markets import MARKETS, get_sector, list_sector_catalog
+
+        hk_tech = get_sector("hk_tech")
+        assert hk_tech is not None
+        assert hk_tech["instrument"] == "3033.HK"
+        assert hk_tech["instrument_name"] == "CSOP Hang Seng TECH ETF"
+
+        hk_catalog = list_sector_catalog("hk")
+        tech_entries = [s for s in hk_catalog if s["id"] == "hk_tech"]
+        assert len(tech_entries) == 1
+        assert tech_entries[0]["instrument"] == "3033.HK"
+        assert tech_entries[0]["instrument_name"] == "CSOP Hang Seng TECH ETF"
+
+        hk_benchmarks = MARKETS["hk"]["benchmarks"]
+        assert {"ticker": "3033.HK", "name": "Hang Seng TECH ETF"} in hk_benchmarks
+        assert all(b["ticker"].upper() != "^HSTECH" for b in hk_benchmarks)

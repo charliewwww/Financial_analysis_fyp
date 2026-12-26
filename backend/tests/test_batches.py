@@ -106,3 +106,240 @@ async def test_create_skips_a_recent_scan_and_cancel_retry(db):
     again = await get_batch(db, record["id"])
     amd = next(item for item in again["items"] if item["ticker"] == "AMD")
     assert amd["status"] == "queued"
+
+
+# ══════════════════════════════════════════════════════════════════
+# Batch retry HTTP route preflight reliability tests (Cycle 209B)
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_retry_batch_route_does_not_consult_daily_quota():
+    from app.api.routes.pipeline import retry_pipeline_batch
+
+    assert "_enforce_run_quota" not in retry_pipeline_batch.__code__.co_names
+
+
+async def _seed_failed_batch(engine, *, tickers: list[str] | None = None) -> dict:
+    async with engine.begin() as conn:
+        record = await create_batch(
+            conn,
+            user_email="operator@example.com",
+            tickers=tickers or ["NVDA", "AMD"],
+            agent_ids=[1, 2],
+            skip_hours=0,
+            cost_per_run=0.1,
+        )
+        await conn.execute(
+            text(
+                """
+                UPDATE pipeline_batch_items
+                SET status = 'failed', error = 'Connection refused to Ollama'
+                WHERE batch_id = :batch_id AND ticker = 'AMD'
+                """
+            ),
+            {"batch_id": record["id"]},
+        )
+        await conn.execute(
+            text(
+                """
+                UPDATE pipeline_batches
+                SET status = 'completed', failed_count = 1
+                WHERE id = :batch_id
+                """
+            ),
+            {"batch_id": record["id"]},
+        )
+        return await get_batch(conn, record["id"])
+
+
+async def test_retry_batch_returns_404_for_unknown_batch_without_llm_preflight(
+    engine,
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from app.api.routes import pipeline as pipeline_routes
+    from app.core.auth import get_current_user
+    from app.main import app
+
+    ensure_ready = AsyncMock(
+        side_effect=AssertionError("_ensure_llm_ready must not run for missing batches")
+    )
+    execute_mock = AsyncMock()
+    monkeypatch.setattr("app.db.engine.get_engine", lambda: engine)
+    monkeypatch.setattr(pipeline_routes, "_ensure_llm_ready", ensure_ready)
+    monkeypatch.setattr(pipeline_routes, "_execute_batch", execute_mock)
+
+    app.dependency_overrides[get_current_user] = lambda: "operator@example.com"
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            resp = await client.post("/api/v1/pipeline/batches/nonexistent-batch/retry")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "Batch not found."
+    ensure_ready.assert_not_awaited()
+    execute_mock.assert_not_awaited()
+
+
+async def test_retry_batch_fails_fast_503_when_llm_offline_without_mutating_db_or_scheduling(
+    engine,
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import HTTPException
+
+    from app.api.routes import pipeline as pipeline_routes
+    from app.core.auth import get_current_user
+    from app.main import app
+
+    seeded = await _seed_failed_batch(engine)
+
+    offline_detail = (
+        "LLM provider is not reachable right now. "
+        "Start Ollama or switch provider in Settings."
+    )
+    ensure_ready = AsyncMock(
+        side_effect=HTTPException(status_code=503, detail=offline_detail)
+    )
+    execute_mock = AsyncMock()
+    monkeypatch.setattr("app.db.engine.get_engine", lambda: engine)
+    monkeypatch.setattr(pipeline_routes, "_ensure_llm_ready", ensure_ready)
+    monkeypatch.setattr(pipeline_routes, "_execute_batch", execute_mock)
+
+    app.dependency_overrides[get_current_user] = lambda: "operator@example.com"
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                f"/api/v1/pipeline/batches/{seeded['id']}/retry",
+                json={"dry_run": False},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == offline_detail
+    ensure_ready.assert_awaited_once_with(api_key="", base_url="", model="")
+    execute_mock.assert_not_awaited()
+
+    # Verify DB state stayed strictly unmutated (failed item was NOT reset to queued)
+    async with engine.begin() as conn:
+        after = await get_batch(conn, seeded["id"])
+    amd = next(item for item in after["items"] if item["ticker"] == "AMD")
+    assert amd["status"] == "failed"
+    assert amd["error"] == "Connection refused to Ollama"
+    assert after["status"] == "completed"
+
+
+async def test_retry_batch_dry_run_skips_llm_preflight_and_requeues_failed_items(
+    engine,
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from app.api.routes import pipeline as pipeline_routes
+    from app.core.auth import get_current_user
+    from app.main import app
+
+    seeded = await _seed_failed_batch(engine)
+
+    ensure_ready = AsyncMock(
+        side_effect=AssertionError("_ensure_llm_ready must be skipped for dry_run")
+    )
+    execute_mock = AsyncMock()
+    monkeypatch.setattr("app.db.engine.get_engine", lambda: engine)
+    monkeypatch.setattr(pipeline_routes, "_ensure_llm_ready", ensure_ready)
+    monkeypatch.setattr(pipeline_routes, "_execute_batch", execute_mock)
+
+    app.dependency_overrides[get_current_user] = lambda: "operator@example.com"
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                f"/api/v1/pipeline/batches/{seeded['id']}/retry",
+                json={"dry_run": True},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    amd_view = next(item for item in payload["items"] if item["ticker"] == "AMD")
+    assert amd_view["status"] == "queued"
+    assert amd_view["error"] is None
+    ensure_ready.assert_not_awaited()
+    execute_mock.assert_awaited_once()
+    assert execute_mock.await_args.args[0] == seeded["id"]
+    assert execute_mock.await_args.args[1] == "operator@example.com"
+    assert execute_mock.await_args.args[2]["dry_run"] is True
+
+    async with engine.begin() as conn:
+        after = await get_batch(conn, seeded["id"])
+    amd_db = next(item for item in after["items"] if item["ticker"] == "AMD")
+    assert amd_db["status"] == "queued"
+    assert amd_db["error"] is None
+
+
+async def test_retry_batch_live_preflight_passes_byo_credentials_and_requeues_failed_items(
+    engine,
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from app.api.routes import pipeline as pipeline_routes
+    from app.core.auth import get_current_user
+    from app.main import app
+
+    seeded = await _seed_failed_batch(engine)
+
+    ensure_ready = AsyncMock(return_value=None)
+    execute_mock = AsyncMock()
+    monkeypatch.setattr("app.db.engine.get_engine", lambda: engine)
+    monkeypatch.setattr(pipeline_routes, "_ensure_llm_ready", ensure_ready)
+    monkeypatch.setattr(pipeline_routes, "_execute_batch", execute_mock)
+
+    app.dependency_overrides[get_current_user] = lambda: "operator@example.com"
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                f"/api/v1/pipeline/batches/{seeded['id']}/retry",
+                json={
+                    "api_key": "sk-byo-retry",
+                    "base_url": "https://api.example.com/v1",
+                    "model": "custom-fast-model",
+                    "dry_run": False,
+                },
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 200
+    ensure_ready.assert_awaited_once_with(
+        api_key="sk-byo-retry",
+        base_url="https://api.example.com/v1",
+        model="custom-fast-model",
+    )
+    execute_mock.assert_awaited_once()
+    amd_view = next(item for item in resp.json()["items"] if item["ticker"] == "AMD")
+    assert amd_view["status"] == "queued"
+    assert amd_view["error"] is None

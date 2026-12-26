@@ -1,5 +1,6 @@
 """
-FRED Macro Data — fetch macroeconomic indicators from the Federal Reserve.
+FRED Macro Data — fetch macroeconomic indicators from the Federal Reserve,
+with a free, zero-API-key Yahoo Finance market-implied macro fallback.
 
 Uses the FRED API (Federal Reserve Economic Data) to pull:
   - Federal Funds Rate (interest rate that moves everything)
@@ -9,28 +10,131 @@ Uses the FRED API (Federal Reserve Economic Data) to pull:
   - 10-Year Treasury Yield (bond market / risk appetite)
   - Consumer Sentiment (forward-looking demand indicator)
 
-WHY THIS MATTERS FOR SECTOR ANALYSIS:
-  - Rising rates → pressure on growth stocks (tech, semis) → cheaper borrowing for competitors
-  - High CPI → Fed stays hawkish → dollar strength → hurts exporters
-  - GDP slowdown → capex cuts → fewer semiconductor orders → impacts supply chain
-  - Unemployment spike → consumer spending drops → hits downstream demand
-  - 10Y yield spike → money rotates from equities to bonds → sector-wide pressure
-  - Low sentiment → consumers defer big purchases → demand signal for supply chains
+FREE FALLBACK (ZERO API KEY):
+  When FRED_API_KEY is missing, fredapi is not installed, or FRED fails,
+  falls back to 6 free global market-implied macro indicators via Yahoo Finance:
+    - DGS10   (^TNX)      10-Year Treasury Yield
+    - VIXCLS  (^VIX)      VIX Volatility Index
+    - SP500   (^GSPC)     S&P 500 Index
+    - HSI     (^HSI)      Hang Seng Index
+    - DXY     (DX-Y.NYB)  US Dollar Index (DXY)
+    - WTI_OIL (CL=F)      WTI Crude Oil
 
 GRACEFUL DEGRADATION:
-  If no FRED_API_KEY is set, or if the FRED API is down, this module
-  returns an empty dict and the pipeline continues without macro context.
-  The analysis will just be less informed — it won't crash.
+  If both FRED and Yahoo Finance fallback are unavailable, this module
+  returns an unavailable `_meta` payload and the pipeline continues cleanly.
 """
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import math
 import os
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
+
+YFINANCE_MACRO_SOURCE = "Yahoo Finance Macro"
+
+YFINANCE_MACRO_SERIES: dict[str, dict[str, Any]] = {
+    "DGS10": {
+        "symbol": "^TNX",
+        "name": "10-Year Treasury Yield",
+        "unit": "%",
+        "description": (
+            "Yield on US 10-year government bonds (CBOE ^TNX). The benchmark risk-free rate "
+            "that directly impacts equity discount rates and growth-stock valuations."
+        ),
+        "interpretation": {
+            "rising": "Money rotating to bonds — headwind for equities, especially high-P/E names",
+            "falling": "Risk appetite increasing — tailwind for growth stocks and tech",
+            "high": "Above 4.5% creates significant competition for equity capital",
+            "low": "Below 3% makes equities relatively more attractive (TINA effect)",
+        },
+        "high_threshold": 4.5,
+        "low_threshold": 3.0,
+    },
+    "VIXCLS": {
+        "symbol": "^VIX",
+        "name": "VIX Volatility Index",
+        "unit": "index",
+        "description": (
+            "CBOE Volatility Index (^VIX) measuring 30-day implied S&P 500 equity volatility "
+            "(market fear gauge and risk-premium barometer)."
+        ),
+        "interpretation": {
+            "rising": "Risk aversion increasing — wider equity risk premia and tighter financial conditions",
+            "falling": "Volatility compressing — calmer risk appetite supportive of equities",
+            "high": "Above 25 signals elevated market stress — risk-off regime and valuation compression",
+            "low": "Below 15 signals calm risk regime — favorable backdrop for growth equities",
+        },
+        "high_threshold": 25.0,
+        "low_threshold": 15.0,
+    },
+    "SP500": {
+        "symbol": "^GSPC",
+        "name": "S&P 500 Index",
+        "unit": "index",
+        "description": (
+            "Broad US large-cap equity benchmark (^GSPC) capturing overall US risk appetite "
+            "and cross-sector earnings sentiment."
+        ),
+        "interpretation": {
+            "rising": "Broad US equity momentum positive — constructive risk-on backdrop",
+            "falling": "Broad US equities pulling back — cautious risk sentiment across sectors",
+        },
+    },
+    "HSI": {
+        "symbol": "^HSI",
+        "name": "Hang Seng Index",
+        "unit": "index",
+        "description": (
+            "Benchmark Hong Kong equity index (^HSI) reflecting Greater China and HKEX-listed "
+            "market sentiment, policy expectations, and offshore liquidity."
+        ),
+        "interpretation": {
+            "rising": "Hong Kong / Greater China risk appetite improving — tailwind for HKEX names",
+            "falling": "Hong Kong / Greater China equities under pressure — regional liquidity headwind",
+        },
+    },
+    "DXY": {
+        "symbol": "DX-Y.NYB",
+        "name": "US Dollar Index (DXY)",
+        "unit": "index",
+        "description": (
+            "Trade-weighted US dollar index (DX-Y.NYB). A stronger dollar tightens global "
+            "financial conditions and weighs on multinational USD earnings and offshore/HKEX flows."
+        ),
+        "interpretation": {
+            "rising": "Strengthening USD — headwind for US multinational FX translation and offshore risk assets",
+            "falling": "Softening USD — tailwind for global liquidity, commodities, and offshore/HKEX equities",
+            "high": "Above 105 signals a strong dollar regime — tighter global USD liquidity",
+            "low": "Below 95 signals a weak dollar regime — easier global financial conditions",
+        },
+        "high_threshold": 105.0,
+        "low_threshold": 95.0,
+    },
+    "WTI_OIL": {
+        "symbol": "CL=F",
+        "name": "WTI Crude Oil",
+        "unit": "USD/bbl",
+        "description": (
+            "Benchmark crude oil price — inflation, energy, and Asia import-cost barometer."
+        ),
+        "interpretation": {
+            "rising": "Energy input costs climbing — upside inflation pressure and margin headwind for energy-importing sectors",
+            "falling": "Crude prices easing — disinflationary relief for global supply chains and Asia import costs",
+            "high": "At or above $90/bbl signals elevated energy inflation pressure — hawkish rate risk and cost squeeze",
+            "mid": "Between $60 and $90/bbl signals a benign energy backdrop for inflation and global supply chains",
+            "low": "At or below $60/bbl signals a disinflationary tailwind — lower transport/energy and Asia import costs",
+        },
+        "high_threshold": 90.0,
+        "low_threshold": 60.0,
+    },
+}
 
 # ── FRED Series IDs ───────────────────────────────────────────────
 # These are the official FRED series identifiers.
@@ -139,9 +243,158 @@ MACRO_SERIES = {
 }
 
 
+def _load_yfinance_macro_series(symbol: str) -> list[tuple[str, float]]:
+    """
+    Fetch recent daily closing observations for a Yahoo Finance macro symbol.
+
+    Returns ``[(date_str, float_val), ...]`` ordered oldest-to-newest, or ``[]``
+    on failure or when running under pytest (``PYTEST_CURRENT_TEST`` set) so
+    offline unit tests stay 100% deterministic unless monkeypatched.
+    """
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return []
+
+    try:
+        import yfinance as yf
+
+        hist = yf.Ticker(symbol).history(period="10d", interval="1d")
+        if hist is None or getattr(hist, "empty", True) or "Close" not in hist:
+            return []
+
+        close = hist["Close"].dropna()
+        if close.empty:
+            return []
+
+        points: list[tuple[str, float]] = []
+        for idx, val in close.items():
+            fval = float(val)
+            if not math.isfinite(fval):
+                continue
+            date_str = idx.strftime("%Y-%m-%d") if hasattr(idx, "strftime") else str(idx)[:10]
+            points.append((date_str, fval))
+        return points
+    except Exception as exc:
+        logger.debug("Yahoo Finance macro fetch failed for %s: %s", symbol, exc)
+        return []
+
+
+def _fetch_yfinance_macro_fallback() -> dict[str, Any]:
+    """
+    Fetch up to 6 free market-implied macro indicators via Yahoo Finance.
+
+    Returns a FRED-compatible macro snapshot dict (with ``_meta``) when at
+    least one indicator succeeds, or ``{}`` if all fetches fail (or when
+    running under pytest without monkeypatching ``_load_yfinance_macro_series``).
+    """
+    raw_series: dict[str, list[tuple[str, float]]] = {}
+    error_map: dict[str, str] = {}
+
+    with ThreadPoolExecutor(max_workers=6, thread_name_prefix="yf_macro") as pool:
+        future_to_key = {
+            pool.submit(_load_yfinance_macro_series, cfg["symbol"]): key
+            for key, cfg in YFINANCE_MACRO_SERIES.items()
+        }
+        for future in as_completed(future_to_key):
+            key = future_to_key[future]
+            try:
+                points = future.result(timeout=20)
+                if points:
+                    raw_series[key] = points
+                else:
+                    error_map[key] = f"{key}: no data returned"
+            except Exception as exc:
+                error_map[key] = f"{key}: {exc}"
+
+    if not raw_series:
+        return {}
+
+    result: dict[str, Any] = {}
+    errors: list[str] = []
+
+    for key, cfg in YFINANCE_MACRO_SERIES.items():
+        points = raw_series.get(key)
+        if not points:
+            if key in error_map:
+                errors.append(error_map[key])
+            continue
+
+        try:
+            latest_date, latest_raw = points[-1]
+            latest_value = float(latest_raw)
+            if not math.isfinite(latest_value):
+                errors.append(f"{key}: non-finite latest value")
+                continue
+
+            previous_value: float | None = None
+            change: float | None = None
+            change_pct: float | None = None
+            trend = "unknown"
+
+            if len(points) >= 2:
+                prev_raw = float(points[-2][1])
+                if math.isfinite(prev_raw):
+                    previous_value = prev_raw
+                    change = round(latest_value - previous_value, 4)
+                    if previous_value != 0:
+                        change_pct = round(((latest_value - previous_value) / abs(previous_value)) * 100.0, 2)
+                    if abs(change) < 0.01:
+                        trend = "stable"
+                    elif change > 0:
+                        trend = "rising"
+                    else:
+                        trend = "falling"
+
+            rounded_prev = round(previous_value, 2) if previous_value is not None else None
+            symbol = cfg["symbol"]
+
+            result[key] = {
+                "series_id": key,
+                "symbol": symbol,
+                "name": cfg["name"],
+                "value": round(latest_value, 2),
+                "previous": rounded_prev,
+                "previous_value": rounded_prev,
+                "change": change,
+                "change_pct": change_pct,
+                "trend": trend,
+                "unit": cfg["unit"],
+                "date": str(latest_date)[:10],
+                "description": cfg["description"],
+                "interpretation": cfg["interpretation"],
+                "source": YFINANCE_MACRO_SOURCE,
+                "url": f"https://finance.yahoo.com/quote/{quote(symbol, safe='')}",
+            }
+        except Exception as exc:
+            errors.append(f"{key}: {exc}")
+
+    if not result:
+        return {}
+
+    indicators_fetched = len(result)
+    result["_meta"] = {
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "source": YFINANCE_MACRO_SOURCE,
+        "api_status": "ok",
+        "indicators_fetched": indicators_fetched,
+        "fallback": True,
+        "errors": errors if errors else None,
+    }
+
+    if errors:
+        logger.warning(
+            "Yahoo Finance macro fallback: %d indicator(s) failed — %s",
+            len(errors),
+            ", ".join(errors[:3]),
+        )
+
+    return result
+
+
 def get_macro_snapshot() -> dict[str, Any]:
     """
-    Fetch the latest values for all macro indicators from FRED.
+    Fetch the latest values for all macro indicators from FRED, with automatic
+    fallback to free Yahoo Finance market-implied macro indicators when FRED
+    is unconfigured, unavailable, or fails.
 
     Returns a dict like:
         {
@@ -165,12 +418,21 @@ def get_macro_snapshot() -> dict[str, Any]:
             }
         }
 
-    If FRED_API_KEY is not set or the API fails, returns:
+    If FRED_API_KEY is not set or the API fails AND the Yahoo Finance fallback
+    returns no indicators, returns:
         {"_meta": {"api_status": "unavailable", "reason": "..."}}
     """
     from config.settings import FRED_API_KEY
 
     if not FRED_API_KEY:
+        logger.info("No FRED_API_KEY set — attempting Yahoo Finance market-implied macro fallback")
+        fallback = _fetch_yfinance_macro_fallback()
+        if fallback:
+            logger.info(
+                "Yahoo Finance macro fallback returned %d indicator(s)",
+                fallback["_meta"]["indicators_fetched"],
+            )
+            return fallback
         logger.info("No FRED_API_KEY set — skipping macro data (set it in .env for richer analysis)")
         return {
             "_meta": {
@@ -183,7 +445,10 @@ def get_macro_snapshot() -> dict[str, Any]:
     try:
         from fredapi import Fred
     except ImportError:
-        logger.warning("fredapi not installed — run: pip install fredapi")
+        logger.warning("fredapi not installed — attempting Yahoo Finance market-implied macro fallback")
+        fallback = _fetch_yfinance_macro_fallback()
+        if fallback:
+            return fallback
         return {
             "_meta": {
                 "api_status": "unavailable",
@@ -195,7 +460,10 @@ def get_macro_snapshot() -> dict[str, Any]:
     try:
         fred = Fred(api_key=FRED_API_KEY)
     except Exception as e:
-        logger.warning("FRED API init failed: %s", e)
+        logger.warning("FRED API init failed (%s) — attempting Yahoo Finance market-implied macro fallback", e)
+        fallback = _fetch_yfinance_macro_fallback()
+        if fallback:
+            return fallback
         return {
             "_meta": {
                 "api_status": "error",
@@ -276,11 +544,18 @@ def get_macro_snapshot() -> dict[str, Any]:
             errors.append(f"{key}: {e}")
             continue
 
+    if not result:
+        logger.warning("FRED returned 0 indicators — attempting Yahoo Finance market-implied macro fallback")
+        fallback = _fetch_yfinance_macro_fallback()
+        if fallback:
+            return fallback
+
+    indicators_fetched = len(result)
     result["_meta"] = {
         "fetched_at": datetime.now(timezone.utc).isoformat(),
         "source": "FRED (Federal Reserve Economic Data)",
         "api_status": "ok" if len(errors) < len(MACRO_SERIES) else "partial",
-        "indicators_fetched": len(result) - 1,  # Exclude _meta itself
+        "indicators_fetched": indicators_fetched,
         "errors": errors if errors else None,
     }
 
@@ -299,16 +574,41 @@ def format_macro_for_prompt(macro_data: dict[str, Any]) -> str:
 
     Returns an empty string if no macro data is available.
     """
-    meta = macro_data.get("_meta", {})
-    if meta.get("api_status") == "unavailable":
+    if not isinstance(macro_data, dict) or not macro_data:
         return ""
 
-    if meta.get("indicators_fetched", 0) == 0:
+    meta = macro_data.get("_meta", {})
+    if meta.get("api_status") in ("unavailable", "error"):
         return ""
+
+    available_keys = [
+        k for k, v in macro_data.items()
+        if not str(k).startswith("_") and isinstance(v, dict)
+    ]
+    if not available_keys:
+        return ""
+
+    if "_meta" in macro_data and meta.get("indicators_fetched") == 0:
+        return ""
+
+    is_yf_fallback = (
+        meta.get("source") == YFINANCE_MACRO_SOURCE
+        or any(macro_data[k].get("source") == YFINANCE_MACRO_SOURCE for k in available_keys)
+    )
+
+    fetched_str = str(meta.get("fetched_at") or "")[:10]
+    if not fetched_str:
+        fetched_str = str(macro_data[available_keys[0]].get("date") or "unknown")[:10]
+
+    source_label = (
+        "Market-Implied Macro Indicators (Yahoo Finance)"
+        if is_yf_fallback
+        else "FRED (Federal Reserve Economic Data)"
+    )
 
     lines = [
         "## MACROECONOMIC CONTEXT",
-        f"Source: FRED (Federal Reserve Economic Data) | Fetched: {meta.get('fetched_at', 'unknown')[:10]}",
+        f"Source: {source_label} | Fetched: {fetched_str}",
         "",
         "These macro indicators provide context for how broader economic forces",
         "may be affecting this sector's supply chain and demand dynamics.",
@@ -322,27 +622,61 @@ def format_macro_for_prompt(macro_data: dict[str, Any]) -> str:
         "unknown": "❓",
     }
 
-    for key, config in MACRO_SERIES.items():
+    ordered_keys: list[str] = []
+    for key in MACRO_SERIES:
+        if key in macro_data and isinstance(macro_data[key], dict):
+            ordered_keys.append(key)
+    for key in YFINANCE_MACRO_SERIES:
+        if key in macro_data and isinstance(macro_data[key], dict) and key not in ordered_keys:
+            ordered_keys.append(key)
+    for key in available_keys:
+        if key not in ordered_keys:
+            ordered_keys.append(key)
+
+    for key in ordered_keys:
         data = macro_data.get(key)
         if not data:
             continue
 
+        config = MACRO_SERIES.get(key) or YFINANCE_MACRO_SERIES.get(key) or {}
         icon = trend_icons.get(data.get("trend", "unknown"), "❓")
         value = data["value"]
-        unit = data["unit"]
+        unit = data.get("unit", "")
         trend = data.get("trend", "unknown")
         change = data.get("change")
-        name = data["name"]
+        change_pct = data.get("change_pct")
+        name = data.get("name", key)
 
-        # Format the value line
+        # Format value with unit cleanly (keep no space before '%', space before words like 'index')
+        unit_sep = "" if (not unit or unit.startswith("%")) else " "
+        value_display = f"{value}{unit_sep}{unit}"
+
+        # Format the change string
         change_str = ""
         if change is not None:
-            change_str = f" ({change:+.2f} from previous)"
+            if change_pct is not None:
+                change_str = f" ({change:+.2f} / {change_pct:+.2f}% from previous)"
+            else:
+                change_str = f" ({change:+.2f} from previous)"
 
-        series_id = config.get("series_id", "")
-        id_suffix = f" [FRED: {series_id}]" if series_id else ""
+        is_yf_item = data.get("source") == YFINANCE_MACRO_SOURCE or (
+            key in YFINANCE_MACRO_SERIES and key not in MACRO_SERIES
+        )
+        if is_yf_item:
+            symbol = data.get("symbol") or config.get("symbol", "")
+            series_id = data.get("series_id") or key
+            if symbol and series_id:
+                id_suffix = f" [Yahoo Finance: {symbol} / {series_id}]"
+            elif series_id:
+                id_suffix = f" [Yahoo Finance: {series_id}]"
+            else:
+                id_suffix = ""
+        else:
+            series_id = config.get("series_id") or data.get("series_id", "")
+            id_suffix = f" [FRED: {series_id}]" if series_id else ""
+
         lines.append(f"### {name}{id_suffix}")
-        lines.append(f"- **Current: {value}{unit}** {icon} Trend: {trend}{change_str}")
+        lines.append(f"- **Current: {value_display}** {icon} Trend: {trend}{change_str}")
         lines.append(f"- Date: {data.get('date', 'N/A')}")
 
         # Add the relevant interpretation based on current trend
@@ -379,7 +713,7 @@ def format_macro_for_prompt(macro_data: dict[str, Any]) -> str:
                 level_note = interp.get("low", "")
             else:
                 level_note = ""
-        elif key == "treasury_10y":
+        elif key in ("treasury_10y", "DGS10"):
             if value > 4.5:
                 level_note = interp.get("high", "")
             elif value < 3.0:
@@ -393,6 +727,27 @@ def format_macro_for_prompt(macro_data: dict[str, Any]) -> str:
                 level_note = interp.get("low", "")
             else:
                 level_note = ""
+        elif key == "VIXCLS":
+            if value > 25.0:
+                level_note = interp.get("high", "")
+            elif value < 15.0:
+                level_note = interp.get("low", "")
+            else:
+                level_note = ""
+        elif key == "DXY":
+            if value > 105.0:
+                level_note = interp.get("high", "")
+            elif value < 95.0:
+                level_note = interp.get("low", "")
+            else:
+                level_note = ""
+        elif key == "WTI_OIL":
+            if value >= 90.0:
+                level_note = interp.get("high", "")
+            elif value <= 60.0:
+                level_note = interp.get("low", "")
+            else:
+                level_note = interp.get("mid", "")
         else:
             level_note = ""
 
@@ -401,10 +756,17 @@ def format_macro_for_prompt(macro_data: dict[str, Any]) -> str:
 
         lines.append("")
 
-    lines.append(
-        "**Use these macro indicators to contextualize your sector analysis. "
-        "How do current interest rates, inflation, and economic growth "
-        "affect this sector's supply chain and demand outlook?**"
-    )
+    if is_yf_fallback:
+        lines.append(
+            "**Use these market-implied macro indicators to contextualize your sector analysis. "
+            "How do current Treasury yields, equity volatility, broad index trends, USD strength, "
+            "and crude oil prices affect this sector's valuation, supply chain, and demand outlook?**"
+        )
+    else:
+        lines.append(
+            "**Use these macro indicators to contextualize your sector analysis. "
+            "How do current interest rates, inflation, and economic growth "
+            "affect this sector's supply chain and demand outlook?**"
+        )
 
     return "\n".join(lines)

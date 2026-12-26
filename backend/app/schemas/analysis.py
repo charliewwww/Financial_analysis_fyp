@@ -367,3 +367,137 @@ class ChiefVerdictAccuracy(BaseModel):
     no_edge_calls: int = 0
     recent: list[ChiefVerdictRecord] = Field(default_factory=list)
 
+
+# ══════════════════════════════════════════════════════════════════
+# Stage-2 Full Research Dossier & Audit Proof Ledger
+# ══════════════════════════════════════════════════════════════════
+
+
+class DossierMetricItem(BaseModel):
+    """Single KPI tile displayed in a structured Tear-Sheet section."""
+
+    label: str
+    value: str
+    sub: str = ""
+    tone: Literal["neutral", "bull", "bear", "gold"] = "neutral"
+
+
+class DossierTable(BaseModel):
+    """Structured institutional table inside a Tear-Sheet section (cells may include [N] citations)."""
+
+    title: str = ""
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[str]] = Field(default_factory=list)
+
+
+class DossierBulletItem(BaseModel):
+    """Concise scannable action bullet with optional inline citation IDs."""
+
+    lead: str
+    detail: str
+    citation_ids: list[int] = Field(default_factory=list)
+    tone: Literal["neutral", "bull", "bear"] = "neutral"
+
+
+class DossierColumnCard(BaseModel):
+    """One side of a 2-column comparison block (e.g., Bull Catalysts vs Bear Risks)."""
+
+    title: str
+    tone: Literal["neutral", "bull", "bear", "gold"] = "neutral"
+    items: list[str] = Field(default_factory=list)
+
+
+class DossierSection(BaseModel):
+    """One structured Tear-Sheet section of a Stage-2 equity research dossier."""
+
+    id: str
+    title: str
+    summary: str = ""
+    markdown: str
+    word_count: int = 0
+    key_takeaway: str = ""
+    metrics: list[DossierMetricItem] = Field(default_factory=list)
+    tables: list[DossierTable] = Field(default_factory=list)
+    bullets: list[DossierBulletItem] = Field(default_factory=list)
+    columns: list[DossierColumnCard] = Field(default_factory=list)
+
+
+class DossierScenario(BaseModel):
+    """Quantitative Bull / Base / Bear scenario anchored to real price levels."""
+
+    case: Literal["Bull", "Base", "Bear"]
+    probability_pct: int = Field(ge=0, le=100)
+    target_price: float | None = None
+    expected_return_pct: float | None = None
+    trigger: str = ""
+    invalidation: str = ""
+
+
+class DossierAuditClaim(BaseModel):
+    """Deterministic claim-by-claim verification row against observed Stage-1 data."""
+
+    claim: str
+    claimed_value: str
+    observed_value: str
+    delta: str
+    tolerance_rule: str
+    source: str
+    status: Literal["VERIFIED", "WARNING", "UNVERIFIED"] = "VERIFIED"
+
+
+class DossierEvidenceMathDimension(BaseModel):
+    """One dimension of the 7-dimension evidence score formula (max 10.0 pts)."""
+
+    key: str
+    label: str
+    earned: float
+    max: float
+    note: str = ""
+
+
+class DossierOutcomeReceipt(BaseModel):
+    """Honest point-in-time 5-trading-day outcome receipt with zero lookahead."""
+
+    published_at: str
+    entry_price: float | None = None
+    exit_price: float | None = None
+    actual_change_pct: float | None = None
+    benchmark_ticker: str = "SPY"
+    benchmark_change_pct: float | None = None
+    excess_return_pct: float | None = None
+    correct: bool | None = None
+    horizon_days: int = 5
+    zero_lookahead_cutoff: str = ""
+
+
+class TickerDossierResponse(BaseModel):
+    """Persisted Stage-2 institutional equity research dossier & audit proof."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    ticker: str
+    consensus_signal: str
+    conviction: float
+    evidence_score_pct: int = Field(ge=0, le=100)
+    executive_summary: str = ""
+    full_markdown: str = ""
+    sections: list[DossierSection] = Field(default_factory=list)
+    scenarios: list[DossierScenario] = Field(default_factory=list)
+    audit_claims: list[DossierAuditClaim] = Field(default_factory=list)
+    evidence_math: list[DossierEvidenceMathDimension] = Field(default_factory=list)
+    raw_data_locker: dict[str, Any] = Field(default_factory=dict)
+    outcome_receipt: DossierOutcomeReceipt | None = None
+    sources: list[SignalSourceSchema] = Field(default_factory=list)
+    source_card_ids: list[int] = Field(default_factory=list)
+    model_used: str = ""
+    generated_at: str = ""
+
+
+class TickerDossierLookupResponse(BaseModel):
+    """Read-only lookup envelope for GET /api/v1/signals/dossier/{ticker} (always 200 OK)."""
+
+    exists: bool = False
+    dossier: TickerDossierResponse | None = None
+
+

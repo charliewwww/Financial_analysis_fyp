@@ -16,6 +16,7 @@ Observability:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import threading
@@ -23,6 +24,9 @@ import time as _time
 import random as _random
 from contextlib import contextmanager
 from dataclasses import dataclass
+from urllib.parse import urlparse
+
+import httpx
 from config.settings import (
     LLM_API_KEY, LLM_BASE_URL, REASONING_MODEL, FAST_MODEL, LLM_PROVIDER,
     LANGFUSE_ENABLED, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_HOST,
@@ -38,6 +42,11 @@ if LANGFUSE_ENABLED:
     from langfuse.openai import OpenAI  # auto-traced client
 else:
     from openai import OpenAI  # standard client
+
+try:
+    from openai import Timeout as _OpenAITimeout
+except ImportError:  # pragma: no cover - legacy SDK fallback
+    _OpenAITimeout = httpx.Timeout
 
 logger = logging.getLogger(__name__)
 
@@ -325,13 +334,18 @@ def model_call_options(model: str | None, thinking_effort: str | None = None) ->
     """Provider options for one chat completion.
 
     A caller that set an extra body (the backtest turns thinking off) wins.
-    Otherwise DeepSeek thinking stays off, unless this call asks for an effort.
-    ``high`` is the analyst step. Summaries stay off so they stay fast.
+    Local Qwen3 / Qwen3.5 models default to `reasoning_effort="none"` so
+    Ollama never exhausts `max_tokens` on hidden chain-of-thought and returns
+    an empty answer. DeepSeek thinking stays off unless this call asks for an
+    effort (`high` is the analyst step; summaries stay off so they stay fast).
     """
     caller = get_call_extra_body()
     if caller:
         return {"extra_body": caller}
-    if "deepseek" not in (model or "").lower():
+    model_l = (model or "").lower()
+    if "qwen3" in model_l:
+        return {"reasoning_effort": "none"}
+    if "deepseek" not in model_l:
         return {}
     if thinking_effort in ("low", "high", "max"):
         return {
@@ -398,11 +412,24 @@ _RETRYABLE_ERRORS = (
     "429",                # HTTP 429 status code in error string
     "timeout",
     "timed out",
+    "500",
+    "internal server error",
     "502",
+    "bad gateway",
     "503",
+    "service unavailable",
     "504",
     "overloaded",
     "connection",
+    "read error",
+    "remoteprotocolerror",
+    "connecterror",
+    "apiconnectionerror",
+    "reset by peer",
+    "broken pipe",
+    "temporarily unavailable",
+    "peer closed connection",
+    "eof",
     "empty choices",
     "empty answer",
     "has no len",
@@ -411,9 +438,192 @@ _RETRYABLE_ERRORS = (
 )
 
 
+def _has_type_error(exc: BaseException | None) -> bool:
+    """Return True when ``exc`` or its explicit ``__cause__`` chain is a TypeError."""
+    seen: set[int] = set()
+    current = exc
+    while isinstance(current, BaseException) and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, TypeError):
+            return True
+        current = current.__cause__
+    return False
+
+
+def classify_llm_error(
+    error: str | Exception | None,
+    *,
+    is_loopback: bool = False,
+) -> dict[str, str]:
+    """Classify a raw pipeline/LLM error into a user-actionable category."""
+    if isinstance(error, BaseException) and _has_type_error(error):
+        return {
+            "category": "other",
+            "label": "Pipeline error",
+            "hint": "Retry failed runs or check engine health.",
+        }
+
+    effective_loopback = bool(is_loopback) or (
+        isinstance(error, BaseException) and _exception_targets_loopback(error)
+    )
+
+    if (
+        isinstance(error, BaseException)
+        and effective_loopback
+        and _is_connect_timeout_error(error)
+    ):
+        return {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
+    if isinstance(error, BaseException) and _is_connect_error(error):
+        return {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
+    if isinstance(error, BaseException) and error.__cause__ is not None:
+        cause_info = classify_llm_error(
+            error.__cause__, is_loopback=effective_loopback
+        )
+        if cause_info["category"] != "other":
+            return cause_info
+
+    if isinstance(error, BaseException):
+        msg = f"{type(error).__name__} {error}".strip().lower()
+    else:
+        msg = str(error or "").strip().lower()
+
+    if not msg or any(
+        kw in msg
+        for kw in (
+            "typeerror",
+            "invalid type for timeout",
+            "invalid timeout",
+        )
+    ):
+        return {
+            "category": "other",
+            "label": "Pipeline error",
+            "hint": "Retry failed runs or check engine health.",
+        }
+
+    if "cannot connect to local engine" in msg:
+        return {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
+    if any(
+        kw in msg
+        for kw in (
+            "yfinance",
+            "yahoo",
+            "edgar",
+            "sec filing",
+            "market data",
+            "fetch failed",
+        )
+    ):
+        return {
+            "category": "data_fetch",
+            "label": "Market data fetch",
+            "hint": "Upstream quote or news feed timed out; retry.",
+        }
+
+    if any(
+        kw in msg
+        for kw in (
+            "validation failed",
+            "needs_review",
+            "claim check",
+        )
+    ):
+        return {
+            "category": "validation",
+            "label": "Claim validation",
+            "hint": "Verification flagged numbers; rerun to refresh.",
+        }
+
+    if any(
+        kw in msg
+        for kw in (
+            "429",
+            "rate limit",
+            "rate-limit",
+            "rate_limit",
+            "ratelimit",
+            "quota",
+            "key limit exceeded",
+            "credit",
+            "overloaded",
+        )
+    ):
+        return {
+            "category": "rate_limit",
+            "label": "Rate limit / quota",
+            "hint": "Wait 30s or switch to a free/local model.",
+        }
+
+    if any(
+        kw in msg
+        for kw in (
+            "401",
+            "403",
+            "unauthorized",
+            "api key",
+            "api_key",
+            "invalid key",
+            "authentication",
+        )
+    ):
+        return {
+            "category": "auth",
+            "label": "Auth / API key",
+            "hint": "Verify your API key in Settings.",
+        }
+
+    if any(kw in msg for kw in ("timeout", "timed out", "deadline")):
+        return {
+            "category": "timeout",
+            "label": "Model timeout",
+            "hint": "Retry or choose a faster model.",
+        }
+
+    if any(
+        kw in msg
+        for kw in (
+            "connection refused",
+            "winerror 10061",
+            "cannot reach",
+            "connecterror",
+            "connection error",
+            "name resolution",
+            "ollama",
+        )
+    ):
+        return {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
+    return {
+        "category": "other",
+        "label": "Pipeline error",
+        "hint": "Retry failed runs or check engine health.",
+    }
+
+
 def _is_retryable(exc: Exception) -> bool:
     """Check if an exception is transient and worth retrying."""
-    msg = str(exc).lower()
+    if isinstance(exc, TypeError):
+        return False
+    msg = f"{type(exc).__name__} {exc}".lower()
     return any(kw in msg for kw in _RETRYABLE_ERRORS)
 
 
@@ -436,12 +646,204 @@ def _retry_delay(attempt: int, exc: Exception | None = None) -> float:
 
 # ── Health check ──────────────────────────────────────────────────
 
+_HEALTH_CACHE_TTL = 30.0
+_HEALTH_NEGATIVE_CACHE_TTL = 10.0
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+_HTTP_CLIENT_MODULES = ("httpx", "httpx2", "httpcore", "httpcore2")
+
+
+def _collect_exception_types(
+    module_names: tuple[str, ...],
+    attr_names: tuple[str, ...],
+    extra: tuple[type[BaseException], ...] = (),
+) -> tuple[type[BaseException], ...]:
+    types: list[type[BaseException]] = list(extra)
+    for mod_name in module_names:
+        try:
+            mod = __import__(mod_name)
+        except ImportError:
+            continue
+        for attr in attr_names:
+            exc_cls = getattr(mod, attr, None)
+            if (
+                isinstance(exc_cls, type)
+                and issubclass(exc_cls, BaseException)
+                and exc_cls not in types
+            ):
+                types.append(exc_cls)
+    return tuple(types)
+
+
+_NON_CONNECT_TIMEOUT_TYPES = _collect_exception_types(
+    _HTTP_CLIENT_MODULES, ("ReadTimeout", "WriteTimeout", "PoolTimeout")
+)
+_CONNECT_TIMEOUT_TYPES = _collect_exception_types(
+    _HTTP_CLIENT_MODULES, ("ConnectTimeout",)
+)
+_NON_CONNECT_TIMEOUT_NAMES = frozenset({"ReadTimeout", "WriteTimeout", "PoolTimeout"})
+_CONNECT_ERROR_TYPES = _collect_exception_types(
+    _HTTP_CLIENT_MODULES, ("ConnectError",), extra=(ConnectionRefusedError,)
+)
+_CONNECT_ERROR_NAMES = frozenset({"ConnectError", "ConnectionRefusedError"})
+_health_cache_lock = threading.Lock()
+_health_cache: dict[tuple[str, str, str], float] = {}
+_health_error_cache: dict[tuple[str, str, str], tuple[float, str]] = {}
+_health_cache_client_id: dict[tuple[str, str, str], int] = {}
+
+
+def _is_loopback_url(base_url: str | None) -> bool:
+    """Return True when ``base_url`` targets a local loopback host."""
+    host = (urlparse(str(base_url or "")).hostname or "").lower()
+    return host in _LOOPBACK_HOSTS
+
+
+def _is_connect_timeout_error(exc: BaseException | None) -> bool:
+    """Return True when ``exc`` (or its cause/context chain) is a TCP connect timeout.
+
+    Strictly returns False for read/write/pool timeouts where TCP already
+    connected and the upstream model was slow to finish generating, and
+    False for programming errors such as ``TypeError``.
+    """
+    if not isinstance(exc, BaseException) or isinstance(exc, TypeError):
+        return False
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    found_connect_timeout = False
+
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+
+        if isinstance(current, TypeError):
+            return False
+
+        cls_name = type(current).__name__
+        if (
+            isinstance(current, _NON_CONNECT_TIMEOUT_TYPES)
+            or cls_name in _NON_CONNECT_TIMEOUT_NAMES
+        ):
+            return False
+
+        msg_lower = str(current).lower()
+        if (
+            isinstance(current, _CONNECT_TIMEOUT_TYPES)
+            or cls_name == "ConnectTimeout"
+            or "connect timeout" in msg_lower
+            or "connection timed out" in msg_lower
+        ):
+            found_connect_timeout = True
+
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+
+    return found_connect_timeout
+
+
+def _is_connect_error(exc: BaseException | None) -> bool:
+    """Return True when ``exc`` (or its cause/context chain) is a TCP connect failure."""
+    if not isinstance(exc, BaseException) or isinstance(exc, TypeError):
+        return False
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        cls_name = type(current).__name__
+        msg_lower = str(current).lower()
+        if (
+            isinstance(current, _CONNECT_ERROR_TYPES)
+            or cls_name in _CONNECT_ERROR_NAMES
+            or "winerror 10061" in msg_lower
+            or "connection refused" in msg_lower
+            or "all connection attempts failed" in msg_lower
+        ):
+            return True
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+    return False
+
+
+def _exception_targets_loopback(exc: BaseException | None) -> bool:
+    """Return True when an exception chain references a local loopback endpoint."""
+    if not isinstance(exc, BaseException):
+        return False
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+
+        if getattr(current, "is_loopback", False):
+            return True
+        req = getattr(current, "request", None)
+        req_url = getattr(req, "url", None) if req is not None else None
+        if req_url is not None and _is_loopback_url(str(req_url)):
+            return True
+        if "cannot connect to local engine" in str(current).lower():
+            return True
+
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+    return False
+
+
+def _health_probe_timeout(base_url: str, total_timeout: float):
+    """Return an SDK-compatible Timeout with a tight TCP connect cap for loopback hosts.
+
+    Uses ``openai.Timeout`` (``httpx2.Timeout`` on OpenAI SDK v3+, falling back
+    to ``httpx.Timeout`` on older SDKs) so ``OpenAI(timeout=...)`` never rejects
+    the timeout object during client initialization.
+
+    On Windows, connecting to a stopped localhost port hits a ~2s TCP SYN
+    retransmission timeout unless the connect phase is capped tightly.
+    """
+    total = float(total_timeout)
+    connect_cap = 0.75 if _is_loopback_url(base_url) else 3.0
+    return _OpenAITimeout(total, connect=min(total, connect_cap))
+
+
+def clear_llm_health_cache() -> None:
+    """Clear the thread-safe LLM health check positive & negative TTL caches."""
+    with _health_cache_lock:
+        _health_cache.clear()
+        _health_error_cache.clear()
+        _health_cache_client_id.clear()
+
+
+clear_health_cache = clear_llm_health_cache
+
+
 class LLMHealthCheckError(Exception):
     """Raised when the LLM is unreachable — fails fast before data fetch."""
     pass
 
 
-def check_llm_health(timeout: int = 15) -> bool:
+def check_llm_health(
+    timeout: int | float = 15,
+    *,
+    api_key: str = "",
+    base_url: str = "",
+    model: str = "",
+    force: bool = False,
+) -> bool:
     """
     Quick pre-flight check: can we reach the LLM?
 
@@ -449,65 +851,142 @@ def check_llm_health(timeout: int = 15) -> bool:
     pipeline should abort immediately instead of spending 3+ minutes
     fetching data that can never be analyzed.
 
+    Respects per-request BYO credentials (api_key/base_url/model), avoids
+    acquiring the global inference semaphore (preventing slot deadlocks while
+    analyst jobs are active), disables OpenAI SDK automatic retry/backoff loops
+    (``max_retries=0``) with a fast loopback connect timeout (0.75s loopback /
+    3.0s remote), caches healthy responses for 30s, and caches failures for
+    10s unless ``force=True``.
+
     Returns True if healthy. Raises LLMHealthCheckError if not.
     """
-    if LLM_PROVIDER == "openrouter" and not LLM_API_KEY:
+    byo_key = (api_key or "").strip()
+    byo_base_url = (base_url or "").strip()
+    effective_base_url = byo_base_url or LLM_BASE_URL
+    loopback_target = _is_loopback_url(effective_base_url)
+    effective_api_key = byo_key or LLM_API_KEY or ("ollama" if loopback_target else "")
+    effective_model = (model or "").strip() or FAST_MODEL
+    effective_provider = (
+        "custom"
+        if byo_key
+        else ("ollama" if byo_base_url and loopback_target else LLM_PROVIDER)
+    )
+
+    if (
+        not byo_key
+        and not (byo_base_url and loopback_target)
+        and LLM_PROVIDER == "openrouter"
+        and not LLM_API_KEY
+    ):
         raise LLMHealthCheckError(
             "OPENROUTER_API_KEY is not set. Add it to your .env file.\n"
             "  Get a free key at: https://openrouter.ai/keys\n"
             "  Or switch to local Ollama: set LLM_PROVIDER=ollama in .env"
         )
 
+    key_hash = hashlib.sha256((effective_api_key or "").encode("utf-8")).hexdigest()[:12]
+    cache_key = (effective_base_url, effective_model, key_hash)
+
+    client_cls_id = id(OpenAI)
+    if not force:
+        now_mono = _time.monotonic()
+        with _health_cache_lock:
+            cached_ts = _health_cache.get(cache_key)
+            cached_err = _health_error_cache.get(cache_key)
+            cached_cls_id = _health_cache_client_id.get(cache_key)
+        if cached_cls_id is None or cached_cls_id == client_cls_id:
+            if cached_ts is not None and (now_mono - cached_ts) < _HEALTH_CACHE_TTL:
+                return True
+            if cached_err is not None:
+                err_ts, err_msg = cached_err
+                if (now_mono - err_ts) < _HEALTH_NEGATIVE_CACHE_TTL:
+                    raise LLMHealthCheckError(err_msg)
+
+    client = None
     try:
         client = OpenAI(
-            api_key=LLM_API_KEY,
-            base_url=LLM_BASE_URL,
-            timeout=timeout,
+            api_key=effective_api_key,
+            base_url=effective_base_url,
+            timeout=_health_probe_timeout(effective_base_url, timeout),
+            max_retries=0,
         )
         # GLM-4.7-Flash (and similar reasoning models) consume "reasoning
         # tokens" from the max_tokens budget before producing visible output.
         # A trivial prompt may use ~70-100 reasoning tokens, so we need
         # max_tokens >> expected content length.
         health_kwargs: dict = dict(
-            model=FAST_MODEL,
+            model=effective_model,
             messages=[{"role": "user", "content": "Reply with exactly: OK"}],
             max_tokens=300,
             temperature=0,
         )
-        health_kwargs.update(model_call_options(FAST_MODEL))
-        with _llm_slot(FAST_MODEL):
-            response = client.chat.completions.create(**health_kwargs)
-        content = (response.choices[0].message.content or "").strip()
+        health_kwargs.update(model_call_options(effective_model))
+        response = client.chat.completions.create(**health_kwargs)
+        choices = getattr(response, "choices", None) or []
+        content = (choices[0].message.content or "").strip() if choices else ""
         if not content:
             # One retry — sometimes the model needs a nudge
             retry_kwargs: dict = dict(
-                model=FAST_MODEL,
+                model=effective_model,
                 messages=[{"role": "user", "content": "Say hello"}],
                 max_tokens=500,
                 temperature=0.5,
             )
-            retry_kwargs.update(model_call_options(FAST_MODEL))
-            with _llm_slot(FAST_MODEL):
-                response = client.chat.completions.create(**retry_kwargs)
-            content = (response.choices[0].message.content or "").strip()
+            retry_kwargs.update(model_call_options(effective_model))
+            response = client.chat.completions.create(**retry_kwargs)
+            choices = getattr(response, "choices", None) or []
+            content = (choices[0].message.content or "").strip() if choices else ""
         if not content:
             raise LLMHealthCheckError(
                 f"LLM returned empty response during health check.\n"
-                f"  Provider: {LLM_PROVIDER} | Model: {FAST_MODEL}\n"
+                f"  Provider: {effective_provider} | Model: {effective_model}\n"
                 f"  The model may be overloaded or quota exceeded.\n"
                 f"  Try again in a moment."
             )
-        logger.info("LLM health check passed (%s via %s)", FAST_MODEL, LLM_PROVIDER)
+        with _health_cache_lock:
+            _health_cache[cache_key] = _time.monotonic()
+            _health_error_cache.pop(cache_key, None)
+            _health_cache_client_id[cache_key] = client_cls_id
+        logger.info("LLM health check passed (%s via %s)", effective_model, effective_provider)
         return True
-    except LLMHealthCheckError:
+    except LLMHealthCheckError as err:
+        with _health_cache_lock:
+            _health_cache.pop(cache_key, None)
+            _health_error_cache[cache_key] = (_time.monotonic(), str(err))
+            _health_cache_client_id[cache_key] = client_cls_id
         raise
     except Exception as e:
-        raise LLMHealthCheckError(
-            f"Cannot reach LLM at {LLM_BASE_URL}.\n"
-            f"  Provider: {LLM_PROVIDER} | Model: {FAST_MODEL}\n"
-            f"  Error: {e}\n"
-            f"  {'Check your API key and internet connection.' if LLM_PROVIDER == 'openrouter' else 'Is Ollama running? Start with: ollama serve'}"
-        ) from e
+        loopback = _is_loopback_url(effective_base_url)
+        classified = classify_llm_error(e, is_loopback=loopback)
+        if loopback and (
+            _is_connect_timeout_error(e)
+            or _is_connect_error(e)
+            or isinstance(e, _CONNECT_ERROR_TYPES)
+        ):
+            err_msg = (
+                f"Cannot connect to local engine at {effective_base_url}.\n"
+                f"  Provider: {effective_provider} | Model: {effective_model}\n"
+                f"  Error: {e}\n"
+                f"  Hint: Start Ollama or switch provider in Settings."
+            )
+        else:
+            err_msg = (
+                f"Cannot reach LLM at {effective_base_url}.\n"
+                f"  Provider: {effective_provider} | Model: {effective_model}\n"
+                f"  Error: {e}\n"
+                f"  Hint: {classified['hint']}"
+            )
+        with _health_cache_lock:
+            _health_cache.pop(cache_key, None)
+            _health_error_cache[cache_key] = (_time.monotonic(), err_msg)
+            _health_cache_client_id[cache_key] = client_cls_id
+        raise LLMHealthCheckError(err_msg) from e
+    finally:
+        if client is not None and hasattr(client, "close"):
+            try:
+                client.close()
+            except Exception:
+                logger.debug("Failed to close transient LLM health client", exc_info=True)
 
 
 # ── Main LLM call ─────────────────────────────────────────────────

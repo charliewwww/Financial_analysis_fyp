@@ -578,6 +578,69 @@ REASONING: [1-2 sentences explaining your verdict]
 """
 
 
+_HKEX_REFLECT_FUNDAMENTAL_FIELDS = (
+    "pe_ratio",
+    "forward_pe",
+    "revenue_ttm",
+    "eps_ttm",
+    "profit_margin",
+)
+
+_HKEX_SCORE_FUNDAMENTAL_FIELDS = (
+    "pe_ratio",
+    "forward_pe",
+    "revenue_ttm",
+    "eps_ttm",
+    "profit_margin",
+    "gross_margin",
+    "operating_margin",
+)
+
+_REFLECTOR_SEC_RUBRIC_LINE = "4. SEC FILINGS: Any recent filings for context?"
+_REFLECTOR_HKEX_RUBRIC_LINE = (
+    "4. FUNDAMENTALS & FILINGS: Note that HKEX-listed equities (.HK) do not file "
+    "US SEC 10-K/10-Q forms; judge fundamental depth using Yahoo Finance "
+    "financials/earnings telemetry and HKEX news coverage rather than penalizing "
+    "for 0 SEC filings."
+)
+
+
+def _is_hkex_only_tickers(tickers: list[str] | None) -> bool:
+    """Return True when the run has at least one ticker and all end in .HK."""
+    return bool(tickers) and all(
+        str(t or "").strip().upper().endswith(".HK") for t in tickers
+    )
+
+
+def _is_verified_fundamental_value(value: object) -> bool:
+    """Return True for a non-empty, non-NaN fundamental metric value."""
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value == value  # excludes NaN
+    if isinstance(value, str):
+        return bool(value.strip())
+    return False
+
+
+def _count_verified_fundamentals(price: dict, fields: tuple[str, ...]) -> int:
+    """Count verified fundamental fields present in a Yahoo Finance price snapshot."""
+    if not isinstance(price, dict):
+        return 0
+    return sum(1 for key in fields if _is_verified_fundamental_value(price.get(key)))
+
+
+def _build_reflector_system_prompt(is_hkex_only: bool) -> str:
+    """Return the reflector system prompt, adapting rubric item 4 for HKEX-only runs."""
+    if not is_hkex_only:
+        return SYSTEM_PROMPT_REFLECTOR
+    return SYSTEM_PROMPT_REFLECTOR.replace(
+        _REFLECTOR_SEC_RUBRIC_LINE,
+        _REFLECTOR_HKEX_RUBRIC_LINE,
+        1,
+    )
+
+
 def _has_fundamentals(price: dict) -> bool:
     return any(price.get(key) for key in (
         "market_cap", "pe_ratio", "forward_pe", "revenue_ttm", "profit_margin",
@@ -647,12 +710,33 @@ def reflect_node(state: PipelineState) -> PipelineState:
         node.llm_model = FAST_MODEL
 
         # Build a data inventory for the reflector
-        valid_prices = [p for p in state.prices if not p.get("error")]
-        valid_ta = [t for t in state.technicals if not t.get("error")]
-        valid_filings = [f for f in state.filings if "error" not in f]
+        valid_prices = [p for p in state.prices if isinstance(p, dict) and not p.get("error")]
+        valid_ta = [t for t in state.technicals if isinstance(t, dict) and not t.get("error")]
+        valid_filings = [f for f in state.filings if isinstance(f, dict) and "error" not in f]
+
+        is_hkex_only = _is_hkex_only_tickers(state.sector_tickers)
+        reflector_system_prompt = _build_reflector_system_prompt(is_hkex_only)
 
         macro_status = "available" if state.macro_data.get("_meta", {}).get("api_status") == "ok" else "unavailable"
         macro_count = state.macro_data.get("_meta", {}).get("indicators_fetched", 0)
+
+        if is_hkex_only:
+            hkex_tickers_upper = {str(t).strip().upper() for t in state.sector_tickers}
+            fundamental_tickers = {
+                str(p.get("ticker") or "").strip().upper()
+                for p in valid_prices
+                if str(p.get("ticker") or "").strip().upper() in hkex_tickers_upper
+                and _count_verified_fundamentals(p, _HKEX_REFLECT_FUNDAMENTAL_FIELDS) >= 1
+            }
+            fundamental_count = len(fundamental_tickers)
+            filings_inventory_line = (
+                f"- HKEX fundamentals telemetry: {fundamental_count}/{len(state.sector_tickers)} "
+                f"tickers (US SEC EDGAR N/A for .HK equities)\n"
+            )
+            if valid_filings:
+                filings_inventory_line += f"- HKEX filing snippets: {len(valid_filings)}\n"
+        else:
+            filings_inventory_line = f"- SEC filings: {len(valid_filings)}\n"
 
         data_inventory = (
             f"SECTOR: {state.sector_name}\n"
@@ -662,19 +746,19 @@ def reflect_node(state: PipelineState) -> PipelineState:
             f"(from {len(set(a.source for a in state.articles))} sources)\n"
             f"- Price data: {len(valid_prices)}/{len(state.sector_tickers)} tickers\n"
             f"- Technical indicators: {len(valid_ta)}/{len(state.sector_tickers)} tickers\n"
-            f"- SEC filings: {len(valid_filings)}\n"
+            f"{filings_inventory_line}"
             f"- Macro indicators: {macro_count} ({macro_status})\n"
             f"- Fetch retries so far: {state.fetch_retry_count}/{state.max_fetch_retries}\n\n"
             f"NEWS SUMMARY:\n{state.news_summary[:500]}\n"
         )
 
         node.llm_user_prompt = data_inventory
-        node.llm_system_prompt = SYSTEM_PROMPT_REFLECTOR[:200]
+        node.llm_system_prompt = reflector_system_prompt[:200]
 
         try:
             response = call_llm_fast(
                 prompt=data_inventory,
-                system_prompt=SYSTEM_PROMPT_REFLECTOR,
+                system_prompt=reflector_system_prompt,
                 **_lf_kwargs(state, "reflect"),
             )
         except Exception as exc:
@@ -1186,18 +1270,7 @@ def validate_node(state: PipelineState) -> PipelineState:
                 llm_issues.append(line.strip())
 
         # Parse LLM dimension scores (1-5) for granular scoring
-        dimension_scores = {}
-        for dim_label in ("Logical Consistency", "Citation Completeness",
-                          "Supply Chain Depth", "Prediction-Evidence Alignment",
-                          "Prediction.Evidence Alignment"):
-            m = re.search(
-                rf'{dim_label}\s*[:=]\s*(\d)',
-                response, re.IGNORECASE,
-            )
-            if m:
-                canonical = dim_label.replace(".", "-").lower().replace(" ", "_")
-                dimension_scores[canonical] = int(m.group(1))
-        state.reasoning_scores = dimension_scores
+        state.reasoning_scores = _parse_reasoning_scores(response)
 
         # ── Merge both layers ────────────────────────────────────
         all_issues = programmatic_issues + llm_issues
@@ -1252,6 +1325,55 @@ def validate_node(state: PipelineState) -> PipelineState:
     return state
 
 
+_REASONING_DIMENSION_PATTERNS = (
+    ("logical_consistency", r"logical[\s\-–—_]+consistency"),
+    ("citation_completeness", r"citation[\s\-–—_]+completeness"),
+    ("supply_chain_depth", r"supply[\s\-–—_]+chain[\s\-–—_]+depth"),
+    (
+        "prediction_evidence_alignment",
+        r"prediction[\s\-–—_./]+evidence[\s\-–—_]+alignment",
+    ),
+)
+
+
+def _normalize_reasoning_score_key(raw_key: str) -> str:
+    """Normalize a reasoning dimension label or key into canonical snake_case."""
+    normalized = re.sub(r"[\s\-–—./]+", "_", str(raw_key or "").strip().lower())
+    return re.sub(r"_+", "_", normalized).strip("_")
+
+
+def _normalize_reasoning_scores(scores: dict | None) -> dict[str, int]:
+    """Return a copy of reasoning_scores with canonical snake_case keys."""
+    if not isinstance(scores, dict):
+        return {}
+    normalized: dict[str, int] = {}
+    for raw_key, value in scores.items():
+        key_str = str(raw_key)
+        canonical = _normalize_reasoning_score_key(key_str)
+        if canonical and key_str != canonical:
+            normalized[canonical] = value
+    for raw_key, value in scores.items():
+        key_str = str(raw_key)
+        canonical = _normalize_reasoning_score_key(key_str)
+        if canonical and key_str == canonical:
+            normalized[canonical] = value
+    return normalized
+
+
+def _parse_reasoning_scores(response: str) -> dict[str, int]:
+    """Parse 1-5 LLM reasoning dimension scores with canonical snake_case keys."""
+    dimension_scores: dict[str, int] = {}
+    for canonical, pattern in _REASONING_DIMENSION_PATTERNS:
+        m = re.search(
+            rf"{pattern}\s*\**\s*[:=]\s*\**\s*\[?(\d)\]?(?!\s*-\s*\d)",
+            response,
+            re.IGNORECASE,
+        )
+        if m:
+            dimension_scores[canonical] = int(m.group(1))
+    return _normalize_reasoning_scores(dimension_scores)
+
+
 def _fmt(value) -> str:
     """Quick format helper for validation messages."""
     if value is None:
@@ -1277,7 +1399,7 @@ def score_node(state: PipelineState) -> PipelineState:
         News coverage     max 2.5  (volume, source diversity, recency)
         Price data        max 2.0  (valid ratio)
         Technicals        max 1.0  (valid ratio)
-        SEC filings       max 0.5  (presence of filing text)
+        SEC filings       max 0.5  (filing text; or verified Yahoo Finance fundamentals for HKEX-only runs)
         Macro data        max 1.0  (indicator count)
         Source diversity   max 1.0  (penalise single-source reliance)
         Validation result max 2.0  (PASSED / WARNING / FAILED)
@@ -1304,22 +1426,55 @@ def score_node(state: PipelineState) -> PipelineState:
         breakdown["news_coverage"] = news_pts
 
         # ── 2. Price data quality (max 2.0) ──────────────────────
-        valid_prices = [p for p in state.prices if not p.get("error")]
+        valid_prices = [p for p in state.prices if isinstance(p, dict) and not p.get("error")]
         price_pts = 0.0
         if state.prices:
             price_pts = round(len(valid_prices) / len(state.prices) * 2.0, 2)
         breakdown["price_data"] = price_pts
 
         # ── 3. Technical analysis quality (max 1.0) ──────────────
-        valid_ta = [t for t in state.technicals if not t.get("error")]
+        valid_ta = [t for t in state.technicals if isinstance(t, dict) and not t.get("error")]
         ta_pts = 0.0
         if state.technicals:
             ta_pts = round(len(valid_ta) / len(state.technicals) * 1.0, 2)
         breakdown["technicals"] = ta_pts
 
-        # ── 4. SEC filings (max 0.5) ─────────────────────────────
-        valid_filings = [f for f in state.filings if "error" not in f]
-        filing_pts = 0.5 if valid_filings else 0.0
+        # ── 4. SEC filings / HKEX fundamentals (max 0.5) ─────────
+        valid_filings = [f for f in state.filings if isinstance(f, dict) and "error" not in f]
+        if valid_filings:
+            filing_pts = 0.5
+        else:
+            score_tickers = list(dict.fromkeys(
+                str(t).strip().upper()
+                for t in (
+                    state.sector_tickers
+                    or [p.get("ticker") for p in state.prices if isinstance(p, dict) and p.get("ticker")]
+                )
+                if str(t or "").strip()
+            ))
+            if _is_hkex_only_tickers(score_tickers):
+                price_by_ticker = {
+                    str(p.get("ticker") or "").strip().upper(): p
+                    for p in valid_prices
+                    if p.get("ticker")
+                }
+                covered = sum(
+                    1
+                    for ticker in score_tickers
+                    if ticker in price_by_ticker
+                    and _count_verified_fundamentals(
+                        price_by_ticker[ticker], _HKEX_SCORE_FUNDAMENTAL_FIELDS
+                    ) >= 2
+                )
+                total_hk = len(score_tickers)
+                if covered == total_hk:
+                    filing_pts = 0.5
+                elif covered * 2 >= total_hk:
+                    filing_pts = 0.25
+                else:
+                    filing_pts = 0.0
+            else:
+                filing_pts = 0.0
         breakdown["filings"] = filing_pts
 
         # ── 5. Macro data (max 1.0) ──────────────────────────────
@@ -1357,6 +1512,8 @@ def score_node(state: PipelineState) -> PipelineState:
         #   Use LLM reasoning dimension scores for granular assessment
         #   when available (1-5 per dimension → avg mapped to 0-2 pts).
         #   Falls back to status-based scoring when scores aren't parsed.
+        if state.reasoning_scores:
+            state.reasoning_scores = _normalize_reasoning_scores(state.reasoning_scores)
         if state.validation_status == "FAILED":
             val_pts = 0.0
         elif state.reasoning_scores:

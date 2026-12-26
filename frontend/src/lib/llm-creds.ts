@@ -28,11 +28,15 @@ export function readLlmCreds(): LlmCreds {
   try {
     const raw = window.localStorage.getItem(LLM_CREDS_STORAGE_KEY);
     if (!raw) return { ...EMPTY_LLM_CREDS };
-    const parsed = JSON.parse(raw) as Partial<LlmCreds>;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ...EMPTY_LLM_CREDS };
+    }
+    const record = parsed as Partial<LlmCreds>;
     return {
-      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
-      baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : "",
-      model: typeof parsed.model === "string" ? parsed.model : "",
+      apiKey: typeof record.apiKey === "string" ? record.apiKey.trim() : "",
+      baseUrl: typeof record.baseUrl === "string" ? record.baseUrl.trim() : "",
+      model: typeof record.model === "string" ? record.model.trim() : "",
     };
   } catch {
     return { ...EMPTY_LLM_CREDS };
@@ -47,17 +51,25 @@ export function writeLlmCreds(creds: LlmCreds): void {
     baseUrl: creds.baseUrl.trim(),
     model: creds.model.trim(),
   };
-  if (!trimmed.apiKey && !trimmed.baseUrl && !trimmed.model) {
-    window.localStorage.removeItem(LLM_CREDS_STORAGE_KEY);
-    return;
+  try {
+    if (!trimmed.apiKey && !trimmed.baseUrl && !trimmed.model) {
+      window.localStorage.removeItem(LLM_CREDS_STORAGE_KEY);
+      return;
+    }
+    window.localStorage.setItem(LLM_CREDS_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota or restricted-environment access errors.
   }
-  window.localStorage.setItem(LLM_CREDS_STORAGE_KEY, JSON.stringify(trimmed));
 }
 
 /** Clear any saved credentials. */
 export function clearLlmCreds(): void {
   if (typeof window === "undefined") return;
-  window.localStorage.removeItem(LLM_CREDS_STORAGE_KEY);
+  try {
+    window.localStorage.removeItem(LLM_CREDS_STORAGE_KEY);
+  } catch {
+    // Ignore restricted-environment storage access errors.
+  }
 }
 
 /**

@@ -32,7 +32,9 @@ export function formatDay(iso: string | null | undefined): string {
 
 /** Short clock time, e.g. "4:30 PM". Used for auto-refresh "updated" labels. */
 export function formatClock(value: number | string | null | undefined): string {
-  if (value == null) return "—";
+  if (value == null || (typeof value === "number" && !Number.isFinite(value))) {
+    return "—";
+  }
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return "—";
   return d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
@@ -42,10 +44,10 @@ export function formatClock(value: number | string | null | undefined): string {
  * Normalize a raw confidence value to the 0-10 analyst scale.
  *
  * Backends sometimes store confidence as 0-1 and sometimes as 0-10; this
- * collapses both into 0-10. Returns null when the input is not a number.
+ * collapses both into 0-10. Returns null when the input is not a finite number.
  */
 export function confidenceToTen(value: number | null | undefined): number | null {
-  if (value == null || Number.isNaN(value)) return null;
+  if (value == null || !Number.isFinite(value)) return null;
   const normalized = value <= 1 ? value * 10 : value;
   return Math.max(0, Math.min(normalized, 10));
 }
@@ -55,7 +57,7 @@ export function confidenceToTen(value: number | null | undefined): number | null
  * e.g. 7.800000000001 -> "7.8", 8 -> "8".
  */
 export function formatScore(value: number | null | undefined): string {
-  if (value == null || Number.isNaN(value)) return "—";
+  if (value == null || !Number.isFinite(value)) return "—";
   return String(Number(value.toFixed(1)));
 }
 

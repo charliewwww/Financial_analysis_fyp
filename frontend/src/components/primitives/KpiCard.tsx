@@ -8,15 +8,29 @@ export interface KpiCardProps {
   /** Right-side adornment: pill, sparkline, etc. */
   adornment?: React.ReactNode;
   className?: string;
+  testId?: string;
 }
 
 /**
- * KpiCard — frosted glass tile used on dashboard hero strips
+ * KpiCard — solid museum-editorial metric tile used on dashboard hero strips
  * (Market Pulse, Today summary, Track Record header).
  */
-export function KpiCard({ label, value, sub, adornment, className }: KpiCardProps) {
+export function KpiCard({
+  label,
+  value,
+  sub,
+  adornment,
+  className,
+  testId,
+}: KpiCardProps) {
   return (
-    <div className={cn("al-glass p-4 flex flex-col gap-1", className)}>
+    <div
+      data-testid={testId}
+      className={cn(
+        "flex min-w-0 max-w-full flex-col gap-1 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] [--al-surface-card:#ffffff] dark:[--al-surface-card:#161e2e] p-4 shadow-[var(--al-shadow-premium)]",
+        className,
+      )}
+    >
       <div className="flex items-start justify-between gap-2">
         <span className="al-eyebrow">{label}</span>
         {adornment ? <div className="shrink-0">{adornment}</div> : null}

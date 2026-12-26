@@ -10,11 +10,27 @@ panel never offers fewer options than the server is already running with.
 
 from __future__ import annotations
 
+import os
+
 from app.core.config import settings
 
 
 class ModelOption(dict):
     """Lightweight serialisable model option ({id, label, provider})."""
+
+
+def _is_deepseek_disabled() -> bool:
+    """Return True when DISABLE_DEEPSEEK is enabled in the environment."""
+    return os.environ.get("DISABLE_DEEPSEEK", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def _is_deepseek_model(model_id: str) -> bool:
+    """Return True when a model identifier refers to any DeepSeek model."""
+    return "deepseek" in (model_id or "").strip().lower()
 
 
 # Curated extras per provider. Keep this conservative — only well-known,
@@ -28,6 +44,7 @@ _OPENROUTER_CURATED: list[tuple[str, str]] = [
 ]
 
 _OLLAMA_CURATED: list[tuple[str, str]] = [
+    ("qwen3.5:9b", "Qwen 3.5 9B (local)"),
     ("llama3.1", "Llama 3.1 (local)"),
     ("qwen2.5", "Qwen 2.5 (local)"),
 ]
@@ -50,15 +67,22 @@ def list_model_options() -> list[dict]:
     """Return the curated model allow-list for the active provider.
 
     The configured reasoning/fast models are always included first so the
-    default is always selectable.
+    default is always selectable. When ``DISABLE_DEEPSEEK`` is enabled,
+    DeepSeek models (and the ``deepseek`` provider itself) are omitted.
     """
     provider = settings.llm_provider
+    deepseek_disabled = _is_deepseek_disabled()
+    if deepseek_disabled and (provider or "").strip().lower() == "deepseek":
+        return []
+
     seen: set[str] = set()
     options: list[dict] = []
 
     def _add(model_id: str, label: str) -> None:
         model_id = (model_id or "").strip()
         if not model_id or model_id in seen:
+            return
+        if deepseek_disabled and _is_deepseek_model(model_id):
             return
         seen.add(model_id)
         options.append({"id": model_id, "label": label, "provider": provider})
@@ -75,4 +99,11 @@ def allowed_model_ids() -> set[str]:
 
 
 def is_allowed_model(model_id: str) -> bool:
-    return bool(model_id) and model_id.strip() in allowed_model_ids()
+    if not model_id:
+        return False
+    candidate = model_id.strip()
+    if not candidate:
+        return False
+    if _is_deepseek_disabled() and _is_deepseek_model(candidate):
+        return False
+    return candidate in allowed_model_ids()

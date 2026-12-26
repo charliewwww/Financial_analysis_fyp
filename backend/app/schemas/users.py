@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class UserDetailSchema(BaseModel):
@@ -53,3 +53,28 @@ class UserUpdateRequest(BaseModel):
         default=None,
         description="Free-form UI / notification preferences object.",
     )
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def _sanitize_username(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("saved_sectors")
+    @classmethod
+    def _sanitize_saved_sectors(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for raw in value:
+            sector = raw.strip()
+            if not sector or sector in seen:
+                continue
+            seen.add(sector)
+            cleaned.append(sector)
+        return cleaned

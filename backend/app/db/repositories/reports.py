@@ -13,6 +13,7 @@ Operations:
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -36,6 +37,97 @@ _LIST_COLS = [
 ]
 
 
+def _canonicalize_ticker(raw: Any) -> str:
+    """Canonicalize ticker symbols via prediction_resolver (deferred to avoid circular import)."""
+    from app.services.prediction_resolver import (
+        _canonicalize_ticker as _resolve_canonical_ticker,
+    )
+
+    return _resolve_canonical_ticker(raw)
+
+
+def _safe_http_url(raw: Any) -> str:
+    """Sanitize URLs via signal_extractor (deferred to avoid circular import)."""
+    from app.pipeline.signal_extractor import (
+        _safe_http_url as _sanitize_http_url,
+    )
+
+    return _sanitize_http_url(raw)
+
+
+def _normalize_email(email: str | None) -> str:
+    """Return canonical trimmed lowercase email address (empty string when blank)."""
+    if not isinstance(email, str):
+        return ""
+    return email.strip().lower()
+
+
+def _clamp_page(page: Any) -> int:
+    """Clamp pagination page index to >= 1, rejecting bool and non-numeric values."""
+    if page is None or isinstance(page, bool):
+        return 1
+    try:
+        number = float(page)
+    except (TypeError, ValueError, OverflowError):
+        return 1
+    if not math.isfinite(number):
+        return 1
+    return max(1, int(number))
+
+
+def _clamp_page_size(
+    page_size: Any, *, default: int = 20, max_size: int = 200
+) -> int:
+    """Clamp pagination page_size into [1, max_size], rejecting bool and non-numeric values."""
+    if page_size is None or isinstance(page_size, bool):
+        return default
+    try:
+        number = float(page_size)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(1, min(max_size, int(number)))
+
+
+def _finite_float(value: Any) -> float | None:
+    """Return a finite float for real numeric values, rejecting bool/NaN/Inf/invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return 0.0 if number == 0.0 else number
+
+
+def _positive_float(value: Any) -> float | None:
+    """Return a finite strictly positive float (> 0), else None."""
+    number = _finite_float(value)
+    if number is None or number <= 0:
+        return None
+    return number
+
+
+def _sanitize_snapshot_urls(items: Any) -> list[Any]:
+    """Copy snapshot dict entries and sanitize any 'link'/'url' keys via _safe_http_url."""
+    if not isinstance(items, list):
+        return []
+    sanitized: list[Any] = []
+    for item in items:
+        if isinstance(item, dict):
+            cleaned = dict(item)
+            for key in ("link", "url"):
+                if key in cleaned:
+                    cleaned[key] = _safe_http_url(cleaned.get(key))
+            sanitized.append(cleaned)
+        else:
+            sanitized.append(item)
+    return sanitized
+
+
 def _normalize_ts(value: Any) -> str:
     """Convert a datetime or string timestamp to an ISO string."""
     if value is None:
@@ -50,14 +142,29 @@ def _coerce_jsonb(value: Any, default: Any) -> Any:
     asyncpg returns JSONB as Python dicts/lists natively.
     Legacy rows (migrated from SQLite) may still have TEXT — parse those.
     """
+    fallback = (
+        list(default)
+        if isinstance(default, list)
+        else (dict(default) if isinstance(default, dict) else default)
+    )
     if value is None:
-        return default
+        return fallback
+    parsed = value
     if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return fallback
         try:
-            return json.loads(value)
-        except (json.JSONDecodeError, ValueError):
-            return default
-    return value
+            parsed = json.loads(stripped)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            return fallback
+    if parsed is None:
+        return fallback
+    if isinstance(default, list) and not isinstance(parsed, list):
+        return fallback
+    if isinstance(default, dict) and not isinstance(parsed, dict):
+        return fallback
+    return parsed
 
 
 # ── List ───────────────────────────────────────────────────────────
@@ -80,39 +187,50 @@ async def list_reports(
     vice-versa. HK sectors are prefixed 'hk_'; everything else counts as US
     (so legacy, non-prefixed sector ids stay visible in the US view).
     """
+    safe_page = _clamp_page(page)
+    safe_page_size = _clamp_page_size(page_size, default=20, max_size=200)
+
     base = select(*_LIST_COLS).order_by(reports.c.created_at.desc())
     count_q = select(func.count()).select_from(reports)
 
-    if user_email:
+    norm_email = _normalize_email(user_email)
+    if norm_email:
         user_filter = (
-            (reports.c.user_email == user_email)
+            (func.lower(func.trim(reports.c.user_email)) == norm_email)
             | (reports.c.user_email.is_(None))
         )
         base = base.where(user_filter)
         count_q = count_q.where(user_filter)
 
-    if sector_id:
-        base = base.where(reports.c.sector_id == sector_id)
-        count_q = count_q.where(reports.c.sector_id == sector_id)
+    norm_sector = sector_id.strip().lower() if isinstance(sector_id, str) else ""
+    if norm_sector:
+        sector_filter = func.lower(func.trim(reports.c.sector_id)) == norm_sector
+        base = base.where(sector_filter)
+        count_q = count_q.where(sector_filter)
 
-    if market:
+    if isinstance(market, str):
         m = market.strip().lower()
         if m == "hk":
-            base = base.where(reports.c.sector_id.like("hk_%"))
-            count_q = count_q.where(reports.c.sector_id.like("hk_%"))
+            hk_filter = func.lower(func.trim(reports.c.sector_id)).like("hk_%")
+            base = base.where(hk_filter)
+            count_q = count_q.where(hk_filter)
         elif m == "us":
-            base = base.where(reports.c.sector_id.notlike("hk_%"))
-            count_q = count_q.where(reports.c.sector_id.notlike("hk_%"))
+            us_filter = func.lower(func.trim(reports.c.sector_id)).notlike("hk_%")
+            base = base.where(us_filter)
+            count_q = count_q.where(us_filter)
 
     total: int = (await db.execute(count_q)).scalar_one()
     rows = (
-        await db.execute(base.limit(page_size).offset((page - 1) * page_size))
+        await db.execute(
+            base.limit(safe_page_size).offset((safe_page - 1) * safe_page_size)
+        )
     ).mappings().all()
 
     items = []
     for r in rows:
         d = dict(r)
         d["created_at"] = _normalize_ts(d.get("created_at"))
+        d["confidence_score"] = _finite_float(d.get("confidence_score"))
         items.append(ReportSummary.model_validate(d))
 
     return items, total
@@ -131,9 +249,10 @@ async def get_report(
     When user_email is provided the row must belong to that user or be legacy.
     """
     q = select(reports).where(reports.c.id == report_id)
-    if user_email:
+    norm_email = _normalize_email(user_email)
+    if norm_email:
         q = q.where(
-            (reports.c.user_email == user_email)
+            (func.lower(func.trim(reports.c.user_email)) == norm_email)
             | (reports.c.user_email.is_(None))
         )
     row = (await db.execute(q)).mappings().first()
@@ -143,10 +262,14 @@ async def get_report(
 
     data = dict(row)
     data["created_at"] = _normalize_ts(data.get("created_at"))
+    data["confidence_score"] = _finite_float(data.get("confidence_score"))
 
     # Normalize JSONB / legacy TEXT snapshot columns
     for col in ("prices_snapshot", "technicals_snapshot", "news_snapshot", "filings_snapshot"):
-        data[col] = _coerce_jsonb(data.get(col), [])
+        coerced = _coerce_jsonb(data.get(col), [])
+        data[col] = [item for item in coerced if isinstance(item, dict)]
+    data["news_snapshot"] = _sanitize_snapshot_urls(data["news_snapshot"])
+    data["filings_snapshot"] = _sanitize_snapshot_urls(data["filings_snapshot"])
     data["timing_snapshot"] = _coerce_jsonb(data.get("timing_snapshot"), {})
 
     # Fetch associated predictions
@@ -158,13 +281,18 @@ async def get_report(
         )
     ).mappings().all()
 
-    data["predictions"] = [
-        PredictionSchema.model_validate({
-            **dict(r),
-            "checked_at": _normalize_ts(dict(r).get("checked_at")),
-        })
-        for r in pred_rows
-    ]
+    parsed_predictions: list[PredictionSchema] = []
+    for r in pred_rows:
+        pred_dict = dict(r)
+        raw_ticker = pred_dict.get("ticker")
+        if raw_ticker:
+            canonical_ticker = _canonicalize_ticker(raw_ticker)
+            if canonical_ticker:
+                pred_dict["ticker"] = canonical_ticker
+        checked_at_str = _normalize_ts(pred_dict.get("checked_at")).strip()
+        pred_dict["checked_at"] = checked_at_str or None
+        parsed_predictions.append(PredictionSchema.model_validate(pred_dict))
+    data["predictions"] = parsed_predictions
 
     return ReportDetail.model_validate(data)
 
@@ -187,20 +315,25 @@ async def create_report_from_state(
     analysis flow.  Use signals.create_signal_card() for the new output path.
     """
     now = datetime.now(timezone.utc)
+    norm_email = _normalize_email(user_email) or None
 
+    articles = getattr(state, "articles", None) or []
     news_dicts = [
         {
-            "title": a.title,
-            "source": a.source,
-            "link": a.link,
-            "published": a.published,
-            "summary": a.raw_summary,
-            "condensed_summary": a.condensed_summary,
-            "relevance": a.relevance_tag,
-            "used_in_analysis": a.used_in_analysis,
+            "title": getattr(a, "title", ""),
+            "source": getattr(a, "source", ""),
+            "link": _safe_http_url(getattr(a, "link", "")),
+            "published": getattr(a, "published", ""),
+            "summary": getattr(a, "raw_summary", ""),
+            "condensed_summary": getattr(a, "condensed_summary", ""),
+            "relevance": getattr(a, "relevance_tag", ""),
+            "used_in_analysis": getattr(a, "used_in_analysis", False),
         }
-        for a in state.articles
+        for a in articles
     ]
+
+    sanitized_filings = _sanitize_snapshot_urls(getattr(state, "filings", None) or [])
+    clean_confidence = _finite_float(getattr(state, "confidence_score", None))
 
     timing = {
         "total_seconds": state.total_duration_seconds,
@@ -218,40 +351,58 @@ async def create_report_from_state(
             created_at=now,
             analysis=state.analysis_text,
             validation=state.validation_text,
-            confidence_score=state.confidence_score,
+            confidence_score=clean_confidence,
             prices_snapshot=state.prices,
             technicals_snapshot=state.technicals,
             news_snapshot=news_dicts,
-            filings_snapshot=state.filings,
+            filings_snapshot=sanitized_filings,
             timing_snapshot=timing,
-            news_used=len(state.articles),
+            news_used=len(articles),
             pipeline_state=state.to_dict(),
             news_summary=state.news_summary,
             data_sufficiency=state.data_sufficiency,
             validation_status=state.validation_status,
-            user_email=user_email,
+            user_email=norm_email,
         )
         .returning(reports.c.id)
     )
     report_id: int = result.scalar_one()
 
-    ai_pred_map = {p["ticker"]: p for p in getattr(state, "ai_predictions", [])}
-
-    for p in state.prices:
-        if p.get("error") or not p.get("price"):
+    ai_pred_map: dict[str, dict[str, Any]] = {}
+    for item in getattr(state, "ai_predictions", None) or []:
+        if not isinstance(item, dict):
             continue
-        ai = ai_pred_map.get(p["ticker"], {})
+        ai_ticker = _canonicalize_ticker(item.get("ticker"))
+        if ai_ticker:
+            ai_pred_map[ai_ticker] = item
+
+    for p in getattr(state, "prices", None) or []:
+        if not isinstance(p, dict) or p.get("error"):
+            continue
+        ticker = _canonicalize_ticker(p.get("ticker"))
+        if not ticker:
+            continue
+        clean_price = _positive_float(p.get("price"))
+        if clean_price is None:
+            continue
+        ai = ai_pred_map.get(ticker, {})
+        raw_dir = ai.get("direction")
+        ai_direction = (
+            raw_dir.strip().upper() or None
+            if isinstance(raw_dir, str)
+            else None
+        )
         await db.execute(
             insert(predictions).values(
                 report_id=report_id,
-                ticker=p["ticker"],
-                price_at_report=p["price"],
-                change_1w_at_report=p.get("change_1w_pct"),
-                ai_direction=ai.get("direction"),
+                ticker=ticker,
+                price_at_report=clean_price,
+                change_1w_at_report=_finite_float(p.get("change_1w_pct")),
+                ai_direction=ai_direction,
                 ai_predicted_change=ai.get("predicted_change"),
                 ai_reasoning=ai.get("reasoning"),
                 ai_risk=ai.get("key_risk"),
-                user_email=user_email,
+                user_email=norm_email,
             )
         )
 

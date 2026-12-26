@@ -57,14 +57,40 @@ DEV_FALLBACK_EMAIL = "test@example.com"
 SIGNED_OUT_COOKIE = "mp_signed_out"
 
 
+# Maximum accepted raw length of a session cookie value before hashing/DB lookup.
+MAX_SESSION_TOKEN_LEN = 512
+
+
+def _sanitize_session_token(raw: str | None) -> str | None:
+    """Trim and validate a session-cookie token before hashing or DB lookup.
+
+    Rejects missing/empty values, oversized tokens (> 512 chars), ASCII control
+    characters (ord < 32 or ord == 127), and embedded whitespace so malformed
+    or abusive cookies never reach SHA-256 hashing or SQLite queries.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    if len(raw) > MAX_SESSION_TOKEN_LEN:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return None
+    token = raw.strip()
+    if not token or any(ch.isspace() for ch in token):
+        return None
+    return token
+
+
 def hash_token(raw_token: str) -> str:
     """SHA-256 hex digest of a raw session token — what we store and look up."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-async def _email_from_session(db: AsyncConnection, raw_token: str) -> str | None:
+async def _email_from_session(db: AsyncConnection, raw_token: str | None) -> str | None:
     """Resolve a session-cookie value to an active user's email, or None."""
-    token_hash = hash_token(raw_token)
+    token = _sanitize_session_token(raw_token)
+    if token is None:
+        return None
+    token_hash = hash_token(token)
     session = await auth_repo.get_valid_session(db, token_hash)
     if session is None:
         return None
@@ -87,7 +113,7 @@ async def get_current_user(
         return settings.auth_bypass_email.lower().strip()
 
     # 2. Session cookie (the real path)
-    token = request.cookies.get(settings.session_cookie_name)
+    token = _sanitize_session_token(request.cookies.get(settings.session_cookie_name))
     if token:
         email = await _email_from_session(db, token)
         if email:
@@ -116,11 +142,11 @@ CurrentUser = Annotated[str, Depends(get_current_user)]
 
 
 async def is_admin(db: AsyncConnection, email: str) -> bool:
-    """True if *email* is an operator (bootstrap-admin list or stored role)."""
+    """True if *email* is an operator (bootstrap-admin list or active stored admin)."""
     if email.lower().strip() in settings.bootstrap_admin_emails:
         return True
     user = await user_repo.get_by_email(db, email)
-    return bool(user and user.role == "admin")
+    return bool(user and user.role == "admin" and user.status == "active")
 
 
 async def require_admin(

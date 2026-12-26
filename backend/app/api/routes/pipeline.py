@@ -22,17 +22,19 @@ The stream closes automatically after pipeline_completed or pipeline_failed.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import re
+import time
 from datetime import datetime, timezone
-from typing import AsyncGenerator
+from typing import Annotated, Any, AsyncGenerator
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, case, func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
-from typing import Annotated
 
 from app.core.auth import CurrentUser, is_admin
 from app.core.config import settings
@@ -40,6 +42,7 @@ from app.core.models_catalog import is_allowed_model
 from app.db.engine import get_db
 from app.db.repositories import agents as agent_repo
 from app.db.repositories import signals as signal_repo
+from app.db.tables import pipeline_runs, predictions, signal_cards
 from app.pipeline import runner
 from app.schemas.common import PaginatedResponse
 from app.schemas.agents import AgentRuntimeSchema
@@ -63,8 +66,29 @@ router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 DB = Annotated[AsyncConnection, Depends(get_db)]
 
 
+def _canonicalize_pipeline_ticker(ticker: str) -> str:
+    """Normalize pipeline tickers, zero-padding 1-4 digit HKEX codes to 4 digits."""
+    sym = ticker.strip().upper().replace(" ", "")
+    match = re.fullmatch(r"(\d{1,4})\.HK", sym)
+    if match:
+        return f"{match.group(1).zfill(4)}.HK"
+    return sym
+
+
 def _normalize_ticker(ticker: str) -> str:
-    return ticker.strip().upper().replace(" ", "")
+    return _canonicalize_pipeline_ticker(ticker)
+
+
+def _deduplicate_pipeline_tickers(tickers: list[str]) -> list[str]:
+    """Canonicalize and deduplicate tickers while preserving first-seen order."""
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in tickers:
+        sym = _canonicalize_pipeline_ticker(str(raw or ""))
+        if sym and sym not in seen:
+            seen.add(sym)
+            result.append(sym)
+    return result
 
 
 def _sector_constituents(sector_id: str) -> list[str] | None:
@@ -84,9 +108,13 @@ def _sector_constituents(sector_id: str) -> list[str] | None:
 
 
 def _infer_sector_id(ticker: str) -> str | None:
+    canonical = _canonicalize_pipeline_ticker(ticker)
     for sector_id, sector in SECTORS.items():
-        tickers = {str(item).upper() for item in sector.get("tickers", [])}
-        if ticker in tickers:
+        tickers = {
+            _canonicalize_pipeline_ticker(str(item))
+            for item in sector.get("tickers", [])
+        }
+        if canonical in tickers:
             return sector_id
     return None
 
@@ -104,6 +132,8 @@ def _sector_label(sector_id: str) -> str:
 
 
 def _friendly_llm_health_error(exc: Exception) -> str:
+    from agents.llm_client import classify_llm_error
+
     message = str(exc)
     lower = message.lower()
     if "key limit exceeded" in lower or "quota" in lower or "limit exceeded" in lower:
@@ -112,19 +142,51 @@ def _friendly_llm_health_error(exc: Exception) -> str:
             "analyst board could finish. Switch to an OpenRouter :free model, "
             "add credits, rotate the API key, or use local Ollama before rerunning."
         )
-    if "api key" in lower or "403" in lower or "unauthorized" in lower:
+    info = classify_llm_error(exc)
+    category = info["category"]
+    if category == "rate_limit":
+        return f"LLM provider rate limit or quota reached. {info['hint']}"
+    if category == "auth":
         return (
             "LLM provider authentication failed. Check the OpenRouter API key or "
             "switch to local Ollama before rerunning."
         )
-    return "LLM provider is not reachable right now. Check provider health, then rerun the analyst board."
+    if category == "timeout":
+        return f"LLM provider timed out during readiness check. {info['hint']}"
+    return f"LLM provider is not reachable right now. {info['hint']}"
 
 
-async def _ensure_llm_ready() -> None:
+async def _ensure_llm_ready(
+    api_key: str = "",
+    base_url: str = "",
+    model: str = "",
+) -> None:
     try:
         from agents.llm_client import check_llm_health
 
-        await asyncio.to_thread(check_llm_health, timeout=10)
+        kwargs: dict[str, Any] = {"timeout": 5}
+        if api_key or base_url or model:
+            try:
+                sig = inspect.signature(check_llm_health)
+                params = sig.parameters
+                accepts_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+                if api_key and (accepts_var_kw or "api_key" in params):
+                    kwargs["api_key"] = api_key
+                if base_url and (accepts_var_kw or "base_url" in params):
+                    kwargs["base_url"] = base_url
+                if model and (accepts_var_kw or "model" in params):
+                    kwargs["model"] = model
+            except (TypeError, ValueError):
+                if api_key:
+                    kwargs["api_key"] = api_key
+                if base_url:
+                    kwargs["base_url"] = base_url
+                if model:
+                    kwargs["model"] = model
+
+        await asyncio.to_thread(check_llm_health, **kwargs)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -344,26 +406,30 @@ async def trigger_run(body: RunRequest, db: DB, user: CurrentUser) -> dict:
 
     await _enforce_run_quota(db, user, additional=1)
 
-    if not body.dry_run:
-        await _ensure_llm_ready()
-
     model_override = _resolve_model_override(body.model, allow_custom=bool(body.api_key))
+    if not body.dry_run:
+        await _ensure_llm_ready(
+            api_key=body.api_key or "",
+            base_url=body.base_url or "",
+            model=model_override,
+        )
     run_id = str(uuid4())
+    ticker = _canonicalize_pipeline_ticker(body.ticker)
     await signal_repo.create_run(
         db,
         run_id,
-        body.ticker.upper(),
+        ticker,
         body.sector_id,
         agent_id=agent.id,
         agent_name=agent.name,
         user_email=user,
     )
     if body.dry_run:
-        await runner.launch_dry_run(run_id=run_id, ticker=body.ticker.upper())
+        await runner.launch_dry_run(run_id=run_id, ticker=ticker)
     else:
         await runner.launch_run(
             run_id=run_id,
-            ticker=body.ticker.upper(),
+            ticker=ticker,
             sector_id=body.sector_id,
             user_email=user,
             agent_id=agent.id,
@@ -378,6 +444,7 @@ async def trigger_run(body: RunRequest, db: DB, user: CurrentUser) -> dict:
         )
     return {
         "run_id": run_id,
+        "ticker": ticker,
         "status": "pending",
         "dry_run": body.dry_run,
         "agent_id": agent.id,
@@ -399,7 +466,7 @@ async def trigger_run_fanout(
     db: DB,
     user: CurrentUser,
 ) -> RunFanoutResponse:
-    ticker = _normalize_ticker(body.ticker)
+    ticker = _canonicalize_pipeline_ticker(body.ticker)
     # Any ticker is analysable. When it isn't part of a curated sector we fall
     # back to the synthetic "general" sector so the board still runs; the
     # runner builds a lightweight on-the-fly config for it.
@@ -409,7 +476,11 @@ async def trigger_run_fanout(
     await _enforce_run_quota(db, user, additional=len(agents))
     model_override = _resolve_model_override(body.model, allow_custom=bool(body.api_key))
     if not body.dry_run:
-        await _ensure_llm_ready()
+        await _ensure_llm_ready(
+            api_key=body.api_key or "",
+            base_url=body.base_url or "",
+            model=model_override,
+        )
 
     return await _launch_agent_fanout(
         db=db,
@@ -447,7 +518,11 @@ async def trigger_sector_fanout(
     await _enforce_run_quota(db, user, additional=len(tickers) * len(agents))
     model_override = _resolve_model_override(body.model, allow_custom=bool(body.api_key))
     if not body.dry_run:
-        await _ensure_llm_ready()
+        await _ensure_llm_ready(
+            api_key=body.api_key or "",
+            base_url=body.base_url or "",
+            model=model_override,
+        )
 
     responses: list[RunFanoutResponse] = []
     for ticker in tickers:
@@ -492,7 +567,11 @@ async def trigger_sector_synthesis(
     label = _sector_label(body.sector_id)
     ticker_label = label.upper()
     model_override = _resolve_model_override(body.model, allow_custom=bool(body.api_key))
-    await _ensure_llm_ready()
+    await _ensure_llm_ready(
+        api_key=body.api_key or "",
+        base_url=body.base_url or "",
+        model=model_override,
+    )
 
     run_id = str(uuid4())
     await signal_repo.create_run(
@@ -527,6 +606,458 @@ async def trigger_sector_synthesis(
     )
 
 
+# ── Trust metrics, health preflight, and retry failed ──────────────
+
+
+class RetryFailedRunsRequest(BaseModel):
+    run_ids: list[str] = Field(default_factory=list)
+    limit: int = Field(default=12, ge=1, le=24)
+    dry_run: bool = False
+    api_key: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+
+
+def _apply_user_scope(stmt: Any, col: Any, user_email: str | None) -> Any:
+    if not user_email:
+        return stmt
+    return stmt.where((col == user_email) | (col.is_(None)))
+
+
+def _apply_market_scope(stmt: Any, ticker_col: Any, market: str | None) -> Any:
+    m = (market or "").strip().lower()
+    if m == "hk":
+        return stmt.where(func.upper(ticker_col).like("%.HK"))
+    if m == "us":
+        return stmt.where(func.upper(ticker_col).notlike("%.HK"))
+    return stmt
+
+
+@router.get(
+    "/trust",
+    summary="Unified pipeline trust, judgement, accuracy, and reliability metrics",
+    description=(
+        "Computes live Judgement Rate %, Verified 5-day Accuracy %, Pipeline Reliability %, "
+        "categorized failure reasons, recent failed run IDs, deduplicated recent failed tickers, "
+        "and newest failure timestamp scoped to the current user "
+        "(and optional market filter 'us' or 'hk')."
+    ),
+)
+async def get_pipeline_trust(
+    db: DB,
+    user: CurrentUser,
+    market: str | None = Query(default=None, description="Optional market filter: 'us' or 'hk'."),
+) -> dict:
+    from agents.llm_client import classify_llm_error
+    from config import settings as cfg_settings
+
+    # 1. Pipeline run status counts
+    run_counts_q = select(
+        pipeline_runs.c.status,
+        func.count(pipeline_runs.c.id).label("cnt"),
+    ).group_by(pipeline_runs.c.status)
+    run_counts_q = _apply_user_scope(run_counts_q, pipeline_runs.c.user_email, user)
+    run_counts_q = _apply_market_scope(run_counts_q, pipeline_runs.c.ticker, market)
+    status_rows = (await db.execute(run_counts_q)).mappings().all()
+    counts_by_status = {str(r["status"] or "").lower(): int(r["cnt"] or 0) for r in status_rows}
+
+    completed_runs = counts_by_status.get("completed", 0)
+    failed_runs = counts_by_status.get("failed", 0)
+    active_runs = counts_by_status.get("pending", 0) + counts_by_status.get("running", 0)
+    terminal_runs = completed_runs + failed_runs
+    reliability_pct = (
+        round((completed_runs / terminal_runs) * 100, 1) if terminal_runs > 0 else None
+    )
+
+    # 2. Completed runs that produced an actionable published signal card
+    judged_q = (
+        select(func.count(pipeline_runs.c.id))
+        .select_from(
+            pipeline_runs.join(
+                signal_cards,
+                pipeline_runs.c.signal_card_id == signal_cards.c.id,
+            )
+        )
+        .where(pipeline_runs.c.status == "completed")
+        .where(pipeline_runs.c.signal_card_id.isnot(None))
+        .where(func.coalesce(signal_cards.c.status, "active") != "needs_review")
+        .where(
+            func.upper(func.coalesce(signal_cards.c.signal, "")).in_(
+                ("BULLISH", "BEARISH", "NEUTRAL")
+            )
+        )
+    )
+    judged_q = _apply_user_scope(judged_q, pipeline_runs.c.user_email, user)
+    judged_q = _apply_market_scope(judged_q, pipeline_runs.c.ticker, market)
+    judged_runs = int((await db.execute(judged_q)).scalar_one() or 0)
+    judgement_rate_pct = (
+        round((judged_runs / completed_runs) * 100, 1) if completed_runs > 0 else None
+    )
+
+    # 3. Published actionable signal cards & directional conviction share
+    cards_q = (
+        select(
+            func.count(signal_cards.c.id).label("total_cards"),
+            func.count(
+                case(
+                    (
+                        func.upper(func.coalesce(signal_cards.c.signal, "")).in_(
+                            ("BULLISH", "BEARISH")
+                        ),
+                        1,
+                    )
+                )
+            ).label("directional_cards"),
+        )
+        .select_from(signal_cards)
+        .where(func.coalesce(signal_cards.c.status, "active") != "needs_review")
+    )
+    cards_q = _apply_user_scope(cards_q, signal_cards.c.user_email, user)
+    cards_q = _apply_market_scope(cards_q, signal_cards.c.ticker, market)
+    cards_row = (await db.execute(cards_q)).mappings().first()
+    total_cards = int(cards_row["total_cards"] or 0) if cards_row else 0
+    directional_cards = int(cards_row["directional_cards"] or 0) if cards_row else 0
+    directional_rate_pct = (
+        round((directional_cards / total_cards) * 100, 1) if total_cards > 0 else None
+    )
+
+    # 4. Prediction accountability / verified accuracy
+    is_scored = predictions.c.prediction_correct.isnot(None)
+    is_directional = func.upper(func.coalesce(predictions.c.ai_direction, "")).in_(
+        ("BULLISH", "BEARISH")
+    )
+    is_correct_expr = predictions.c.prediction_correct == True  # noqa: E712
+
+    pred_q = select(
+        func.count(case((predictions.c.prediction_correct.is_(None), 1))).label("pending"),
+        func.count(case((is_scored & is_directional, 1))).label("dir_scored"),
+        func.count(case((is_scored & is_directional & is_correct_expr, 1))).label("dir_correct"),
+        func.count(case((is_scored, 1))).label("all_scored"),
+        func.count(case((is_scored & is_correct_expr, 1))).label("all_correct"),
+        func.avg(case((is_scored, predictions.c.excess_return_5d))).label("avg_excess"),
+    ).select_from(predictions)
+    pred_q = _apply_user_scope(pred_q, predictions.c.user_email, user)
+    pred_q = _apply_market_scope(pred_q, predictions.c.ticker, market)
+    pred_row = (await db.execute(pred_q)).mappings().first()
+
+    dir_scored = int(pred_row["dir_scored"] or 0) if pred_row else 0
+    dir_correct = int(pred_row["dir_correct"] or 0) if pred_row else 0
+    all_scored = int(pred_row["all_scored"] or 0) if pred_row else 0
+    all_correct = int(pred_row["all_correct"] or 0) if pred_row else 0
+    accuracy_pending = int(pred_row["pending"] or 0) if pred_row else 0
+
+    if dir_scored > 0:
+        accuracy_scored = dir_scored
+        accuracy_correct = dir_correct
+    else:
+        accuracy_scored = all_scored
+        accuracy_correct = all_correct
+
+    accuracy_pct = (
+        round((accuracy_correct / accuracy_scored) * 100, 1) if accuracy_scored > 0 else None
+    )
+    raw_avg_excess = pred_row["avg_excess"] if pred_row else None
+    avg_excess_return_pct = (
+        round(float(raw_avg_excess), 2) if raw_avg_excess is not None else None
+    )
+
+    # 5. Categorized failure reasons + recent failed run IDs / tickers / last failure timestamp
+    failed_q = (
+        select(
+            pipeline_runs.c.run_id,
+            pipeline_runs.c.ticker,
+            pipeline_runs.c.error,
+            pipeline_runs.c.created_at,
+        )
+        .where(pipeline_runs.c.status == "failed")
+        .order_by(pipeline_runs.c.created_at.desc(), pipeline_runs.c.id.desc())
+    )
+    failed_q = _apply_user_scope(failed_q, pipeline_runs.c.user_email, user)
+    failed_q = _apply_market_scope(failed_q, pipeline_runs.c.ticker, market)
+    failed_rows = (await db.execute(failed_q)).mappings().all()
+
+    recent_failed_run_ids = [str(r["run_id"]) for r in failed_rows[:12]]
+    recent_failed_tickers: list[str] = []
+    seen_failed_tickers: set[str] = set()
+    last_failure_at: str | None = None
+    failure_buckets: dict[str, dict[str, Any]] = {}
+    for row in failed_rows:
+        if last_failure_at is None:
+            raw_ts = row.get("created_at")
+            if isinstance(raw_ts, datetime):
+                last_failure_at = raw_ts.isoformat()
+            elif raw_ts is not None:
+                ts_str = str(raw_ts).strip()
+                if ts_str:
+                    last_failure_at = ts_str
+
+        if len(recent_failed_tickers) < 5:
+            norm_ticker = _normalize_ticker(str(row.get("ticker") or ""))
+            if norm_ticker and norm_ticker not in seen_failed_tickers:
+                seen_failed_tickers.add(norm_ticker)
+                recent_failed_tickers.append(norm_ticker)
+
+        info = classify_llm_error(row.get("error"))
+        cat = info["category"]
+        if cat not in failure_buckets:
+            failure_buckets[cat] = {
+                "category": cat,
+                "label": info["label"],
+                "count": 0,
+                "hint": info["hint"],
+            }
+        failure_buckets[cat]["count"] += 1
+
+    top_failures = sorted(
+        failure_buckets.values(),
+        key=lambda item: (-item["count"], item["category"]),
+    )[:4]
+
+    return {
+        "completed_runs": completed_runs,
+        "failed_runs": failed_runs,
+        "active_runs": active_runs,
+        "terminal_runs": terminal_runs,
+        "reliability_pct": reliability_pct,
+        "judged_runs": judged_runs,
+        "judgement_rate_pct": judgement_rate_pct,
+        "total_cards": total_cards,
+        "directional_cards": directional_cards,
+        "directional_rate_pct": directional_rate_pct,
+        "accuracy_scored": accuracy_scored,
+        "accuracy_correct": accuracy_correct,
+        "accuracy_pending": accuracy_pending,
+        "accuracy_pct": accuracy_pct,
+        "avg_excess_return_pct": avg_excess_return_pct,
+        "top_failures": top_failures,
+        "recent_failed_run_ids": recent_failed_run_ids,
+        "recent_failed_tickers": recent_failed_tickers,
+        "last_failure_at": last_failure_at,
+        "provider_name": str(getattr(cfg_settings, "LLM_PROVIDER", "")),
+        "provider_model": str(getattr(cfg_settings, "REASONING_MODEL", "")),
+    }
+
+
+@router.get(
+    "/health",
+    summary="Live LLM engine health preflight",
+    description=(
+        "Probes the configured LLM engine via `check_llm_health(timeout=5, force=force)` "
+        "and returns structured readiness JSON with latency and actionable error hints."
+    ),
+)
+async def get_pipeline_health(
+    user: CurrentUser,
+    force: bool = Query(default=False, description="Bypass the 30s health TTL cache."),
+) -> dict:
+    del user
+    from agents import llm_client
+    from config import settings as cfg_settings
+
+    provider = str(getattr(cfg_settings, "LLM_PROVIDER", llm_client.LLM_PROVIDER))
+    model = str(getattr(cfg_settings, "FAST_MODEL", llm_client.FAST_MODEL))
+    started = time.monotonic()
+    try:
+        call_kwargs: dict[str, Any] = {"timeout": 5}
+        try:
+            sig = inspect.signature(llm_client.check_llm_health)
+            params = sig.parameters
+            accepts_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if accepts_var_kw or "force" in params:
+                call_kwargs["force"] = force
+        except (TypeError, ValueError):
+            call_kwargs["force"] = force
+
+        await asyncio.to_thread(llm_client.check_llm_health, **call_kwargs)
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+        return {
+            "ok": True,
+            "provider": provider,
+            "model": model,
+            "latency_ms": latency_ms,
+            "category": None,
+            "label": "Engine ready",
+            "hint": "",
+        }
+    except Exception as exc:
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+        info = llm_client.classify_llm_error(exc)
+        return {
+            "ok": False,
+            "provider": provider,
+            "model": model,
+            "latency_ms": latency_ms,
+            "category": info["category"],
+            "label": info["label"],
+            "hint": info["hint"],
+        }
+
+
+@router.post(
+    "/runs/retry-failed",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Retry failed pipeline runs (deduplicated)",
+    description=(
+        "Finds failed runs for the current user (matching `run_ids` or newest `limit`), "
+        "deduplicates by `(ticker, agent_id, sector_id)`, checks quota and LLM readiness, "
+        "and launches fresh replacement runs."
+    ),
+)
+async def retry_failed_runs(
+    db: DB,
+    user: CurrentUser,
+    body: RetryFailedRunsRequest = Body(default_factory=RetryFailedRunsRequest),
+) -> dict:
+    clean_run_ids = [rid.strip() for rid in body.run_ids if rid and rid.strip()]
+
+    q = (
+        select(
+            pipeline_runs.c.run_id,
+            pipeline_runs.c.ticker,
+            pipeline_runs.c.sector_id,
+            pipeline_runs.c.agent_id,
+            pipeline_runs.c.agent_name,
+        )
+        .where(pipeline_runs.c.status == "failed")
+        .order_by(pipeline_runs.c.created_at.desc(), pipeline_runs.c.id.desc())
+    )
+    q = _apply_user_scope(q, pipeline_runs.c.user_email, user)
+    if clean_run_ids:
+        q = q.where(pipeline_runs.c.run_id.in_(clean_run_ids))
+    else:
+        q = q.limit(body.limit)
+
+    rows = (await db.execute(q)).mappings().all()
+    if not rows:
+        return {"retried_count": 0, "skipped_count": 0, "runs": []}
+
+    seen_keys: set[tuple[str, int | None, str]] = set()
+    unique_rows: list[dict[str, Any]] = []
+    skipped = 0
+
+    for row in rows:
+        ticker = _normalize_ticker(str(row["ticker"] or ""))
+        sector_id = str(row["sector_id"] or "general")
+        raw_agent_id = int(row["agent_id"]) if row["agent_id"] is not None else None
+        dedup_key = (ticker, raw_agent_id, sector_id)
+        if not ticker or dedup_key in seen_keys:
+            skipped += 1
+            continue
+        if len(unique_rows) >= body.limit:
+            skipped += 1
+            continue
+        seen_keys.add(dedup_key)
+        unique_rows.append(
+            {
+                "previous_run_id": str(row["run_id"]),
+                "ticker": ticker,
+                "sector_id": sector_id,
+                "agent_id": raw_agent_id,
+                "agent_name": str(row["agent_name"] or ""),
+            }
+        )
+
+    candidates: list[dict[str, Any]] = []
+    for item in unique_rows:
+        raw_agent_id = item["agent_id"]
+        is_synthesis = (
+            raw_agent_id is None
+            and item["agent_name"].strip().lower() == "sector strategist"
+            and _sector_constituents(item["sector_id"]) is not None
+        )
+        if is_synthesis:
+            candidates.append(
+                {
+                    **item,
+                    "agent_id": None,
+                    "agent_name": "Sector Strategist",
+                    "agent_identity": "",
+                    "synthesis": True,
+                }
+            )
+            continue
+
+        if raw_agent_id is None:
+            agent = await agent_repo.get_agent_for_run(db, None, user_email=user)
+        else:
+            agent = await agent_repo.get_agent(db, raw_agent_id, user_email=user)
+        if agent is None:
+            skipped += 1
+            continue
+        candidates.append(
+            {
+                **item,
+                "agent_id": agent.id,
+                "agent_name": agent.name,
+                "agent_identity": agent.identity_layer,
+                "synthesis": False,
+            }
+        )
+
+    if not candidates:
+        return {"retried_count": 0, "skipped_count": skipped, "runs": []}
+
+    model_override = _resolve_model_override(body.model, allow_custom=bool(body.api_key))
+    await _enforce_run_quota(db, user, additional=len(candidates))
+    if not body.dry_run:
+        await _ensure_llm_ready(
+            api_key=body.api_key or "",
+            base_url=body.base_url or "",
+            model=model_override,
+        )
+
+    created: list[dict[str, Any]] = []
+    for item in candidates:
+        new_run_id = str(uuid4())
+        await signal_repo.create_run(
+            db,
+            new_run_id,
+            item["ticker"],
+            item["sector_id"],
+            agent_id=item["agent_id"],
+            agent_name=item["agent_name"],
+            user_email=user,
+        )
+        if body.dry_run:
+            await runner.launch_dry_run(run_id=new_run_id, ticker=item["ticker"])
+        else:
+            await runner.launch_run(
+                run_id=new_run_id,
+                ticker=item["ticker"],
+                sector_id=item["sector_id"],
+                user_email=user,
+                agent_id=item["agent_id"],
+                agent_name=item["agent_name"],
+                agent_identity=item["agent_identity"],
+                max_fetch_retries=1,
+                max_validation_retries=1,
+                model_override=model_override,
+                synthesis=bool(item["synthesis"]),
+                llm_api_key=body.api_key or "",
+                llm_base_url=body.base_url or "",
+                llm_model=model_override,
+            )
+        created.append(
+            {
+                "run_id": new_run_id,
+                "previous_run_id": item["previous_run_id"],
+                "ticker": item["ticker"],
+                "sector_id": item["sector_id"],
+                "agent_id": item["agent_id"],
+                "agent_name": item["agent_name"],
+                "status": "pending",
+            }
+        )
+
+    return {
+        "retried_count": len(created),
+        "skipped_count": skipped,
+        "runs": created,
+    }
+
+
 # ── List ───────────────────────────────────────────────────────────
 
 @router.get(
@@ -545,8 +1076,13 @@ async def list_runs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> PaginatedResponse[RunSummary]:
+    clean_ticker = (
+        _canonicalize_pipeline_ticker(ticker)
+        if ticker and ticker.strip()
+        else None
+    )
     items, total = await signal_repo.list_runs(
-        db, ticker=ticker, user_email=user, page=page, page_size=page_size
+        db, ticker=clean_ticker, user_email=user, page=page, page_size=page_size
     )
     return PaginatedResponse(
         items=items,
@@ -659,6 +1195,8 @@ class BatchCreateRequest(BaseModel):
 
 
 def _batch_view(record: dict) -> dict:
+    from agents.llm_client import classify_llm_error
+
     items = record.get("items") or []
 
     def _count(status: str) -> int:
@@ -669,6 +1207,48 @@ def _batch_view(record: dict) -> dict:
     done = _count("completed") if items else int(record.get("done_count") or 0)
     failed = _count("failed") if items else int(record.get("failed_count") or 0)
     skipped = _count("skipped") if items else int(record.get("skipped_count") or 0)
+
+    terminal = done + failed
+    reliability_pct = round((done / terminal) * 100, 1) if terminal > 0 else None
+
+    failed_errors: list[Any] = [
+        item.get("error") for item in items if item.get("status") == "failed"
+    ]
+    if not failed_errors and (record.get("failures") or []):
+        failed_errors = [
+            f.get("error")
+            for f in (record.get("failures") or [])
+            if isinstance(f, dict)
+        ]
+    if not failed_errors and failed > 0:
+        failed_errors = [None]
+
+    top_failure_label: str | None = None
+    top_failure_hint: str | None = None
+    if failed_errors:
+        buckets: dict[str, dict[str, Any]] = {}
+        for raw_error in failed_errors:
+            info = classify_llm_error(raw_error)
+            category = info["category"]
+            if category not in buckets:
+                buckets[category] = {
+                    "category": category,
+                    "label": info["label"],
+                    "hint": info["hint"],
+                    "count": 0,
+                }
+            buckets[category]["count"] += 1
+        top_bucket = min(
+            buckets.values(),
+            key=lambda entry: (
+                -entry["count"],
+                entry["category"] == "other",
+                entry["category"],
+            ),
+        )
+        top_failure_label = str(top_bucket["label"])
+        top_failure_hint = str(top_bucket["hint"])
+
     return {
         "id": record.get("id"),
         "status": record.get("status"),
@@ -680,6 +1260,9 @@ def _batch_view(record: dict) -> dict:
         "queued_count": queued,
         "eta_seconds": record.get("eta_seconds"),
         "spend_usd": record.get("spend_usd"),
+        "reliability_pct": reliability_pct,
+        "top_failure_label": top_failure_label,
+        "top_failure_hint": top_failure_hint,
         "preflight": record.get("preflight") or {},
         "digest": record.get("digest") or [],
         "failures": record.get("failures") or [],
@@ -735,8 +1318,32 @@ async def _execute_batch(batch_id: str, user: str, body: dict) -> None:
             run_ids = [run.run_id for run in result.runs]
             horizons = await _horizons_after_runs(run_ids)
             async with get_engine().begin() as conn:
+                item_status = "completed"
+                item_error: str | None = None
+                if run_ids:
+                    status_sql = text(
+                        "SELECT status, error FROM pipeline_runs WHERE run_id IN :ids ORDER BY id ASC"
+                    ).bindparams(bindparam("ids", expanding=True))
+                    rows = (await conn.execute(status_sql, {"ids": run_ids})).mappings().all()
+                    if rows and all(str(row["status"] or "").lower() == "failed" for row in rows):
+                        item_status = "failed"
+                        first_err = next(
+                            (
+                                str(row["error"]).strip()
+                                for row in rows
+                                if row.get("error") and str(row["error"]).strip()
+                            ),
+                            "All analyst runs failed.",
+                        )
+                        item_error = first_err[:300]
                 await batch_svc.mark_item(
-                    conn, batch_id, ticker, status="completed", run_ids=run_ids, horizons=horizons,
+                    conn,
+                    batch_id,
+                    ticker,
+                    status=item_status,
+                    error=item_error,
+                    run_ids=run_ids,
+                    horizons=horizons,
                 )
         except Exception as exc:
             async with get_engine().begin() as conn:
@@ -795,7 +1402,7 @@ async def _horizons_after_runs(run_ids: list[str]) -> dict:
 async def preview_batch(body: BatchCreateRequest, user: CurrentUser) -> dict:
     del user
     analysts = len(body.agent_ids or []) or 4
-    stocks = len({t.strip().upper() for t in body.tickers if t.strip()})
+    stocks = len(_deduplicate_pipeline_tickers(body.tickers))
     return batch_preflight(stocks, analysts, body.cost_per_run)
 
 
@@ -815,18 +1422,28 @@ async def create_pipeline_batch(
     from app.db.engine import get_engine
     from app.services.batches import create_batch
 
-    if not body.tickers:
+    canonical_tickers = _deduplicate_pipeline_tickers(body.tickers)
+    if not canonical_tickers:
         raise HTTPException(status_code=400, detail="Choose at least one stock.")
+    model_override = _resolve_model_override(body.model, allow_custom=bool(body.api_key))
+    if not body.dry_run:
+        await _ensure_llm_ready(
+            api_key=body.api_key or "",
+            base_url=body.base_url or "",
+            model=model_override,
+        )
     async with get_engine().begin() as conn:
         record = await create_batch(
             conn,
             user_email=user,
-            tickers=body.tickers,
+            tickers=canonical_tickers,
             agent_ids=body.agent_ids or [],
             skip_hours=body.skip_if_recent_hours,
             cost_per_run=body.cost_per_run,
         )
-    background.add_task(_execute_batch, record["id"], user, body.model_dump())
+    payload = body.model_dump()
+    payload["tickers"] = canonical_tickers
+    background.add_task(_execute_batch, record["id"], user, payload)
     return _batch_view(record)
 
 
@@ -866,6 +1483,22 @@ async def retry_pipeline_batch(
 ) -> dict:
     from app.db.engine import get_engine
     from app.services.batches import get_batch, retry_failed
+
+    async with get_engine().begin() as conn:
+        existing = await get_batch(conn, batch_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Batch not found.")
+
+    model_override = _resolve_model_override(
+        body.model if body else None,
+        allow_custom=bool(body and body.api_key),
+    )
+    if not (body and body.dry_run):
+        await _ensure_llm_ready(
+            api_key=(body.api_key if body else None) or "",
+            base_url=(body.base_url if body else None) or "",
+            model=model_override,
+        )
 
     async with get_engine().begin() as conn:
         await retry_failed(conn, batch_id)

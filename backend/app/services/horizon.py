@@ -9,6 +9,7 @@ and HOLD use a volatility-adjusted band when we know the stock's typical
 from __future__ import annotations
 
 import math
+from typing import Any
 
 HORIZON_TRADING_DAYS = 5
 # 5 trading sessions are usually 7 calendar days, and longer across holidays.
@@ -33,6 +34,11 @@ _ROLE_WEIGHTS = {
 _STANCE_SCORE = {"BUY": 1.0, "AVOID": -1.0, "HOLD": 0.0}
 
 
+def _is_finite_real(value: Any) -> bool:
+    """True iff value is a real int/float (excluding bool) that is finite (not NaN/Inf)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def benchmark_for(ticker: str) -> str:
     """Index a call is judged against. Hong Kong names use the Hang Seng."""
     return "^HSI" if str(ticker or "").upper().endswith(".HK") else "SPY"
@@ -48,9 +54,12 @@ def neutral_band(realized_vol_pct: float | None, horizon_days: int = HORIZON_TRA
     The cap is 3 percent at 5 trading days and scales with the square root
     of the window, so a noisy vol print cannot call an 8 percent drop flat.
     """
-    days = max(1, int(horizon_days or HORIZON_TRADING_DAYS))
+    if _is_finite_real(horizon_days) and float(horizon_days) > 0:
+        days = max(1, int(horizon_days))
+    else:
+        days = HORIZON_TRADING_DAYS
     cap = 3.0 * math.sqrt(days / float(HORIZON_TRADING_DAYS))
-    if realized_vol_pct is None or realized_vol_pct <= 0:
+    if not _is_finite_real(realized_vol_pct) or float(realized_vol_pct) <= 0:
         base = DEFAULT_NEUTRAL_BAND_PCT
     else:
         base = max(0.5, 0.5 * float(realized_vol_pct))
@@ -103,7 +112,7 @@ def combine_horizon_stances(analysts: list[dict]) -> dict:
                 hit_rate = rates.get(str(days))
             if hit_rate is None:
                 hit_rate = analyst.get("hit_rate")
-            if isinstance(hit_rate, (int, float)):
+            if _is_finite_real(hit_rate):
                 weight *= 0.5 + float(hit_rate)
             weighted += weight * _STANCE_SCORE[stance]
             weight_sum += weight
@@ -171,18 +180,24 @@ def is_flat(direction: str | None) -> bool:
 def is_correct(direction: str | None, change_pct: float, *, band: float = DEFAULT_NEUTRAL_BAND_PCT) -> bool | None:
     """Whether a call matched the realised move.
 
-    Returns None for an abstention (NO_EDGE) or an unrecognised direction so
-    sitting out is not counted as a hit.
+    Returns None for an abstention (NO_EDGE), an unrecognised direction, or a
+    non-finite realised move so corrupt data or sitting out is not counted as a hit.
     """
+    if not _is_finite_real(change_pct):
+        return None
+    resolved_band = (
+        float(band) if _is_finite_real(band) and float(band) > 0 else DEFAULT_NEUTRAL_BAND_PCT
+    )
+    delta = float(change_pct)
     label = str(direction or "").strip().upper()
     if label in _ABSTAIN or not label:
         return None
     if label in _UP:
-        return change_pct > 0
+        return delta > 0
     if label in _DOWN:
-        return change_pct < 0
+        return delta < 0
     if label in _FLAT:
-        return abs(change_pct) < band
+        return abs(delta) < resolved_band
     return None
 
 
@@ -194,11 +209,11 @@ def directional_breakdown(calls: list[dict]) -> dict:
     """
     dir_scored = [
         c for c in calls
-        if is_directional(c.get("direction")) and c.get("correct") is not None and c.get("change_pct") is not None
+        if is_directional(c.get("direction")) and c.get("correct") is not None and _is_finite_real(c.get("change_pct"))
     ]
     flat_scored = [
         c for c in calls
-        if is_flat(c.get("direction")) and c.get("correct") is not None and c.get("change_pct") is not None
+        if is_flat(c.get("direction")) and c.get("correct") is not None and _is_finite_real(c.get("change_pct"))
     ]
     abstained = [
         c for c in calls
@@ -229,13 +244,16 @@ def directional_breakdown(calls: list[dict]) -> dict:
 
 def strategy_return(direction: str | None, change_pct: float) -> float | None:
     """Percent return of following the call. Flat calls earn 0. Abstentions are skipped."""
+    if not _is_finite_real(change_pct):
+        return None
+    delta = float(change_pct)
     label = str(direction or "").strip().upper()
     if label in _ABSTAIN or not label:
         return None
     if label in _UP:
-        return change_pct
+        return delta
     if label in _DOWN:
-        return -change_pct
+        return -delta
     if label in _FLAT:
         return 0.0
     return None
@@ -243,13 +261,17 @@ def strategy_return(direction: str | None, change_pct: float) -> float | None:
 
 def wilson_interval(correct: int, n: int, z: float = 1.96) -> tuple[float, float]:
     """Wilson score interval for a hit rate, as fractions in [0, 1]."""
-    if n <= 0:
+    if not _is_finite_real(n) or int(n) <= 0:
         return (0.0, 0.0)
-    p = correct / n
-    z2 = z * z
-    denom = 1 + z2 / n
-    centre = (p + z2 / (2 * n)) / denom
-    margin = z * math.sqrt((p * (1 - p) + z2 / (4 * n)) / n) / denom
+    total = int(n)
+    c = max(0, min(total, int(correct))) if _is_finite_real(correct) else 0
+    z_val = float(z) if _is_finite_real(z) and float(z) >= 0 else 1.96
+    p = c / total
+    z2 = z_val * z_val
+    denom = 1 + z2 / total
+    centre = (p + z2 / (2 * total)) / denom
+    radicand = max(0.0, (p * (1 - p) + z2 / (4 * total)) / total)
+    margin = z_val * math.sqrt(radicand) / denom
     return (max(0.0, centre - margin), min(1.0, centre + margin))
 
 

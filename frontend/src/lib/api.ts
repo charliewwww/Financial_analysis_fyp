@@ -5,10 +5,14 @@ import type {
   ChiefVerdict,
   ChiefVerdictAccuracy,
   PaginatedResponse,
+  PipelineHealthResponse,
   PipelineRun,
+  PipelineTrustSummary,
   Prediction,
   ReportDetail,
   ReportSummary,
+  RetryFailedRunsRequest,
+  RetryFailedRunsResponse,
   RunFanoutRequest,
   RunFanoutResponse,
   RunRequest,
@@ -28,7 +32,8 @@ import type {
   WatchlistItem,
 } from "@/types/api";
 
-import { withLlmCreds } from "@/lib/llm-creds";
+import { readLlmCreds, withLlmCreds } from "@/lib/llm-creds";
+import { emitRunProgressFailed, emitRunProgressStart } from "@/lib/run-dock-events";
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const V1 = `${BASE}/api/v1`;
@@ -153,9 +158,170 @@ export function fetchChiefVerdict(ticker: string): Promise<ChiefVerdict> {
   return apiFetch(`/signals/verdict/${encodeURIComponent(ticker)}`, { timeoutMs: 120_000 });
 }
 
+export function fetchStoredChiefVerdict(
+  ticker: string,
+  verdictId?: number | null
+): Promise<ChiefVerdict> {
+  if (verdictId != null) {
+    return apiFetch(`/signals/verdicts/stored/${verdictId}`);
+  }
+  return apiFetch(
+    `/signals/verdicts/stored/latest/${encodeURIComponent(ticker.trim().toUpperCase())}`
+  );
+}
+
 export function fetchChiefVerdictAccuracy(market?: string): Promise<ChiefVerdictAccuracy> {
   const qs = market ? `?market=${encodeURIComponent(market)}` : "";
   return apiFetch(`/signals/verdicts/accuracy${qs}`);
+}
+
+// ── Stage-2 Full Research Dossier & Audit Proof ──────────────────────────────
+
+export interface DossierMetricItem {
+  label: string;
+  value: string;
+  sub?: string;
+  tone?: "neutral" | "bull" | "bear" | "gold";
+}
+
+export interface DossierTable {
+  title?: string;
+  columns: string[];
+  rows: string[][];
+}
+
+export interface DossierBulletItem {
+  lead: string;
+  detail: string;
+  citation_ids?: number[];
+  tone?: "neutral" | "bull" | "bear";
+}
+
+export interface DossierColumnCard {
+  title: string;
+  tone?: "neutral" | "bull" | "bear" | "gold";
+  items: string[];
+}
+
+export interface DossierSection {
+  id: string;
+  title: string;
+  summary: string;
+  markdown: string;
+  word_count: number;
+  key_takeaway?: string;
+  metrics?: DossierMetricItem[];
+  tables?: DossierTable[];
+  bullets?: DossierBulletItem[];
+  columns?: DossierColumnCard[];
+}
+
+export interface DossierScenario {
+  case: "Bull" | "Base" | "Bear";
+  probability_pct: number;
+  target_price: number | null;
+  expected_return_pct: number | null;
+  trigger: string;
+  invalidation: string;
+}
+
+export interface DossierAuditClaim {
+  claim: string;
+  claimed_value: string;
+  observed_value: string;
+  delta: string;
+  tolerance_rule: string;
+  source: string;
+  status: "VERIFIED" | "WARNING" | "UNVERIFIED";
+}
+
+export interface DossierEvidenceMathDimension {
+  key: string;
+  label: string;
+  earned: number;
+  max: number;
+  note: string;
+}
+
+export interface DossierOutcomeReceipt {
+  published_at: string;
+  entry_price: number | null;
+  exit_price: number | null;
+  actual_change_pct: number | null;
+  benchmark_ticker: string;
+  benchmark_change_pct: number | null;
+  excess_return_pct: number | null;
+  correct: boolean | null;
+  horizon_days: number;
+  zero_lookahead_cutoff: string;
+}
+
+export interface DossierRawDataLocker {
+  prices?: Array<Record<string, unknown>>;
+  technicals?: Array<Record<string, unknown>>;
+  filings?: Array<Record<string, unknown>>;
+  news_macro?: Array<Record<string, unknown>>;
+  specialist_cards?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export interface TickerDossier {
+  id: number;
+  ticker: string;
+  consensus_signal: string;
+  conviction: number;
+  evidence_score_pct: number;
+  executive_summary: string;
+  full_markdown: string;
+  sections: DossierSection[];
+  scenarios: DossierScenario[];
+  audit_claims: DossierAuditClaim[];
+  evidence_math: DossierEvidenceMathDimension[];
+  raw_data_locker: DossierRawDataLocker;
+  outcome_receipt: DossierOutcomeReceipt | null;
+  sources: SignalCard["sources"] extends infer S ? NonNullable<S> : never;
+  source_card_ids: number[];
+  model_used: string;
+  generated_at: string;
+}
+
+export interface TickerDossierLookupResponse {
+  exists: boolean;
+  dossier: TickerDossier | null;
+}
+
+/** Build optional BYO LLM headers from browser-only localStorage credentials. */
+export function buildLlmHeaders(): Record<string, string> {
+  const creds = readLlmCreds();
+  const headers: Record<string, string> = {};
+  if (creds.apiKey) headers["X-LLM-API-Key"] = creds.apiKey;
+  if (creds.baseUrl) headers["X-LLM-Base-URL"] = creds.baseUrl;
+  if (creds.model) headers["X-LLM-Model"] = creds.model;
+  return headers;
+}
+
+/**
+ * Read-only lookup of the latest persisted Stage-2 dossier for a ticker.
+ * The backend always returns HTTP 200 `{ exists, dossier }` so browsing tickers
+ * prior to Stage-2 generation produces zero 404 console noise.
+ */
+export async function fetchTickerDossier(ticker: string): Promise<TickerDossier | null> {
+  const symbol = ticker.trim().toUpperCase();
+  if (!symbol) return null;
+  const res = await apiFetch<TickerDossierLookupResponse>(
+    `/signals/dossier/${encodeURIComponent(symbol)}`
+  );
+  return res?.exists && res.dossier ? res.dossier : null;
+}
+
+/** Trigger Stage-2 synthesis & persistence of a full institutional dossier + audit ledger. */
+export function generateTickerDossier(ticker: string): Promise<TickerDossier> {
+  const symbol = ticker.trim().toUpperCase();
+  return apiFetch<TickerDossier>(`/signals/dossier/${encodeURIComponent(symbol)}`, {
+    method: "POST",
+    headers: buildLlmHeaders(),
+    timeoutMs: 120_000,
+  });
 }
 
 // ── Watchlist ("My Favourites") ───────────────────────────────────────────────
@@ -182,8 +348,14 @@ export async function removeFromWatchlist(ticker: string): Promise<void> {
   }
 }
 
-export function fetchAccuracyStats(): Promise<AccuracyStats> {
-  return apiFetch("/signals/accuracy");
+export function fetchAccuracyStats(market?: string): Promise<AccuracyStats> {
+  const normalized =
+    typeof market === "string" ? market.trim().toLowerCase() : "";
+  const qs =
+    normalized && normalized !== "all"
+      ? `?market=${encodeURIComponent(normalized)}`
+      : "";
+  return apiFetch(`/signals/accuracy${qs}`);
 }
 
 export function fetchSignalPredictions(cardId: number): Promise<Prediction[]> {
@@ -241,32 +413,60 @@ export interface ListRunsParams {
 }
 
 export function triggerRun(body: RunRequest): Promise<RunStartResponse> {
-  return apiFetch("/pipeline/runs", {
+  const token = emitRunProgressStart({
+    tickers: body.ticker ? [body.ticker] : [],
+    analystCount: 1,
+  });
+  return apiFetch<RunStartResponse>("/pipeline/runs", {
     method: "POST",
     body: JSON.stringify(withLlmCreds(body)),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
 export function triggerBoardRun(body: RunFanoutRequest): Promise<RunFanoutResponse> {
-  return apiFetch("/pipeline/runs/fanout", {
+  const token = emitRunProgressStart({
+    tickers: body.ticker ? [body.ticker] : [],
+    analystCount: body.agent_ids?.length || 4,
+  });
+  return apiFetch<RunFanoutResponse>("/pipeline/runs/fanout", {
     method: "POST",
     body: JSON.stringify(withLlmCreds(body)),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
 export function triggerSectorBoardRun(body: RunSectorFanoutRequest): Promise<RunFanoutResponse[]> {
-  return apiFetch("/pipeline/runs/sector-fanout", {
+  const token = emitRunProgressStart({
+    tickers: body.sector_id ? [body.sector_id] : [],
+    analystCount: body.agent_ids?.length || 4,
+  });
+  return apiFetch<RunFanoutResponse[]>("/pipeline/runs/sector-fanout", {
     method: "POST",
     body: JSON.stringify(withLlmCreds(body)),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
 export function triggerSectorSynthesis(
   body: RunSectorSynthesisRequest
 ): Promise<RunSynthesisResponse> {
-  return apiFetch("/pipeline/runs/sector-synthesis", {
+  const token = emitRunProgressStart({
+    tickers: body.sector_id ? [body.sector_id] : [],
+    analystCount: 1,
+  });
+  return apiFetch<RunSynthesisResponse>("/pipeline/runs/sector-synthesis", {
     method: "POST",
     body: JSON.stringify(withLlmCreds(body)),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
@@ -301,6 +501,31 @@ export function fetchRuns(
 
 export function fetchRun(runId: string): Promise<PipelineRun> {
   return apiFetch(`/pipeline/runs/${runId}`);
+}
+
+export function fetchPipelineTrust(
+  market?: string | null
+): Promise<PipelineTrustSummary> {
+  const normalized = market?.trim().toLowerCase();
+  const qs = normalized ? `?market=${encodeURIComponent(normalized)}` : "";
+  return apiFetch<PipelineTrustSummary>(`/pipeline/trust${qs}`);
+}
+
+export function fetchPipelineHealth(
+  force = false
+): Promise<PipelineHealthResponse> {
+  return apiFetch<PipelineHealthResponse>(
+    `/pipeline/health?force=${force ? "true" : "false"}`
+  );
+}
+
+export function retryFailedPipelineRuns(
+  body: RetryFailedRunsRequest = {}
+): Promise<RetryFailedRunsResponse> {
+  return apiFetch<RetryFailedRunsResponse>("/pipeline/runs/retry-failed", {
+    method: "POST",
+    body: JSON.stringify(withLlmCreds(body)),
+  });
 }
 
 /** Returns the full SSE URL for use with EventSource (not a fetch call). */
@@ -522,6 +747,12 @@ export function fetchSupplyChain(sectorId: string): Promise<SupplyChainData> {
 export interface SystemHealth {
   llm_provider: string;
   llm_model: string;
+  llm_ready?: boolean;
+  llm_latency_ms?: number;
+  llm_hint?: string;
+  deepseek_disabled?: boolean;
+  llm_max_concurrency?: number;
+  recovery_steps?: string[];
   langgraph_ok: boolean;
   chromadb_docs: number;
   fred_key_set: boolean;
@@ -561,6 +792,28 @@ export interface ModelCatalog {
 
 export function fetchModelCatalog(): Promise<ModelCatalog> {
   return apiFetch("/system/models");
+}
+
+export interface LocalOllamaModel {
+  name: string;
+  size_gb: number | null;
+  family: string | null;
+}
+
+export interface LocalLlmRuntimeSnapshot {
+  reachable: boolean;
+  base_url: string;
+  server_provider: string;
+  server_model: string;
+  llm_max_concurrency: number;
+  deepseek_disabled: boolean;
+  models: LocalOllamaModel[];
+  recommended_model?: string | null;
+  ollama_hint?: string;
+}
+
+export function fetchLocalLlmRuntime(): Promise<LocalLlmRuntimeSnapshot> {
+  return apiFetch<LocalLlmRuntimeSnapshot>("/llm/local-models");
 }
 
 // ── Admin (operator console) ──────────────────────────────────────────────────
@@ -672,6 +925,7 @@ export interface PerformanceCall {
   correct: boolean | null;
   created_at: string | null;
   signal_card_id: number | null;
+  verdict_id?: number | null;
   market: string;
 }
 
@@ -817,9 +1071,16 @@ export function createBatch(body: {
   skip_if_recent_hours?: number;
   cost_per_run?: number | null;
 }): Promise<PipelineBatchView> {
-  return apiFetch("/pipeline/batches", {
+  const token = emitRunProgressStart({
+    tickers: body.tickers ?? [],
+    analystCount: body.agent_ids?.length || 4,
+  });
+  return apiFetch<PipelineBatchView>("/pipeline/batches", {
     method: "POST",
     body: JSON.stringify(withLlmCreds(body)),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
@@ -832,9 +1093,16 @@ export function cancelBatch(id: string): Promise<PipelineBatchView> {
 }
 
 export function retryBatch(id: string): Promise<PipelineBatchView> {
-  return apiFetch(`/pipeline/batches/${id}/retry`, {
+  const token = emitRunProgressStart({
+    tickers: ["BATCH"],
+    analystCount: 1,
+  });
+  return apiFetch<PipelineBatchView>(`/pipeline/batches/${id}/retry`, {
     method: "POST",
     body: JSON.stringify(withLlmCreds({})),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
@@ -856,6 +1124,15 @@ export interface ObservabilitySummary {
   avg_same_ticker_share: number | null;
   accuracy: { horizon_days: number; direction: string | null; n: number; correct: number }[];
   empty: boolean;
+  total_stage_runs?: number;
+  total_stage_failures?: number;
+  stage_reliability_pct?: number | null;
+  top_failing_stage?: {
+    node_name: string;
+    failures: number;
+    n: number;
+    failure_rate_pct: number;
+  } | null;
 }
 
 export function fetchObservability(): Promise<ObservabilitySummary> {
@@ -874,4 +1151,92 @@ export async function downloadObservabilityCsv(path: string, filename: string): 
   link.download = filename;
   link.click();
   URL.revokeObjectURL(url);
+}
+
+// ── Live Earnings & Dividend Event-Risk Catalysts ────────────────────────────
+
+export type CatalystEventRiskLevel =
+  | "imminent"
+  | "approaching"
+  | "dividend_soon"
+  | "clear";
+
+export interface MarketCatalystItem {
+  ticker: string;
+  earnings_date: string | null;
+  days_to_earnings: number | null;
+  is_earnings_estimate: boolean;
+  eps_estimate_avg: number | null;
+  eps_estimate_low: number | null;
+  eps_estimate_high: number | null;
+  revenue_estimate_avg: number | null;
+  ex_dividend_date: string | null;
+  dividend_date: string | null;
+  days_to_dividend: number | null;
+  event_risk_level: CatalystEventRiskLevel;
+}
+
+export interface MarketCatalystsResponse {
+  as_of: string;
+  items: MarketCatalystItem[];
+}
+
+export function fetchMarketCatalysts(
+  tickers: string[],
+): Promise<MarketCatalystsResponse> {
+  const cleaned = Array.from(
+    new Set(
+      tickers
+        .map((t) => t.trim().toUpperCase())
+        .filter((t) => t.length > 0),
+    ),
+  ).slice(0, 20);
+  if (cleaned.length === 0) {
+    return Promise.resolve({ as_of: new Date().toISOString(), items: [] });
+  }
+  const params = new URLSearchParams({ tickers: cleaned.join(",") });
+  return apiFetch<MarketCatalystsResponse>(
+    `/markets/catalysts?${params.toString()}`,
+  );
+}
+
+// ── Live Cross-Market Overnight Macro Regime Tape ────────────────────────────
+
+export type MarketRegimeLabel = "risk_on" | "neutral" | "cautious" | "risk_off";
+
+export interface MarketRegimeIndex {
+  symbol: string;
+  label: string;
+  market: "us" | "hk" | "vol";
+  last: number | null;
+  change_1d_pct: number | null;
+  change_5d_pct: number | null;
+}
+
+export interface MarketRegimeResponse {
+  as_of: string;
+  regime: MarketRegimeLabel;
+  regime_label: string;
+  regime_note: string;
+  vix_level: number | null;
+  indices: MarketRegimeIndex[];
+}
+
+export function fetchMarketRegime(): Promise<MarketRegimeResponse> {
+  return apiFetch<MarketRegimeResponse>("/markets/regime");
+}
+
+// ── Live USD/HKD FX Rate (Cross-Border Exposure Lens) ────────────────────────
+
+export interface MarketFxResponse {
+  pair: string;
+  rate: number;
+  inverse_rate: number;
+  as_of: string;
+  source: "yfinance" | "fallback" | string;
+  cached: boolean;
+}
+
+export async function fetchMarketFx(): Promise<MarketFxResponse> {
+  return apiFetch<MarketFxResponse>("/markets/fx");
 }
