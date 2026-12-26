@@ -20,14 +20,16 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager, suppress
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.routes.markets import warm_market_caches_async
 from app.core.config import settings
+from app.core.oauth import MIN_PRODUCTION_SESSION_SECRET_LEN, _is_real_secret
 from app.db.engine import dispose_engine, init_engine
 from app.db.repositories import agents as agent_repo
 from app.db.repositories import signals as signal_repo
@@ -36,6 +38,95 @@ from app.schemas.common import HealthResponse
 from app.services.scheduler import start_scheduler, stop_scheduler
 
 logger = logging.getLogger(__name__)
+
+
+_BASELINE_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+)
+
+
+class SecurityHeadersMiddleware:
+    """Pure-ASGI middleware injecting baseline HTTP security headers.
+
+    Avoids Starlette's ``BaseHTTPMiddleware`` buffering overhead so SSE
+    streams pass through untouched while every HTTP response receives
+    defensive baseline headers unless already set by a route.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_security_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                raw_headers = list(message.get("headers", []))
+                existing = {name.lower() for name, _ in raw_headers}
+                for header_name, header_value in _BASELINE_SECURITY_HEADERS:
+                    if header_name not in existing:
+                        raw_headers.append((header_name, header_value))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_security_headers)
+
+
+def validate_production_settings(cfg: Any = settings) -> None:
+    """Fail fast on unsafe runtime configuration when APP_ENV=production."""
+    if getattr(cfg, "app_env", "development") != "production":
+        return
+
+    bypass = getattr(cfg, "auth_bypass_email", "")
+    if isinstance(bypass, str) and bypass.strip():
+        raise RuntimeError(
+            "AUTH_BYPASS_EMAIL must be empty when APP_ENV=production."
+        )
+
+    missing_or_invalid = [
+        name
+        for name, value in (
+            ("GOOGLE_CLIENT_ID", getattr(cfg, "google_client_id", "")),
+            ("GOOGLE_CLIENT_SECRET", getattr(cfg, "google_client_secret", "")),
+            ("SESSION_SECRET_KEY", getattr(cfg, "session_secret_key", "")),
+        )
+        if not _is_real_secret(value)
+    ]
+    if missing_or_invalid:
+        raise RuntimeError(
+            "APP_ENV=production requires real authentication to be "
+            f"configured. Missing or placeholder: {', '.join(missing_or_invalid)}."
+        )
+
+    session_secret = str(getattr(cfg, "session_secret_key", "")).strip()
+    if len(session_secret) < MIN_PRODUCTION_SESSION_SECRET_LEN:
+        raise RuntimeError(
+            "SESSION_SECRET_KEY must be at least "
+            f"{MIN_PRODUCTION_SESSION_SECRET_LEN} characters when APP_ENV=production."
+        )
+
+    if getattr(cfg, "cookie_secure", True) is False:
+        raise RuntimeError(
+            "COOKIE_SECURE must be True when APP_ENV=production."
+        )
+
+    sanitized_origins = getattr(cfg, "sanitized_cors_origins", None)
+    if sanitized_origins is None:
+        raw_origins = getattr(cfg, "cors_origins", None) or []
+        sanitized_origins = [
+            o.strip()
+            for o in raw_origins
+            if isinstance(o, str) and o.strip()
+        ]
+    if "*" in sanitized_origins:
+        raise RuntimeError(
+            "CORS_ORIGINS must not contain '*' when allow_credentials is enabled in production."
+        )
 
 
 async def _reconcile_orphaned_runs(engine) -> None:
@@ -61,27 +152,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     # ── startup ──────────────────────────────────────────────────
     # Fail fast on an unsafe production config. In production we require a real
-    # authentication gate and forbid the dev bypass, so a misconfiguration can
-    # never silently let every request impersonate one user.
+    # authentication gate and forbid the dev bypass, insecure cookies, and
+    # wildcard credentialed CORS origins.
     if settings.app_env == "production":
-        if settings.auth_bypass_email:
-            raise RuntimeError(
-                "AUTH_BYPASS_EMAIL must be empty when APP_ENV=production."
-            )
-        missing = [
-            name
-            for name, value in (
-                ("GOOGLE_CLIENT_ID", settings.google_client_id),
-                ("GOOGLE_CLIENT_SECRET", settings.google_client_secret),
-                ("SESSION_SECRET_KEY", settings.session_secret_key),
-            )
-            if not value
-        ]
-        if missing:
-            raise RuntimeError(
-                "APP_ENV=production requires real authentication to be "
-                f"configured. Missing: {', '.join(missing)}."
-            )
+        validate_production_settings(settings)
 
     logger.info("Initialising database engine → %s", settings.database_url)
     engine = init_engine()
@@ -134,15 +208,16 @@ app = FastAPI(
 )
 
 
-# ── CORS ───────────────────────────────────────────────────────────
+# ── CORS & Baseline Security Headers ───────────────────────────────
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins,
+    allow_origins=settings.sanitized_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(SecurityHeadersMiddleware)
 
 
 # ── Session middleware (OAuth transaction state during Google sign-in) ──

@@ -28,9 +28,9 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.auth import SIGNED_OUT_COOKIE, hash_token
+from app.core.auth import MAX_SESSION_TOKEN_LEN, SIGNED_OUT_COOKIE, hash_token
 from app.core.config import settings
-from app.core.oauth import google_configured, oauth
+from app.core.oauth import ensure_google_registered, google_configured, oauth
 from app.db.engine import get_db
 from app.db.repositories import auth as auth_repo
 from app.db.repositories import users as user_repo
@@ -111,6 +111,7 @@ async def auth_config() -> JSONResponse:
 async def auth_login(request: Request):
     if not google_configured():
         return _no_store_redirect(_frontend("/login", error="not_configured"))
+    ensure_google_registered()
     response = await oauth.google.authorize_redirect(request, _callback_url(request))
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -120,6 +121,7 @@ async def auth_login(request: Request):
 async def auth_callback(request: Request, db: DB):
     if not google_configured():
         return _no_store_redirect(_frontend("/login", error="not_configured"))
+    ensure_google_registered()
 
     try:
         token = await oauth.google.authorize_access_token(request)
@@ -127,10 +129,17 @@ async def auth_callback(request: Request, db: DB):
         logger.warning("Google OAuth token exchange failed", exc_info=True)
         return _no_store_redirect(_frontend("/login", error="oauth_failed"))
 
-    userinfo = token.get("userinfo") or {}
-    email = (userinfo.get("email") or "").lower().strip()
-    if not email or not userinfo.get("email_verified", False):
+    raw_userinfo = token.get("userinfo")
+    userinfo = raw_userinfo if isinstance(raw_userinfo, dict) else {}
+    raw_email = userinfo.get("email")
+    email = raw_email.lower().strip() if isinstance(raw_email, str) else ""
+    if not email or userinfo.get("email_verified") is not True:
         return _no_store_redirect(_frontend("/login", error="email_unverified"))
+
+    # A suspended account may not sign in, mutate login metadata, or start a session.
+    existing = await user_repo.get_by_email(db, email)
+    if existing and existing.status == "suspended":
+        return _no_store_redirect(_frontend("/login", error="suspended"))
 
     name = userinfo.get("name")
     picture = userinfo.get("picture")
@@ -144,7 +153,7 @@ async def auth_callback(request: Request, db: DB):
         db, email, role=role, picture=picture, username=name
     )
 
-    # A suspended account may not start a session.
+    # Re-check in case the account was suspended concurrently before issuing a session.
     user = await user_repo.get_by_email(db, email)
     if user and user.status == "suspended":
         return _no_store_redirect(_frontend("/login", error="suspended"))
@@ -168,7 +177,7 @@ async def auth_callback(request: Request, db: DB):
 @router.post("/logout", summary="Sign out (revoke this session)")
 async def auth_logout(request: Request, db: DB) -> Response:
     token = request.cookies.get(settings.session_cookie_name)
-    if token:
+    if token and token.strip() and len(token) <= MAX_SESSION_TOKEN_LEN:
         await auth_repo.delete_session(db, hash_token(token))
     response = JSONResponse({"ok": True}, headers=NO_STORE_HEADERS)
     response.delete_cookie(

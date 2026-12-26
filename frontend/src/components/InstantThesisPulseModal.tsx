@@ -80,6 +80,7 @@ import { cn } from "@/lib/utils";
 import type { Signal, SignalCard, WatchlistItem } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
+import { TickerLogo } from "@/components/TickerLogo";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { buttonVariants } from "@/components/ui/button";
 
@@ -3302,6 +3303,9 @@ export function InstantThesisPulseModal({
                 <span className="al-eyebrow">30-SECOND INSTANT BRIEF</span>
               </div>
               <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
+                {normalizedTicker ? (
+                  <TickerLogo ticker={normalizedTicker} size="sm" decorative />
+                ) : null}
                 <h2
                   id="instant-brief-title"
                   className="font-mono text-xl font-extrabold tracking-tight text-[var(--al-on-surface)]"

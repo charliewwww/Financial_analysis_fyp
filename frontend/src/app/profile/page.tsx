@@ -526,6 +526,53 @@ function resolveRoleLabel(role: string | null | undefined): string {
   return normalized.charAt(0).toUpperCase() + normalized.slice(1);
 }
 
+function buildAccountPosture(profile: {
+  status?: string | null;
+  role?: string | null;
+  saved_sectors?: string[] | null;
+}): {
+  status: string;
+  role: string;
+  sectorCount: number;
+  label: string;
+} {
+  const normStatus = (profile.status ?? "active").trim().toLowerCase() || "active";
+  const statusLabel =
+    normStatus === "suspended"
+      ? "Suspended"
+      : normStatus === "active"
+        ? "Active"
+        : normStatus.charAt(0).toUpperCase() + normStatus.slice(1);
+
+  const normRole = (profile.role ?? "user").trim().toLowerCase() || "user";
+  const postureRole =
+    normRole === "admin"
+      ? "Admin"
+      : normRole === "user"
+        ? "Member"
+        : normRole.charAt(0).toUpperCase() + normRole.slice(1);
+
+  const uniqueSectors = new Set(
+    (Array.isArray(profile.saved_sectors) ? profile.saved_sectors : [])
+      .filter((sector): sector is string => typeof sector === "string")
+      .map((sector) => sector.trim())
+      .filter(Boolean),
+  );
+  const sectorCount = uniqueSectors.size;
+
+  const parts = [statusLabel, postureRole];
+  if (sectorCount > 0) {
+    parts.push(`${sectorCount} ${sectorCount === 1 ? "sector" : "sectors"}`);
+  }
+
+  return {
+    status: normStatus,
+    role: normRole,
+    sectorCount,
+    label: parts.join(" · "),
+  };
+}
+
 function resolveAuthLabel(
   email: string,
   devLoginAvailable?: boolean,
@@ -925,6 +972,7 @@ export default function ProfilePage() {
 
   const monogram = buildMonogram(profile.username, profile.email);
   const roleLabel = resolveRoleLabel(profile.role);
+  const accountPosture = buildAccountPosture(profile);
   const authLabel = resolveAuthLabel(
     profile.email,
     authConfigQuery.data?.dev_login_available,
@@ -1109,6 +1157,15 @@ export default function ProfilePage() {
                   <ShieldCheck className="size-3 shrink-0" aria-hidden />
                   {authLabel}
                 </Pill>
+                <span
+                  data-testid="profile-account-posture-pill"
+                  data-status={accountPosture.status}
+                  data-role={accountPosture.role}
+                  data-sector-count={accountPosture.sectorCount}
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+                >
+                  {accountPosture.label}
+                </span>
               </div>
 
               {usernameEditing ? (

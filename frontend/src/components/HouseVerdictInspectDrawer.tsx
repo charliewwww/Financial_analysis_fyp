@@ -47,6 +47,7 @@ import {
 } from "@/components/HorizonCalls";
 import { ConvictionPips } from "@/components/IntuitionSignals";
 import { Pill, ThesisBanner, type PillVariant } from "@/components/primitives";
+import { TickerLogo } from "@/components/TickerLogo";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { ChiefVerdict, HorizonMap } from "@/types/api";
@@ -771,17 +772,22 @@ export function HouseVerdictInspectDrawer({
                 </span>
               ) : null}
             </div>
-            <h2 className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
-              <span className="shrink-0 font-mono">{normalizedTicker}</span>
-              {companyLabel ? (
-                <span
-                  className="truncate text-sm font-semibold"
-                  style={{ color: "var(--al-on-surface-muted)" }}
-                >
-                  {companyLabel}
-                </span>
+            <div className="mt-0.5 flex min-w-0 items-center gap-2">
+              {!query.isLoading && !query.isError && verdict?.ticker?.trim() ? (
+                <TickerLogo ticker={verdict.ticker} size="sm" decorative />
               ) : null}
-            </h2>
+              <h2 className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+                <span className="shrink-0 font-mono">{normalizedTicker}</span>
+                {companyLabel ? (
+                  <span
+                    className="truncate text-sm font-semibold"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {companyLabel}
+                  </span>
+                ) : null}
+              </h2>
+            </div>
           </div>
 
           <button

@@ -63,6 +63,7 @@ import { isSafeHttpCitationUrl } from "@/components/CitationDrawer";
 import { DeskConsensusStrip, SignalCardItem, type DeskSplit } from "@/components/SignalCard";
 import { canonicalizeInspectTicker } from "@/components/SignalQuickInspectDrawer";
 import { TickerHoverPeek } from "@/components/TickerHoverPeek";
+import { TickerLogo } from "@/components/TickerLogo";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { playDeskSound } from "@/lib/desk-audio";
@@ -1049,6 +1050,7 @@ function SignalQuickInspectDrawer({
           {/* Ticker + Signal Pill + Validation + Desk Consensus */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <TickerLogo ticker={card.ticker} size="sm" decorative />
               <h2 className="font-mono text-2xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
                 {card.ticker}
               </h2>
