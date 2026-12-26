@@ -40,6 +40,7 @@ import { GuidedDemoLauncher } from "@/components/GuidedDemoLauncher";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { PinnedIdeasRibbon } from "@/components/PinnedIdeasRibbon";
 import { PipelineTrustBar } from "@/components/PipelineTrustBar";
+import { TickerLogo } from "@/components/TickerLogo";
 
 const STARTER_TICKERS: Record<MarketId, readonly string[]> = {
   us: ["NVDA", "MSFT", "LLY"],
@@ -392,19 +393,27 @@ function InsightPulseCard({
         aria-label={`Preview ${summary.ticker} insight`}
         className="flex w-full min-w-0 flex-1 cursor-pointer flex-col items-stretch justify-start rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
       >
-        <div className="flex w-full items-start justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="truncate font-mono text-base font-extrabold leading-tight tracking-tight text-[var(--al-on-surface)]">
-              {summary.ticker}
-            </div>
-            {displayName ? (
-              <div
-                title={displayName}
-                className="mt-0.5 truncate text-xs font-medium text-[var(--al-on-surface-muted)]"
-              >
-                {displayName}
+        <div className="flex w-full min-w-0 items-start justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <TickerLogo
+              ticker={summary.ticker}
+              name={displayName ?? undefined}
+              size="sm"
+              decorative
+            />
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-mono text-base font-extrabold leading-tight tracking-tight text-[var(--al-on-surface)]">
+                {summary.ticker}
               </div>
-            ) : null}
+              {displayName ? (
+                <div
+                  title={displayName}
+                  className="mt-0.5 truncate text-xs font-medium text-[var(--al-on-surface-muted)]"
+                >
+                  {displayName}
+                </div>
+              ) : null}
+            </div>
           </div>
           <Pill
             variant={SIGNAL_VARIANT[summary.consensusSignal]}

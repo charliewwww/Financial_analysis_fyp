@@ -14,6 +14,7 @@ Operations:
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -25,17 +26,87 @@ from app.schemas.reports import AccuracyStats, PredictionSchema
 from app.services.horizon import is_correct, neutral_band
 
 
+def _canonicalize_ticker(raw: Any) -> str:
+    """Canonicalize ticker symbols via prediction_resolver (deferred to avoid circular import)."""
+    from app.services.prediction_resolver import (
+        _canonicalize_ticker as _resolve_canonical_ticker,
+    )
+
+    return _resolve_canonical_ticker(raw)
+
+
+def _normalize_email(email: str | None) -> str:
+    """Return canonical trimmed lowercase email address."""
+    if not isinstance(email, str):
+        return ""
+    return email.strip().lower()
+
+
+def _finite_float(value: Any) -> float | None:
+    """Return a finite float for real numeric values, rejecting bool/NaN/Inf/invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return 0.0 if number == 0.0 else number
+
+
+def _positive_float(value: Any) -> float | None:
+    """Return a finite strictly positive float (> 0), else None."""
+    number = _finite_float(value)
+    if number is None or number <= 0:
+        return None
+    return number
+
+
+def _probability_float(value: Any) -> float | None:
+    """Return a finite probability clamped into [0.0, 1.0], else None."""
+    number = _finite_float(value)
+    if number is None:
+        return None
+    clamped = max(0.0, min(1.0, number))
+    return 0.0 if clamped == 0.0 else clamped
+
+
+def _positive_int(value: Any, *, default: int | None = None) -> int | None:
+    """Return a finite strictly positive integer (> 0), else default."""
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value if value > 0 else default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(number):
+        return default
+    integer = int(number)
+    return integer if integer > 0 else default
+
+
 def _row_to_prediction(r: Any) -> PredictionSchema:
     d = dict(r)
+    raw_ticker = d.get("ticker")
+    if raw_ticker:
+        canonical = _canonicalize_ticker(raw_ticker)
+        if canonical:
+            d["ticker"] = canonical
     if d.get("checked_at") and hasattr(d["checked_at"], "isoformat"):
         d["checked_at"] = d["checked_at"].isoformat()
     return PredictionSchema.model_validate(d)
 
 
 def _user_scope(user_email: str | None):
-    if not user_email:
+    norm_email = _normalize_email(user_email)
+    if not norm_email:
         return None
-    return (predictions.c.user_email == user_email) | (predictions.c.user_email.is_(None))
+    return (func.lower(func.trim(predictions.c.user_email)) == norm_email) | (
+        predictions.c.user_email.is_(None)
+    )
 
 
 # ── Queries ────────────────────────────────────────────────────────
@@ -76,29 +147,44 @@ async def create_for_signal_card(
 ) -> list[int]:
     """Persist prediction rows created alongside a structured signal card."""
     inserted: list[int] = []
+    norm_email = _normalize_email(user_email) or None
     for row in rows:
-        ticker = str(row.get("ticker") or "").strip().upper()
+        if not isinstance(row, dict):
+            continue
+        ticker = _canonicalize_ticker(row.get("ticker"))
         if not ticker:
             continue
+        raw_dir = row.get("ai_direction")
+        ai_direction = (
+            raw_dir.strip().upper() or None
+            if isinstance(raw_dir, str)
+            else None
+        )
+        raw_pred_change = row.get("ai_predicted_change")
+        ai_predicted_change = (
+            raw_pred_change.strip() or None
+            if isinstance(raw_pred_change, str)
+            else None
+        )
         result = await db.execute(
             insert(predictions)
             .values(
                 signal_card_id=signal_card_id,
                 ticker=ticker,
-                price_at_report=row.get("price_at_report"),
-                change_1w_at_report=row.get("change_1w_at_report"),
-                ai_direction=row.get("ai_direction"),
-                ai_predicted_change=row.get("ai_predicted_change"),
+                price_at_report=_positive_float(row.get("price_at_report")),
+                change_1w_at_report=_finite_float(row.get("change_1w_at_report")),
+                ai_direction=ai_direction,
+                ai_predicted_change=ai_predicted_change,
                 ai_reasoning=row.get("ai_reasoning"),
                 ai_risk=row.get("ai_risk"),
-                probability_up=row.get("probability_up"),
-                expected_move_pct=row.get("expected_move_pct"),
-                horizon_days=row.get("horizon_days"),
-                target_price=row.get("target_price"),
-                stop_price=row.get("stop_price"),
+                probability_up=_probability_float(row.get("probability_up")),
+                expected_move_pct=_finite_float(row.get("expected_move_pct")),
+                horizon_days=_positive_int(row.get("horizon_days")),
+                target_price=_positive_float(row.get("target_price")),
+                stop_price=_positive_float(row.get("stop_price")),
                 model=row.get("model"),
                 prompt_version=row.get("prompt_version"),
-                user_email=user_email,
+                user_email=norm_email,
             )
             .returning(predictions.c.id)
         )
@@ -244,7 +330,7 @@ async def hit_rates_by_agent_horizon(
     for row in (await db.execute(query)).mappings().all():
         n = int(row["n"] or 0)
         correct = int(row["correct"] or 0)
-        days = int(row["horizon_days"] or 5)
+        days = _positive_int(row["horizon_days"], default=5) or 5
         rates.setdefault(int(row["agent_id"]), {})[days] = {
             "n": n,
             "correct": correct,
@@ -276,6 +362,10 @@ async def update_actual_price(
 
     Called by the weekly accuracy-check background job.
     """
+    clean_actual = _positive_float(actual_price)
+    if clean_actual is None:
+        raise ValueError("actual_price must be a positive finite number.")
+
     # Fetch the existing row to compute derived fields
     row = (
         await db.execute(
@@ -290,46 +380,55 @@ async def update_actual_price(
     if row is None:
         return
 
-    price_at_report: float | None = row["price_at_report"]
+    price_at_report = _positive_float(row["price_at_report"])
     ai_direction: str | None = row["ai_direction"]
     now = datetime.now(timezone.utc)
 
     actual_change: float | None = None
-    if price_at_report and price_at_report > 0:
+    if price_at_report is not None:
         actual_change = round(
-            ((actual_price - price_at_report) / price_at_report) * 100, 2
+            ((clean_actual - price_at_report) / price_at_report) * 100, 2
         )
+        if actual_change == 0.0:
+            actual_change = 0.0
 
-    extra = extras or {}
-    vol = extra.get("realized_vol_5d")
-    horizon_days = extra.get("horizon_days") or row.get("horizon_days") or 5
-    try:
-        horizon_days = int(horizon_days)
-    except (TypeError, ValueError):
-        horizon_days = 5
-    band = neutral_band(vol if isinstance(vol, (int, float)) else None, horizon_days)
+    extra = extras if isinstance(extras, dict) else {}
+    vol = _finite_float(extra.get("realized_vol_5d"))
+    extra_horizon = _positive_int(extra.get("horizon_days"))
+    horizon_days = extra_horizon or _positive_int(row.get("horizon_days"), default=5) or 5
+    band = neutral_band(vol, horizon_days)
     prediction_correct: bool | None = None
     if ai_direction and actual_change is not None:
         prediction_correct = is_correct(ai_direction, actual_change, band=band)
 
+    raw_status = extra.get("resolution_status")
+    resolution_status = (
+        raw_status.strip() or "resolved"
+        if isinstance(raw_status, str)
+        else "resolved"
+    )
     values: dict[str, Any] = {
-        "price_1w_later": actual_price,
+        "price_1w_later": clean_actual,
         "actual_change_1w": actual_change,
         "checked_at": now,
         "prediction_correct": prediction_correct,
-        "resolution_status": extra.get("resolution_status") or "resolved",
+        "resolution_status": resolution_status,
     }
-    for key in _OUTCOME_FIELDS:
-        if key == "resolution_status":
-            continue
-        if extra.get(key) is not None:
-            values[key] = extra[key]
-    if (
-        values.get("excess_return_5d") is None
-        and actual_change is not None
-        and isinstance(extra.get("benchmark_return_5d"), (int, float))
-    ):
-        values["excess_return_5d"] = round(actual_change - float(extra["benchmark_return_5d"]), 4)
+    raw_bench_ticker = extra.get("benchmark_ticker")
+    if isinstance(raw_bench_ticker, str) and raw_bench_ticker.strip():
+        values["benchmark_ticker"] = raw_bench_ticker.strip().upper()
+    bench_ret = _finite_float(extra.get("benchmark_return_5d"))
+    if bench_ret is not None:
+        values["benchmark_return_5d"] = bench_ret
+    excess_ret = _finite_float(extra.get("excess_return_5d"))
+    if excess_ret is not None:
+        values["excess_return_5d"] = excess_ret
+    elif actual_change is not None and bench_ret is not None:
+        values["excess_return_5d"] = round(actual_change - bench_ret, 4)
+    if vol is not None and vol >= 0:
+        values["realized_vol_5d"] = vol
+    if extra_horizon is not None:
+        values["horizon_days"] = extra_horizon
 
     await db.execute(
         update(predictions)
@@ -390,7 +489,8 @@ async def get_accuracy_stats(
     if scope is not None:
         avg_err_q = avg_err_q.where(scope)
     avg_err_row = (await db.execute(avg_err_q)).mappings().first()
-    avg_err = round(float(avg_err_row["avg_err"]), 2) if avg_err_row and avg_err_row["avg_err"] else None
+    avg_err_val = _finite_float(avg_err_row["avg_err"]) if avg_err_row else None
+    avg_err = round(avg_err_val, 2) if avg_err_val is not None else None
 
     by_type: dict[str, Any] = {}
     type_q = (

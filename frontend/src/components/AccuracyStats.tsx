@@ -159,6 +159,33 @@ export function sortAccuracyBySignalType(
 }
 
 /**
+ * Formats a concise resolved-coverage readout (`24/30 scored (80%)` or
+ * `0/6 pending`), clamping negative, non-finite, or out-of-range inputs safely.
+ */
+export function formatAccuracyCoverageLabel(
+  checked: number,
+  total: number,
+): string {
+  const safeTotal =
+    typeof total === "number" && Number.isFinite(total)
+      ? Math.max(0, Math.floor(total))
+      : 0;
+  if (safeTotal === 0) return "";
+
+  const rawChecked =
+    typeof checked === "number" && Number.isFinite(checked)
+      ? Math.floor(checked)
+      : 0;
+  const safeChecked = Math.max(0, Math.min(safeTotal, rawChecked));
+  if (safeChecked === 0) {
+    return `0/${safeTotal} pending`;
+  }
+
+  const pct = Math.round((safeChecked / safeTotal) * 100);
+  return `${safeChecked}/${safeTotal} scored (${pct}%)`;
+}
+
+/**
  * Classifies institutional prediction calibration grade from directional
  * accuracy percentage and number of checked outcomes.
  */
@@ -367,6 +394,7 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
     stats.direction_accuracy_pct,
     stats.checked,
   );
+  const coverageLabel = formatAccuracyCoverageLabel(stats.checked, stats.total);
   const isEarlySample =
     Number.isFinite(stats.checked) && stats.checked > 0 && stats.checked < 30;
   const byType = sortAccuracyBySignalType(
@@ -427,6 +455,14 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
               >
                 {`Grade ${calibration.grade} · ${calibration.label}`}
               </span>
+              {coverageLabel && (
+                <span
+                  data-testid="accuracy-resolved-coverage-pill"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+                >
+                  {coverageLabel}
+                </span>
+              )}
               {isEarlySample && (
                 <span
                   data-testid="accuracy-stats-early-sample-pill"
