@@ -46,6 +46,7 @@ import {
 import { isSafeHttpCitationUrl } from "@/components/CitationDrawer";
 import { hasHorizonCall, HorizonBadges, stanceLabel } from "@/components/HorizonCalls";
 import { CatalystRiskBalance, ConvictionPips } from "@/components/IntuitionSignals";
+import { TickerLogo } from "@/components/TickerLogo";
 import { Pill, ThesisBanner, type PillVariant } from "@/components/primitives";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -624,9 +625,14 @@ export function SignalQuickInspectDrawer({
                 </span>
               ) : null}
             </div>
-            <h2 className="mt-0.5 truncate font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
-              {card ? `${card.ticker} Pre-Close Thesis & Outcome` : "Inspecting Signal Memo"}
-            </h2>
+            <div className="mt-0.5 flex min-w-0 items-center gap-2">
+              {card && normalizedCardTicker ? (
+                <TickerLogo ticker={card.ticker} size="sm" decorative />
+              ) : null}
+              <h2 className="min-w-0 truncate font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+                {card ? `${card.ticker} Pre-Close Thesis & Outcome` : "Inspecting Signal Memo"}
+              </h2>
+            </div>
           </div>
 
           <button

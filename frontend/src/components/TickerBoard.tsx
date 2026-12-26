@@ -97,6 +97,7 @@ import {
   TickerDeskJumpBar,
   scrollToDeskSection,
 } from "@/components/TickerDeskJumpBar";
+import { TickerLogo } from "@/components/TickerLogo";
 import { TradeDisciplinePlanner } from "@/components/TradeDisciplinePlanner";
 import {
   CatalystRiskBalance,
@@ -2242,7 +2243,15 @@ function DecisionHero({
             <div className="min-w-0 flex-1">
               <div className="al-eyebrow">Decision read</div>
               <div className="mt-1 flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
-                <h1 className="text-3xl md:text-4xl">{ticker}</h1>
+                <div className="flex min-w-0 items-center gap-3">
+                  <TickerLogo
+                    ticker={ticker}
+                    name={displayName ?? undefined}
+                    size="md"
+                    decorative
+                  />
+                  <h1 className="text-3xl md:text-4xl">{ticker}</h1>
+                </div>
                 {bilingualName ? (
                   <span
                     data-testid="decision-hero-bilingual-name"

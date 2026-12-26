@@ -204,6 +204,25 @@ function getValidationTone(status: string | null | undefined): ValidationTone {
 }
 
 /**
+ * Formats the verified/passed report ratio across a report summary list using
+ * the exact same emerald validation classification as the status badges.
+ * Returns `""` when `reports` is empty.
+ */
+export function formatReportVerifiedRate(
+  reports: readonly ReportSummary[],
+): string {
+  if (reports.length === 0) return "";
+  let verified = 0;
+  for (const report of reports) {
+    if (getValidationTone(report.validation_status) === "emerald") {
+      verified += 1;
+    }
+  }
+  const pct = Math.round((verified / reports.length) * 100);
+  return `${verified}/${reports.length} verified (${pct}%)`;
+}
+
+/**
  * Non-mutating deterministic filter for sector report summaries.
  * - `validation`:
  *   - `"verified"` matches `getValidationTone(validation_status) === "emerald"`
@@ -316,6 +335,11 @@ export function ReportTable({ reports }: ReportTableProps) {
       flaggedCount: flagged,
     };
   }, [reports]);
+
+  const verifiedRateLabel = useMemo(
+    () => formatReportVerifiedRate(reports),
+    [reports],
+  );
 
   const showSearch = reports.length > 1;
   const showValidationFilter =
@@ -566,6 +590,15 @@ export function ReportTable({ reports }: ReportTableProps) {
                 </button>
               ) : null}
             </div>
+          ) : null}
+
+          {verifiedRateLabel ? (
+            <span
+              data-testid="report-table-verified-rate-pill"
+              className="inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+            >
+              {verifiedRateLabel}
+            </span>
           ) : null}
 
           <span

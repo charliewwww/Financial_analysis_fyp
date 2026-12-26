@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/card";
 import { ConvictionPips } from "@/components/IntuitionSignals";
 import { HorizonBadges, hasHorizonCall } from "@/components/HorizonCalls";
+import { TickerLogo } from "@/components/TickerLogo";
 import Link from "next/link";
 import {
   ArrowUpRight,
@@ -699,6 +700,7 @@ export function SignalCardItem({
         <CardHeader className="min-w-0 max-w-full pb-2 pt-3">
           <div className="flex min-w-0 max-w-full items-start justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <TickerLogo ticker={card.ticker} size="xs" decorative />
               <CardTitle className="font-mono text-lg font-extrabold tracking-tight text-foreground">
                 {card.ticker}
               </CardTitle>
