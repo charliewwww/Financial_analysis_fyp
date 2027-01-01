@@ -230,24 +230,28 @@ async def test_twelve_concurrent_pipeline_runs_on_file_sqlite_zero_locks(
         loop = asyncio.get_running_loop()
         queues = {rid: runner._register_queue(rid) for rid, _, _, _ in planned}
         try:
-            tasks = [
-                asyncio.to_thread(
-                    runner._execute_pipeline,
-                    rid,
-                    tk,
-                    "ai_semiconductors",
-                    "desk@example.com",
-                    aid,
-                    aname,
-                    "Focused lens",
-                    1,
-                    1,
-                    "google/gemma-4-31b-it",
-                    loop,
-                )
-                for rid, tk, aid, aname in planned
-            ]
-            await asyncio.gather(*tasks)
+            # Explicit pool sized to len(planned) prevents deadlocking threading.Barrier(12)
+            # on low-vCPU CI runners where asyncio's default executor caps at cpu_count + 4.
+            with ThreadPoolExecutor(max_workers=len(planned)) as pool:
+                tasks = [
+                    loop.run_in_executor(
+                        pool,
+                        runner._execute_pipeline,
+                        rid,
+                        tk,
+                        "ai_semiconductors",
+                        "desk@example.com",
+                        aid,
+                        aname,
+                        "Focused lens",
+                        1,
+                        1,
+                        "google/gemma-4-31b-it",
+                        loop,
+                    )
+                    for rid, tk, aid, aname in planned
+                ]
+                await asyncio.gather(*tasks)
 
             # Verify all 12 SSE queues received pipeline_completed + None sentinel.
             for rid, q in queues.items():
