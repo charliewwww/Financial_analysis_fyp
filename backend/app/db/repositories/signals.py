@@ -207,27 +207,44 @@ def _normalize_ts(value: Any) -> str:
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _sanitize_json_payload(value: Any) -> Any:
+    """Recursively replace NaN/Inf floats with None so JSON/JSONB columns never fail."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return 0.0 if value == 0.0 else value
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json_payload(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_payload(item) for item in value]
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
 def _coerce_mapping(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
-        return value
+        return _sanitize_json_payload(value)
     if isinstance(value, str) and value.strip():
         try:
             parsed = json.loads(value)
         except json.JSONDecodeError:
             return {}
-        return parsed if isinstance(parsed, dict) else {}
+        return _sanitize_json_payload(parsed) if isinstance(parsed, dict) else {}
     return {}
 
 
 def _coerce_list(value: Any) -> list[Any]:
     if isinstance(value, list):
-        return value
+        return _sanitize_json_payload(value)
     if isinstance(value, str) and value.strip():
         try:
             parsed = json.loads(value)
         except json.JSONDecodeError:
             return []
-        return parsed if isinstance(parsed, list) else []
+        return _sanitize_json_payload(parsed) if isinstance(parsed, list) else []
     return []
 
 
@@ -414,7 +431,7 @@ async def update_run_status(
     if signal_card_id is not None:
         values["signal_card_id"] = signal_card_id
     if node_executions is not None:
-        values["node_executions"] = node_executions
+        values["node_executions"] = _sanitize_json_payload(node_executions)
     if started_at is not None:
         values["started_at"] = started_at
     if finished_at is not None:
@@ -666,11 +683,15 @@ async def create_signal_card(
             confidence=safe_confidence,
             signal_type=signal_type,
             validation_score=validation_score,
-            numerical_claims=numerical_claims or [],
-            sources=safe_sources,
-            supply_chain_impact=supply_chain_impact or [],
-            sector_context=sector_context,
-            raw_pipeline_state=raw_pipeline_state,
+            numerical_claims=_sanitize_json_payload(numerical_claims or []),
+            sources=_sanitize_json_payload(safe_sources),
+            supply_chain_impact=_sanitize_json_payload(supply_chain_impact or []),
+            sector_context=_sanitize_json_payload(sector_context) if sector_context is not None else None,
+            raw_pipeline_state=(
+                _sanitize_json_payload(raw_pipeline_state)
+                if raw_pipeline_state is not None
+                else None
+            ),
             user_email=norm_email,
             status=status,
             created_at=datetime.now(timezone.utc),

@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import logging
 import os
 import threading
 import time
 from contextlib import contextmanager
 from typing import Callable, Iterator
 
+logger = logging.getLogger(__name__)
 TTL_SECONDS = 30 * 60
+INFLIGHT_WAIT_TIMEOUT_SECONDS = 120.0
 
 _lock = threading.Lock()
 _entries: dict[tuple, tuple[float, object]] = {}
@@ -78,7 +81,14 @@ def cached_call(
             else:
                 owner = False
         if not owner:
-            waiter.wait(timeout=120)
+            signalled = waiter.wait(timeout=INFLIGHT_WAIT_TIMEOUT_SECONDS)
+            if not signalled:
+                logger.warning(
+                    "Shared fetch wait timed out after %.1fs for %s — fetching directly",
+                    INFLIGHT_WAIT_TIMEOUT_SECONDS,
+                    kind,
+                )
+                return loader()
             continue
         try:
             value = loader()

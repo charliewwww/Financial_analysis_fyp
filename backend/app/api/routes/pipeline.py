@@ -1150,7 +1150,29 @@ async def stream_run(run_id: str, db: DB, user: CurrentUser) -> EventSourceRespo
     # Run is still live — consume from the in-memory queue
     q = runner.get_queue(run_id)
     if q is None:
-        # Race condition: run finished between DB check and queue lookup
+        # Race condition: run may have finished between the first DB check and
+        # queue lookup. Re-read once so clients still receive a terminal event.
+        refreshed = await signal_repo.get_run_for_user(db, run_id, user_email=user)
+        if refreshed is not None and refreshed.status in ("completed", "failed"):
+            terminal_event = (
+                "pipeline_completed"
+                if refreshed.status == "completed"
+                else "pipeline_failed"
+            )
+
+            async def _late_finished_stream() -> AsyncGenerator:
+                payload: dict[str, Any] = {
+                    "run_id": run_id,
+                    "status": refreshed.status,
+                }
+                if refreshed.signal_card_id is not None:
+                    payload["signal_card_id"] = refreshed.signal_card_id
+                if refreshed.error:
+                    payload["message"] = refreshed.error
+                yield {"event": terminal_event, "data": json.dumps(payload)}
+
+            return EventSourceResponse(_late_finished_stream())
+
         async def _empty_stream() -> AsyncGenerator:
             yield {
                 "event": "heartbeat",
@@ -1177,6 +1199,9 @@ async def stream_run(run_id: str, db: DB, user: CurrentUser) -> EventSourceRespo
                     break
 
                 yield {"event": event.event, "data": event.model_dump_json()}
+        except asyncio.CancelledError:
+            # Client disconnected cleanly — let finally drop the queue.
+            return
         finally:
             runner.drop_queue(run_id)
 
@@ -1279,7 +1304,7 @@ def _batch_view(record: dict) -> dict:
 
 async def _execute_batch(batch_id: str, user: str, body: dict) -> None:
     """Start every queued stock. Model calls share the LLM pool. Does not apply the daily quota."""
-    from app.db.engine import get_engine
+    from app.db.engine import get_engine, run_write_tx
     from app.services import batches as batch_svc
 
     async with get_engine().begin() as conn:
@@ -1294,30 +1319,64 @@ async def _execute_batch(batch_id: str, user: str, body: dict) -> None:
     async def work(item: dict) -> None:
         ticker = str(item["ticker"])
         if await cancelled():
-            async with get_engine().begin() as conn:
-                await batch_svc.mark_item(conn, batch_id, ticker, status="cancelled", error="Cancelled before start")
+            await run_write_tx(
+                lambda conn: batch_svc.mark_item(
+                    conn, batch_id, ticker, status="cancelled", error="Cancelled before start"
+                )
+            )
             return
         try:
-            async with get_engine().begin() as conn:
-                sector_id = _infer_sector_id(ticker) or "general"
+            sector_id = _infer_sector_id(ticker) or "general"
+            dry_run = bool(body.get("dry_run"))
+            model_override = str(body.get("model") or "")
+            llm_api_key = str(body.get("api_key") or "")
+            llm_base_url = str(body.get("base_url") or "")
+
+            # Commit DB rows BEFORE launching worker threads so SQLite never
+            # holds an uncommitted write lock while 12 parallel workers start.
+            planned_runs: list[tuple[str, AgentRuntimeSchema]] = [
+                (str(uuid4()), agent) for agent in agents
+            ]
+
+            async def _create_rows(conn: AsyncConnection) -> None:
                 await batch_svc.mark_item(conn, batch_id, ticker, status="running")
-                result = await _launch_agent_fanout(
-                    db=conn,
-                    user=user,
-                    ticker=ticker,
-                    sector_id=sector_id,
-                    agents=agents,
-                    dry_run=bool(body.get("dry_run")),
-                    max_fetch_retries=1,
-                    max_validation_retries=1,
-                    model_override=str(body.get("model") or ""),
-                    llm_api_key=str(body.get("api_key") or ""),
-                    llm_base_url=str(body.get("base_url") or ""),
-                    llm_model=str(body.get("model") or ""),
-                )
-            run_ids = [run.run_id for run in result.runs]
+                for run_id, agent in planned_runs:
+                    await signal_repo.create_run(
+                        conn,
+                        run_id,
+                        ticker,
+                        sector_id,
+                        agent_id=agent.id,
+                        agent_name=agent.name,
+                        user_email=user,
+                    )
+
+            await run_write_tx(_create_rows)
+
+            for run_id, agent in planned_runs:
+                if dry_run:
+                    await runner.launch_dry_run(run_id=run_id, ticker=ticker)
+                else:
+                    await runner.launch_run(
+                        run_id=run_id,
+                        ticker=ticker,
+                        sector_id=sector_id,
+                        user_email=user,
+                        agent_id=agent.id,
+                        agent_name=agent.name,
+                        agent_identity=agent.identity_layer,
+                        max_fetch_retries=1,
+                        max_validation_retries=1,
+                        model_override=model_override,
+                        llm_api_key=llm_api_key,
+                        llm_base_url=llm_base_url,
+                        llm_model=model_override,
+                    )
+
+            run_ids = [run_id for run_id, _ in planned_runs]
             horizons = await _horizons_after_runs(run_ids)
-            async with get_engine().begin() as conn:
+
+            async def _finalize_item(conn: AsyncConnection) -> None:
                 item_status = "completed"
                 item_error: str | None = None
                 if run_ids:
@@ -1345,14 +1404,18 @@ async def _execute_batch(batch_id: str, user: str, body: dict) -> None:
                     run_ids=run_ids,
                     horizons=horizons,
                 )
+
+            await run_write_tx(_finalize_item)
         except Exception as exc:
-            async with get_engine().begin() as conn:
-                await batch_svc.mark_item(
+            await run_write_tx(
+                lambda conn: batch_svc.mark_item(
                     conn, batch_id, ticker, status="failed", error=str(exc)[:300],
                 )
+            )
 
     await batch_svc.run_bounded(queued, work, limit=max(1, len(queued)), cancelled=cancelled)
-    async with get_engine().begin() as conn:
+
+    async def _finalize_batch(conn: AsyncConnection) -> None:
         latest = await batch_svc.get_batch(conn, batch_id)
         previous = await batch_svc.previous_stances(conn, user, batch_id)
         current = {
@@ -1363,6 +1426,8 @@ async def _execute_batch(batch_id: str, user: str, body: dict) -> None:
         digest = batch_svc.stance_changes(previous, current)
         status_name = "cancelled" if await batch_svc.cancel_requested(conn, batch_id) else "completed"
         await batch_svc.refresh_counts(conn, batch_id, status=status_name, digest=digest)
+
+    await run_write_tx(_finalize_batch)
 
 
 async def _horizons_after_runs(run_ids: list[str]) -> dict:
@@ -1419,7 +1484,7 @@ async def create_pipeline_batch(
     background: BackgroundTasks,
 ) -> dict:
     """Start a batch. This path does not call the daily quota or the 60-run cap."""
-    from app.db.engine import get_engine
+    from app.db.engine import run_write_tx
     from app.services.batches import create_batch
 
     canonical_tickers = _deduplicate_pipeline_tickers(body.tickers)
@@ -1432,8 +1497,8 @@ async def create_pipeline_batch(
             base_url=body.base_url or "",
             model=model_override,
         )
-    async with get_engine().begin() as conn:
-        record = await create_batch(
+    record = await run_write_tx(
+        lambda conn: create_batch(
             conn,
             user_email=user,
             tickers=canonical_tickers,
@@ -1441,6 +1506,7 @@ async def create_pipeline_batch(
             skip_hours=body.skip_if_recent_hours,
             cost_per_run=body.cost_per_run,
         )
+    )
     payload = body.model_dump()
     payload["tickers"] = canonical_tickers
     background.add_task(_execute_batch, record["id"], user, payload)
@@ -1462,13 +1528,16 @@ async def get_pipeline_batch(batch_id: str, user: CurrentUser) -> dict:
 
 @router.post("/batches/{batch_id}/cancel", summary="Stop stocks that have not started")
 async def cancel_pipeline_batch(batch_id: str, user: CurrentUser) -> dict:
-    from app.db.engine import get_engine
+    from app.db.engine import run_write_tx
     from app.services.batches import get_batch, request_cancel
 
     del user
-    async with get_engine().begin() as conn:
+
+    async def _op(conn: AsyncConnection) -> dict:
         await request_cancel(conn, batch_id)
-        record = await get_batch(conn, batch_id)
+        return await get_batch(conn, batch_id)
+
+    record = await run_write_tx(_op)
     if not record:
         raise HTTPException(status_code=404, detail="Batch not found.")
     return _batch_view(record)
@@ -1481,7 +1550,7 @@ async def retry_pipeline_batch(
     background: BackgroundTasks,
     body: BatchCreateRequest | None = None,
 ) -> dict:
-    from app.db.engine import get_engine
+    from app.db.engine import get_engine, run_write_tx
     from app.services.batches import get_batch, retry_failed
 
     async with get_engine().begin() as conn:
@@ -1500,9 +1569,11 @@ async def retry_pipeline_batch(
             model=model_override,
         )
 
-    async with get_engine().begin() as conn:
+    async def _requeue(conn: AsyncConnection) -> dict:
         await retry_failed(conn, batch_id)
-        record = await get_batch(conn, batch_id)
+        return await get_batch(conn, batch_id)
+
+    record = await run_write_tx(_requeue)
     if not record:
         raise HTTPException(status_code=404, detail="Batch not found.")
     background.add_task(_execute_batch, batch_id, user, (body.model_dump() if body else {}))

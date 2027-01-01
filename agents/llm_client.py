@@ -236,7 +236,12 @@ _client_lock = threading.Lock()
 
 
 def _get_client() -> OpenAI:
-    """Return a cached OpenAI client — reuses HTTP connections across calls."""
+    """Return a cached OpenAI client — reuses HTTP connections across calls.
+
+    ``max_retries=0`` disables the OpenAI SDK's hidden internal retry loop so
+    retries are controlled exclusively by ``call_llm`` AFTER releasing
+    ``_llm_slots`` (preventing slot starvation across concurrent workers).
+    """
     global _client
     if _client is None:
         with _client_lock:
@@ -245,6 +250,7 @@ def _get_client() -> OpenAI:
                     api_key=LLM_API_KEY,
                     base_url=LLM_BASE_URL,
                     timeout=LLM_TIMEOUT,
+                    max_retries=0,
                 )
     return _client
 
@@ -332,8 +338,45 @@ def _active_client() -> OpenAI:
             api_key=creds.api_key,
             base_url=creds.base_url or LLM_BASE_URL,
             timeout=LLM_TIMEOUT,
+            max_retries=0,
         )
     return _get_client()
+
+
+def _is_deepseek_disabled() -> bool:
+    """Return True when the DISABLE_DEEPSEEK safety kill-switch is active."""
+    return os.getenv("DISABLE_DEEPSEEK", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _enforce_deepseek_guard(
+    *,
+    model: str,
+    base_url: str,
+    provider: str = "",
+    raise_health_error: bool = False,
+) -> None:
+    """Block any DeepSeek model, endpoint, or provider when DISABLE_DEEPSEEK is active."""
+    if not _is_deepseek_disabled():
+        return
+    base_l = str(base_url or "").lower()
+    model_l = str(model or "").lower()
+    provider_l = str(provider or "").lower()
+    if "deepseek" in base_l or "deepseek" in model_l or provider_l == "deepseek":
+        msg = "DeepSeek LLM calls are blocked because DISABLE_DEEPSEEK is enabled."
+        if raise_health_error:
+            raise LLMHealthCheckError(msg)
+        raise RuntimeError(msg)
+
+
+def _close_if_transient(client: OpenAI | None, *, is_transient: bool) -> None:
+    """Close a per-call BYO OpenAI client without closing the shared singleton."""
+    if not is_transient or client is None or client is _client:
+        return
+    if hasattr(client, "close"):
+        try:
+            client.close()
+        except Exception:
+            logger.debug("Failed to close transient BYO LLM client", exc_info=True)
 
 
 def _forced_model() -> str | None:
@@ -399,6 +442,7 @@ def set_spend_reporter(reporter) -> None:
 def reset_token_meter() -> None:
     _call_opts.prompt_tokens = 0
     _call_opts.completion_tokens = 0
+    _call_opts.last_model = ""
 
 
 def add_to_token_meter(prompt_tokens: int, completion_tokens: int) -> None:
@@ -432,21 +476,43 @@ def get_last_model() -> str:
 
 
 # ── Retryable exceptions ──────────────────────────────────────────
+_NON_RETRYABLE_ERRORS = (
+    "key limit exceeded",
+    "insufficient_quota",
+    "billing_hard_limit",
+    "invalid_api_key",
+    "invalid api key",
+    "account_deactivated",
+    "disable_deepseek",
+)
+
 _RETRYABLE_ERRORS = (
     "rate_limit",
     "rate-limit",         # hyphenated variant (OpenRouter uses this)
     "rate limit",         # space-separated variant
+    "too many requests",
+    "resource_exhausted", # Google Gemini transient quota/rate limit
+    "resource exhausted",
     "429",                # HTTP 429 status code in error string
+    "408",                # HTTP 408 Request Timeout
     "timeout",
     "timed out",
     "500",
     "internal server error",
     "502",
     "bad gateway",
+    "bad_gateway",
     "503",
     "service unavailable",
+    "service_unavailable",
     "504",
+    "gateway timeout",
+    "520",
+    "522",
+    "524",
+    "529",
     "overloaded",
+    "try again",
     "connection",
     "read error",
     "remoteprotocolerror",
@@ -651,24 +717,57 @@ def _is_retryable(exc: Exception) -> bool:
     if isinstance(exc, TypeError):
         return False
     msg = f"{type(exc).__name__} {exc}".lower()
+    if any(kw in msg for kw in _NON_RETRYABLE_ERRORS):
+        return False
     return any(kw in msg for kw in _RETRYABLE_ERRORS)
 
 
-def _retry_delay(attempt: int, exc: Exception | None = None) -> float:
-    """Exponential backoff with jitter: base * 2^attempt ± 25%.
+def _extract_retry_after_seconds(exc: Exception | None) -> float | None:
+    """Parse a numeric HTTP Retry-After header from an upstream error, if present."""
+    if exc is None:
+        return None
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None) if resp is not None else None
+    if not headers or not hasattr(headers, "get"):
+        return None
+    raw = headers.get("retry-after") or headers.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        parsed = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if parsed <= 0 or parsed != parsed:
+        return None
+    return min(_MAX_RETRY_DELAY, parsed)
 
-    Rate-limit errors (429) use a longer base delay because the upstream
-    provider needs cooldown time before accepting new requests.
+
+def _retry_delay(attempt: int, exc: Exception | None = None) -> float:
+    """Jittered exponential backoff that preserves spread even at the cap.
+
+    Rate-limit errors (429 / resource_exhausted) use an extended base delay,
+    and honor a bounded ``Retry-After`` header when provided. Capping before
+    jitter avoids a thundering herd where all concurrent workers clamp to the
+    exact same ``_MAX_RETRY_DELAY`` timestamp.
     """
+    retry_after = _extract_retry_after_seconds(exc)
+    if retry_after is not None:
+        # Spread slightly around Retry-After within [0.85x, 1.0x] bounded by cap.
+        spread = retry_after * (0.85 + 0.15 * _random.random())
+        return max(0.0, min(_MAX_RETRY_DELAY, spread))
+
     base = LLM_RETRY_BASE_DELAY
-    # Rate-limit errors need much longer backoff (upstream provider cooldown)
-    if exc and any(kw in str(exc).lower() for kw in ("429", "rate")):
+    err_lower = str(exc).lower() if exc else ""
+    if exc and any(kw in err_lower for kw in ("429", "rate", "resource_exhausted", "resource exhausted", "too many requests")):
         base = max(base, 15.0)  # At least 15s for rate limits
         logger.info("Rate-limit detected — using extended backoff (base=%.0fs)", base)
-    delay = base * (2 ** attempt)
-    jitter = delay * 0.25 * (2 * _random.random() - 1)  # ±25%
-    # A rate-limit pause used to grow to a minute and look like a frozen stage.
-    return max(0.0, min(_MAX_RETRY_DELAY, delay + jitter))
+
+    raw_delay = base * (2 ** attempt)
+    if raw_delay >= _MAX_RETRY_DELAY:
+        # Preserve ±25% spread below the cap so concurrent retries never stampede.
+        return max(0.0, _MAX_RETRY_DELAY * (0.75 + 0.25 * _random.random()))
+    jitter = raw_delay * 0.25 * (2 * _random.random() - 1)  # ±25%
+    return max(0.0, min(_MAX_RETRY_DELAY, raw_delay + jitter))
 
 
 # ── Health check ──────────────────────────────────────────────────
@@ -899,6 +998,13 @@ def check_llm_health(
         else ("ollama" if byo_base_url and loopback_target else LLM_PROVIDER)
     )
 
+    _enforce_deepseek_guard(
+        model=effective_model,
+        base_url=effective_base_url,
+        provider=effective_provider,
+        raise_health_error=True,
+    )
+
     if (
         not byo_key
         and not (byo_base_url and loopback_target)
@@ -1054,14 +1160,16 @@ def call_llm(
         temperature = float(temp_override)
 
     # Safety kill-switch: allow tests / offline runs to guarantee zero DeepSeek spend.
-    if os.getenv("DISABLE_DEEPSEEK", "").strip().lower() in {"1", "true", "yes"}:
-        creds = _active_creds()
-        active_base = str((creds.base_url if creds and creds.base_url else LLM_BASE_URL) or "").lower()
-        if "deepseek" in active_base or "deepseek" in str(model).lower():
-            raise RuntimeError(
-                "DeepSeek LLM calls are blocked because DISABLE_DEEPSEEK is enabled."
-            )
+    creds = _active_creds()
+    active_base = str((creds.base_url if creds and creds.base_url else LLM_BASE_URL) or "")
+    active_provider = "custom" if (creds and creds.api_key) else LLM_PROVIDER
+    _enforce_deepseek_guard(
+        model=str(model or ""),
+        base_url=active_base,
+        provider=active_provider,
+    )
 
+    is_transient_client = bool(creds and creds.api_key)
     client = _active_client()
 
     messages = []
@@ -1089,84 +1197,91 @@ def call_llm(
     _stage_add(model=model, thinking_effort=effort_label or "off")
 
     last_exc: Exception | None = None
-    for attempt in range(max_attempts):
-        _check_cancelled()  # bail out before making the API call
-        try:
-            logger.info(
-                "Calling %s%s...%s",
-                model,
-                " (thinking high)" if thinking_on else "",
-                f" (retry {attempt})" if attempt else "",
-            )
-            _create_kwargs = dict(
-                model=model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=budget,
-                **lf_kwargs,
-                **options,
-            )
-            if thinking_on:
-                _create_kwargs["timeout"] = HIGH_THINKING_TIMEOUT
-            with _llm_slot(model):
-                response = client.chat.completions.create(**_create_kwargs)
-            _check_cancelled()  # bail out if cancelled while waiting
-            # Guard against None choices (some models / Langfuse wrapper)
-            if not response.choices:
-                raise RuntimeError("Model returned empty choices — possibly overloaded")
-            message = response.choices[0].message
-            content = message.content or ""
-            finish = getattr(response.choices[0], "finish_reason", None)
-            remember_model(model)
-            reasoning_tokens = 0
-            if response.usage:
-                add_to_token_meter(response.usage.prompt_tokens, response.usage.completion_tokens)
-                reasoning = ""
-                if hasattr(response.usage, "completion_tokens_details") and response.usage.completion_tokens_details:
-                    rt = getattr(response.usage.completion_tokens_details, "reasoning_tokens", 0) or 0
-                    reasoning_tokens = int(rt)
-                    if rt:
-                        reasoning = f" (reasoning: {rt})"
-                _stage_add(
-                    prompt_tokens=response.usage.prompt_tokens or 0,
-                    completion_tokens=response.usage.completion_tokens or 0,
-                    reasoning_tokens=reasoning_tokens,
-                    finish_reason=str(finish or ""),
-                    model=model,
-                    outcome="ok",
-                )
+    try:
+        for attempt in range(max_attempts):
+            _check_cancelled()  # bail out before making the API call
+            try:
                 logger.info(
-                    "Tokens: %d in → %d out%s",
-                    response.usage.prompt_tokens,
-                    response.usage.completion_tokens,
-                    reasoning,
+                    "Calling %s%s...%s",
+                    model,
+                    " (thinking high)" if thinking_on else "",
+                    f" (retry {attempt})" if attempt else "",
                 )
-            else:
-                _stage_add(finish_reason=str(finish or ""), model=model, outcome="ok")
-            if finish in ("insufficient_system_resource", "aborted"):
-                raise RuntimeError(f"Model overloaded ({finish})")
-            if not content.strip():
-                # Reasoning used the whole budget and no answer was left.
-                if finish == "length" and budget < 32000:
-                    budget = min(32000, budget * 2)
-                raise RuntimeError("Model returned an empty answer")
-            return content
-        except PipelineCancelled:
-            raise
-        except Exception as e:
-            last_exc = e
-            _stage_add(outcome="error", error_class=type(e).__name__)
-            if attempt < max_attempts - 1 and _is_retryable(e):
-                _stage_add(retries=1)
-                delay = _retry_delay(attempt, e)
-                logger.warning("LLM call failed (attempt %d/%d): %s — retrying in %.1fs",
-                               attempt + 1, max_attempts, e, delay)
-                # Interruptible sleep — wakes up if cancellation is requested
-                if _cancel_event.wait(timeout=delay):
-                    raise PipelineCancelled("Pipeline cancelled during retry wait") from e
-            else:
-                break
-    raise RuntimeError(f"LLM call failed ({model} via {LLM_PROVIDER}): {last_exc}") from last_exc
+                _create_kwargs = dict(
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=budget,
+                    **lf_kwargs,
+                    **options,
+                )
+                if thinking_on:
+                    _create_kwargs["timeout"] = HIGH_THINKING_TIMEOUT
+                with _llm_slot(model):
+                    response = client.chat.completions.create(**_create_kwargs)
+                _check_cancelled()  # bail out if cancelled while waiting
+                # Guard against None response/choices/message (some models / proxies)
+                choices = getattr(response, "choices", None) if response is not None else None
+                if not choices:
+                    raise RuntimeError("Model returned empty choices — possibly overloaded")
+                message = getattr(choices[0], "message", None)
+                if message is None:
+                    raise RuntimeError("Model returned empty choices — possibly overloaded")
+                content = getattr(message, "content", None) or ""
+                finish = getattr(choices[0], "finish_reason", None)
+                remember_model(model)
+                reasoning_tokens = 0
+                usage = getattr(response, "usage", None)
+                if usage:
+                    add_to_token_meter(usage.prompt_tokens, usage.completion_tokens)
+                    reasoning = ""
+                    if hasattr(usage, "completion_tokens_details") and usage.completion_tokens_details:
+                        rt = getattr(usage.completion_tokens_details, "reasoning_tokens", 0) or 0
+                        reasoning_tokens = int(rt)
+                        if rt:
+                            reasoning = f" (reasoning: {rt})"
+                    _stage_add(
+                        prompt_tokens=usage.prompt_tokens or 0,
+                        completion_tokens=usage.completion_tokens or 0,
+                        reasoning_tokens=reasoning_tokens,
+                        finish_reason=str(finish or ""),
+                        model=model,
+                        outcome="ok",
+                    )
+                    logger.info(
+                        "Tokens: %d in → %d out%s",
+                        usage.prompt_tokens,
+                        usage.completion_tokens,
+                        reasoning,
+                    )
+                else:
+                    _stage_add(finish_reason=str(finish or ""), model=model, outcome="ok")
+                if finish in ("insufficient_system_resource", "aborted"):
+                    raise RuntimeError(f"Model overloaded ({finish})")
+                if not content.strip():
+                    # Reasoning used the whole budget and no answer was left.
+                    if finish == "length" and budget < 32000:
+                        budget = min(32000, budget * 2)
+                    raise RuntimeError("Model returned an empty answer")
+                return content
+            except PipelineCancelled:
+                raise
+            except Exception as e:
+                last_exc = e
+                _stage_add(outcome="error", error_class=type(e).__name__)
+                if attempt < max_attempts - 1 and _is_retryable(e):
+                    _stage_add(retries=1)
+                    delay = _retry_delay(attempt, e)
+                    logger.warning("LLM call failed (attempt %d/%d): %s — retrying in %.1fs",
+                                   attempt + 1, max_attempts, e, delay)
+                    # Interruptible sleep — wakes up if cancellation is requested
+                    if _cancel_event.wait(timeout=delay):
+                        raise PipelineCancelled("Pipeline cancelled during retry wait") from e
+                else:
+                    break
+        raise RuntimeError(f"LLM call failed ({model} via {LLM_PROVIDER}): {last_exc}") from last_exc
+    finally:
+        _close_if_transient(client, is_transient=is_transient_client)
 
 
 def call_llm_with_metadata(
@@ -1194,14 +1309,16 @@ def call_llm_with_metadata(
         temperature = float(temp_override)
 
     # Safety kill-switch: allow tests / offline runs to guarantee zero DeepSeek spend.
-    if os.getenv("DISABLE_DEEPSEEK", "").strip().lower() in {"1", "true", "yes"}:
-        creds = _active_creds()
-        active_base = str((creds.base_url if creds and creds.base_url else LLM_BASE_URL) or "").lower()
-        if "deepseek" in active_base or "deepseek" in str(model).lower():
-            raise RuntimeError(
-                "DeepSeek LLM calls are blocked because DISABLE_DEEPSEEK is enabled."
-            )
+    creds = _active_creds()
+    active_base = str((creds.base_url if creds and creds.base_url else LLM_BASE_URL) or "")
+    active_provider = "custom" if (creds and creds.api_key) else LLM_PROVIDER
+    _enforce_deepseek_guard(
+        model=str(model or ""),
+        base_url=active_base,
+        provider=active_provider,
+    )
 
+    is_transient_client = bool(creds and creds.api_key)
     client = _active_client()
 
     messages = []
@@ -1218,63 +1335,83 @@ def call_llm_with_metadata(
         if langfuse_trace_id:
             lf_kwargs["trace_id"] = langfuse_trace_id
 
+    options = model_call_options(model, thinking_effort)
+    thinking_on = _thinking_enabled(options)
+    budget = max(max_tokens, HIGH_THINKING_MIN_TOKENS) if thinking_on else max_tokens
+    max_attempts = 2 if thinking_on else LLM_MAX_RETRIES + 1
+
     last_exc: Exception | None = None
-    for attempt in range(LLM_MAX_RETRIES + 1):
-        _check_cancelled()
-        try:
-            logger.info("Calling %s (%s) [with metadata]...%s", model, LLM_PROVIDER,
-                        f" (retry {attempt})" if attempt else "")
-            meta_kwargs: dict = dict(
-                model=model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                **lf_kwargs,
-            )
-            meta_kwargs.update(model_call_options(model, thinking_effort))
-            with _llm_slot(model):
-                response = client.chat.completions.create(**meta_kwargs)
+    try:
+        for attempt in range(max_attempts):
             _check_cancelled()
-            if not response.choices:
-                raise RuntimeError("Model returned empty choices — possibly overloaded")
-            content = response.choices[0].message.content or ""
-            remember_model(model)
-            prompt_tokens = response.usage.prompt_tokens if response.usage else 0
-            completion_tokens = response.usage.completion_tokens if response.usage else 0
-            if response.usage:
-                add_to_token_meter(prompt_tokens, completion_tokens)
-            if not content.strip():
-                raise RuntimeError("Model returned an empty answer")
-            if response.usage:
-                reasoning = ""
-                if hasattr(response.usage, 'completion_tokens_details') and response.usage.completion_tokens_details:
-                    rt = getattr(response.usage.completion_tokens_details, 'reasoning_tokens', 0)
-                    if rt:
-                        reasoning = f" (reasoning: {rt})"
-                logger.info("Tokens: %d in → %d out%s", prompt_tokens, completion_tokens, reasoning)
-            return LLMResponse(
-                content=content,
-                model=model,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-            )
-        except PipelineCancelled:
-            raise
-        except Exception as e:
-            last_exc = e
-            if attempt < LLM_MAX_RETRIES and _is_retryable(e):
-                delay = _retry_delay(attempt, e)
-                logger.warning("LLM call [metadata] failed (attempt %d/%d): %s — retrying in %.1fs",
-                               attempt + 1, LLM_MAX_RETRIES + 1, e, delay)
-                if _cancel_event.wait(timeout=delay):
-                    raise PipelineCancelled("Pipeline cancelled during retry wait") from e
-            else:
-                break
-    return LLMResponse(
-        content="",
-        error=str(last_exc),
-        model=model,
-    )
+            try:
+                logger.info("Calling %s (%s) [with metadata]...%s", model, LLM_PROVIDER,
+                            f" (retry {attempt})" if attempt else "")
+                meta_kwargs: dict = dict(
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=budget,
+                    **lf_kwargs,
+                    **options,
+                )
+                if thinking_on:
+                    meta_kwargs["timeout"] = HIGH_THINKING_TIMEOUT
+                with _llm_slot(model):
+                    response = client.chat.completions.create(**meta_kwargs)
+                _check_cancelled()
+                choices = getattr(response, "choices", None) if response is not None else None
+                if not choices:
+                    raise RuntimeError("Model returned empty choices — possibly overloaded")
+                message = getattr(choices[0], "message", None)
+                if message is None:
+                    raise RuntimeError("Model returned empty choices — possibly overloaded")
+                content = getattr(message, "content", None) or ""
+                finish = getattr(choices[0], "finish_reason", None)
+                remember_model(model)
+                usage = getattr(response, "usage", None)
+                prompt_tokens = usage.prompt_tokens if usage else 0
+                completion_tokens = usage.completion_tokens if usage else 0
+                if usage:
+                    add_to_token_meter(prompt_tokens, completion_tokens)
+                if finish in ("insufficient_system_resource", "aborted"):
+                    raise RuntimeError(f"Model overloaded ({finish})")
+                if not content.strip():
+                    if finish == "length" and budget < 32000:
+                        budget = min(32000, budget * 2)
+                    raise RuntimeError("Model returned an empty answer")
+                if usage:
+                    reasoning = ""
+                    if hasattr(usage, 'completion_tokens_details') and usage.completion_tokens_details:
+                        rt = getattr(usage.completion_tokens_details, 'reasoning_tokens', 0)
+                        if rt:
+                            reasoning = f" (reasoning: {rt})"
+                    logger.info("Tokens: %d in → %d out%s", prompt_tokens, completion_tokens, reasoning)
+                return LLMResponse(
+                    content=content,
+                    model=model,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                )
+            except PipelineCancelled:
+                raise
+            except Exception as e:
+                last_exc = e
+                if attempt < max_attempts - 1 and _is_retryable(e):
+                    delay = _retry_delay(attempt, e)
+                    logger.warning("LLM call [metadata] failed (attempt %d/%d): %s — retrying in %.1fs",
+                                   attempt + 1, max_attempts, e, delay)
+                    if _cancel_event.wait(timeout=delay):
+                        raise PipelineCancelled("Pipeline cancelled during retry wait") from e
+                else:
+                    break
+        return LLMResponse(
+            content="",
+            error=str(last_exc),
+            model=model,
+        )
+    finally:
+        _close_if_transient(client, is_transient=is_transient_client)
 
 
 def call_llm_fast(

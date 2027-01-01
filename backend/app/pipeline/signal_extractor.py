@@ -974,6 +974,25 @@ def build_numerical_claims(state: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _sanitize_json_payload(value: Any) -> Any:
+    """Recursively replace NaN/Inf floats with None so JSONB/JSON responses stay RFC 8259 valid."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return 0.0 if value == 0.0 else value
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json_payload(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_payload(item) for item in value]
+    if hasattr(value, "to_dict"):
+        return _sanitize_json_payload(value.to_dict())
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
 def _slim_nodes(node_execs: list[Any]) -> list[dict[str, Any]]:
     slim = []
     for node in node_execs or []:
@@ -1048,7 +1067,7 @@ def build_raw_pipeline_state(state: Any) -> dict[str, Any]:
     else:
         safe_conf_score = raw_conf_score
 
-    return {
+    return _sanitize_json_payload({
         "analysis_text": data.get("analysis_text") or "",
         "news_summary": data.get("news_summary") or "",
         "summary_bullet_points": data.get("summary_bullet_points") or [],
@@ -1080,7 +1099,7 @@ def build_raw_pipeline_state(state: Any) -> dict[str, Any]:
         "sector_name": data.get("sector_name") or "",
         "agent_id": data.get("agent_id"),
         "agent_name": data.get("agent_name") or "",
-    }
+    })
 
 
 def cap_confidence_for_missing_evidence(

@@ -57,9 +57,14 @@ import contextvars
 import logging
 import os
 import re
+import threading
+import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# Serialize ChromaDB SQLite/ONNX writes across parallel pipeline threads.
+_chroma_write_lock = threading.Lock()
 
 _USE_LESSONS: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "_USE_LESSONS", default=True
@@ -300,32 +305,52 @@ def _fetch_technicals(tickers: list[str]) -> list[dict]:
 
 
 def _fetch_filings(tickers: list[str]) -> list[dict]:
-    """Thread target: fetch SEC EDGAR filings."""
+    """Thread target: fetch SEC EDGAR filings, shared across analysts for 30 minutes."""
     _assert_not_pit_mode("filings")
-    filings = []
-    for ticker in tickers:  # Removed [:3] cap — fetch filings for all sector tickers
-        ticker_filings = get_filings_with_text(
-            ticker,
-            filing_types=["10-K", "10-Q", "8-K"],
-            max_filings=2,
-            max_text_chars=6000,
-        )
-        filings.extend(ticker_filings)
-    return filings
+    us_tickers = [
+        str(t).strip().upper()
+        for t in (tickers or [])
+        if str(t or "").strip() and not str(t).strip().upper().endswith(".HK")
+    ]
+    if not us_tickers:
+        return []
+    key = tuple(sorted(set(us_tickers)))
+
+    def _load() -> list[dict]:
+        filings: list[dict] = []
+        for ticker in us_tickers:  # Removed [:3] cap — fetch filings for all US tickers
+            try:
+                ticker_filings = get_filings_with_text(
+                    ticker,
+                    filing_types=["10-K", "10-Q", "8-K"],
+                    max_filings=2,
+                    max_text_chars=6000,
+                )
+                if isinstance(ticker_filings, list):
+                    filings.extend(f for f in ticker_filings if isinstance(f, dict))
+            except Exception as exc:
+                logger.warning("SEC filing fetch skipped for %s: %s", ticker, exc)
+        return filings
+
+    return cached_call("filings", key, _load)
 
 
 def _fetch_macro() -> dict:
-    """Thread target: fetch FRED macro snapshot."""
+    """Thread target: fetch FRED / Yahoo macro snapshot, shared across all parallel runs."""
     _assert_not_pit_mode("macro")
-    return get_macro_snapshot()
+    return cached_call("macro", ("snapshot",), get_macro_snapshot)
 
 
 def _fetch_market_context(tickers: list[str]) -> list[dict]:
-    """Thread target: earnings dates, rating changes and estimate revisions."""
+    """Thread target: earnings dates, rating changes and estimate revisions (shared)."""
     _assert_not_pit_mode("market_context")
     from data_sources.market_context import context_for_tickers
 
-    return context_for_tickers(tickers)
+    clean = [str(t).strip().upper() for t in (tickers or []) if str(t or "").strip()]
+    if not clean:
+        return []
+    key = tuple(sorted(set(clean)))
+    return cached_call("market_context", key, lambda: context_for_tickers(clean))
 
 
 def fetch_node(state: PipelineState) -> PipelineState:
@@ -405,12 +430,24 @@ def fetch_node(state: PipelineState) -> PipelineState:
                 "context": fut_context,
             }
             results = {}
+            # Share a single 120s wall-clock deadline across all 6 concurrent
+            # sources instead of waiting up to 6 * 120s = 720s sequentially.
+            deadline = time.monotonic() + 120.0
             for name, fut in futures.items():
+                remaining = max(0.1, deadline - time.monotonic())
                 try:
-                    results[name] = fut.result(timeout=120)
+                    raw_val = fut.result(timeout=remaining)
+                    if name == "macro":
+                        results[name] = raw_val if isinstance(raw_val, dict) else {}
+                    else:
+                        results[name] = (
+                            [item for item in raw_val if isinstance(item, dict)]
+                            if isinstance(raw_val, list)
+                            else []
+                        )
                 except Exception as exc:
                     logger.error("Concurrent fetch '%s' failed: %s", name, exc)
-                    results[name] = [] if name not in {"macro"} else {}
+                    results[name] = {} if name == "macro" else []
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
@@ -454,7 +491,7 @@ def fetch_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "fetch_prices") as node:
         node.input_keys = ["sector_tickers"]
         node.output_keys = ["prices"]
-        state.prices = results["prices"]
+        state.prices = [p for p in (results.get("prices") or []) if isinstance(p, dict)]
         valid = [p for p in state.prices if not p.get("error")]
         logger.info("Got price data for %d/%d tickers", len(valid), len(state.sector_tickers))
         node.decision = f"{len(valid)}/{len(state.sector_tickers)}_valid"
@@ -462,7 +499,7 @@ def fetch_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "fetch_technicals") as node:
         node.input_keys = ["sector_tickers"]
         node.output_keys = ["technicals"]
-        state.technicals = results["technicals"]
+        state.technicals = [t for t in (results.get("technicals") or []) if isinstance(t, dict)]
         valid = [t for t in state.technicals if not t.get("error")]
         logger.info("Computed technicals for %d/%d tickers", len(valid), len(state.sector_tickers))
         node.decision = f"{len(valid)}/{len(state.sector_tickers)}_valid"
@@ -470,7 +507,7 @@ def fetch_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "fetch_filings") as node:
         node.input_keys = ["sector_tickers"]
         node.output_keys = ["filings"]
-        state.filings = results["filings"]
+        state.filings = [f for f in (results.get("filings") or []) if isinstance(f, dict)]
         valid = [f for f in state.filings if "error" not in f]
         with_text = [f for f in valid if f.get("text_total_chars", 0) > 0]
         logger.info("Found %d filings (%d with extracted text)", len(valid), len(with_text))
@@ -478,8 +515,11 @@ def fetch_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "fetch_macro") as node:
         node.input_keys = []
         node.output_keys = ["macro_data"]
-        state.macro_data = results["macro"]
+        raw_macro = results.get("macro")
+        state.macro_data = raw_macro if isinstance(raw_macro, dict) else {}
         meta = state.macro_data.get("_meta", {})
+        if not isinstance(meta, dict):
+            meta = {}
         if meta.get("api_status") == "ok":
             count = meta.get("indicators_fetched", 0)
             logger.info("Got %d macro indicators (Fed rate, CPI, GDP, etc.)", count)
@@ -492,7 +532,7 @@ def fetch_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "fetch_context") as node:
         node.input_keys = ["sector_tickers"]
         node.output_keys = ["market_context"]
-        state.market_context = results.get("context") or []
+        state.market_context = [c for c in (results.get("context") or []) if isinstance(c, dict)]
         node.decision = f"{len(state.market_context)}_tickers"
 
     # ── Ingest into vector DB (best-effort, after all data collected) ──
@@ -508,13 +548,26 @@ def fetch_node(state: PipelineState) -> PipelineState:
                 "articles_count": len(state.articles),
                 "filings_count": len(state.filings),
             })
-            n_news = rag_ingest_articles(state.articles, state.sector_id, state.run_id)
-            n_filings = rag_ingest_filings(state.filings, state.sector_id, state.run_id)
-            logger.info("Stored %d articles + %d filing sections", n_news, n_filings)
-            if span:
-                span.update(output={"news_stored": n_news, "filings_stored": n_filings})
-                span.end()
-            node.decision = f"{n_news}_news_{n_filings}_filings"
+            try:
+                with _chroma_write_lock:
+                    n_news = rag_ingest_articles(state.articles, state.sector_id, state.run_id)
+                    n_filings = rag_ingest_filings(state.filings, state.sector_id, state.run_id)
+                logger.info("Stored %d articles + %d filing sections", n_news, n_filings)
+                if span:
+                    span.update(output={"news_stored": n_news, "filings_stored": n_filings})
+                    span.end()
+                node.decision = f"{n_news}_news_{n_filings}_filings"
+            except Exception as exc:
+                # Best-effort: a ChromaDB SQLite/ONNX lock during parallel fanouts
+                # must never crash the entire pipeline run before analysis.
+                logger.warning("Vector store ingest failed (continuing without RAG ingest): %s", exc)
+                if span:
+                    try:
+                        span.update(output={"error": str(exc)})
+                        span.end()
+                    except Exception:
+                        pass
+                node.decision = "error_skipped"
         else:
             logger.info("Vector store: skipped (chromadb not installed)")
             node.decision = "unavailable"
@@ -1037,22 +1090,31 @@ def analyze_node(state: PipelineState) -> PipelineState:
             sector_dict, news_dicts, state.prices, state.filings, state.technicals,
         )
 
-        # Inject macroeconomic context if available
-        macro_text = format_macro_for_prompt(state.macro_data)
-        if macro_text:
-            prompt = f"{macro_text}\n\n---\n\n{prompt}"
+        # Inject macroeconomic context if available (best-effort)
+        try:
+            macro_text = format_macro_for_prompt(state.macro_data)
+            if macro_text:
+                prompt = f"{macro_text}\n\n---\n\n{prompt}"
+        except Exception as exc:
+            logger.warning("Macro prompt formatting skipped: %s", exc)
 
-        from data_sources.market_context import format_market_context
-        context_text = format_market_context(getattr(state, "market_context", None))
-        if context_text:
-            prompt = f"{context_text}\n\n---\n\n{prompt}"
+        try:
+            from data_sources.market_context import format_market_context
+            context_text = format_market_context(getattr(state, "market_context", None))
+            if context_text:
+                prompt = f"{context_text}\n\n---\n\n{prompt}"
+        except Exception as exc:
+            logger.warning("Market context formatting skipped: %s", exc)
 
-        # Inject anomaly alerts if any unusual signals detected
-        anomaly_report = detect_anomalies(state.technicals)
-        anomaly_text = anomaly_report.format_for_prompt()
-        if anomaly_text:
-            prompt = f"{anomaly_text}\n\n---\n\n{prompt}"
-            state.anomaly_alerts = anomaly_report.to_dict_list()
+        # Inject anomaly alerts if any unusual signals detected (best-effort)
+        try:
+            anomaly_report = detect_anomalies(state.technicals)
+            anomaly_text = anomaly_report.format_for_prompt()
+            if anomaly_text:
+                prompt = f"{anomaly_text}\n\n---\n\n{prompt}"
+                state.anomaly_alerts = anomaly_report.to_dict_list()
+        except Exception as exc:
+            logger.warning("Anomaly detection skipped: %s", exc)
 
         # Inject RAG historical context if available
         if state.rag_context:
@@ -1652,13 +1714,14 @@ def save_node(state: PipelineState) -> PipelineState:
                     "confidence_score": state.confidence_score,
                     "analysis_length": len(state.analysis_text),
                 })
-                n = rag_ingest_analysis(
-                    analysis_text=state.analysis_text,
-                    sector_id=state.sector_id,
-                    sector_name=state.sector_name,
-                    run_id=state.run_id,
-                    confidence_score=state.confidence_score,
-                )
+                with _chroma_write_lock:
+                    n = rag_ingest_analysis(
+                        analysis_text=state.analysis_text,
+                        sector_id=state.sector_id,
+                        sector_name=state.sector_name,
+                        run_id=state.run_id,
+                        confidence_score=state.confidence_score,
+                    )
                 logger.info("Stored analysis in vector DB (%d chunks)", n)
                 if span:
                     span.update(output={"chunks_stored": n})
@@ -1679,9 +1742,16 @@ def save_node(state: PipelineState) -> PipelineState:
             node.decision = "skipped_failed_validation"
             logger.warning("Report save skipped because validation failed")
             return state
-        state.report_id = save_report_from_state(state)
-        node.decision = f"report_id={state.report_id}"
-        logger.info("Report #%s saved to database", state.report_id)
+        try:
+            state.report_id = save_report_from_state(state)
+            node.decision = f"report_id={state.report_id}"
+            logger.info("Report #%s saved to database", state.report_id)
+        except Exception as exc:
+            # Best-effort legacy SQLite persistence: never abort a live FastAPI
+            # run before signal_cards / predictions are persisted.
+            state.report_id = None
+            node.decision = "legacy_db_error"
+            logger.warning("Legacy reports.db save skipped: %s", exc)
 
         # Record live Episodic Memory snapshot (best-effort; skipped during backtests)
         try:

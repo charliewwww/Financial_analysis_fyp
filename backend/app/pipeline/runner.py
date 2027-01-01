@@ -160,9 +160,63 @@ def _offer_threadsafe(
     sentinel is always delivered (it evicts an old event if necessary).
     """
     q = _queues.get(run_id)
-    if q is None:
+    if q is None or loop.is_closed():
         return
-    asyncio.run_coroutine_threadsafe(_offer(q, event), loop)
+    try:
+        asyncio.run_coroutine_threadsafe(_offer(q, event), loop)
+    except RuntimeError:
+        # Event loop closed concurrently during server shutdown or test teardown.
+        return
+
+
+def _schedule_coro(
+    coro: Any,
+    loop: asyncio.AbstractEventLoop,
+    *,
+    label: str = "db_update",
+) -> None:
+    """Schedule a fire-and-forget coroutine on ``loop`` safely, logging any failure."""
+    if loop.is_closed():
+        if hasattr(coro, "close"):
+            coro.close()
+        return
+    try:
+        fut = asyncio.run_coroutine_threadsafe(coro, loop)
+    except RuntimeError:
+        if hasattr(coro, "close"):
+            coro.close()
+        return
+
+    def _on_complete(done_fut: Any) -> None:
+        if done_fut.cancelled():
+            return
+        exc = done_fut.exception()
+        if exc is not None:
+            logger.warning("Background pipeline %s failed: %s", label, exc)
+
+    fut.add_done_callback(_on_complete)
+
+
+def _run_coro_sync(
+    coro: Any,
+    loop: asyncio.AbstractEventLoop,
+    *,
+    timeout: float = 30.0,
+    label: str = "db_update",
+) -> Any:
+    """Run an async coroutine on ``loop`` from a worker thread and wait for completion."""
+    if loop.is_closed():
+        if hasattr(coro, "close"):
+            coro.close()
+        logger.debug("Skipping %s because event loop is closed", label)
+        return None
+    try:
+        fut = asyncio.run_coroutine_threadsafe(coro, loop)
+    except RuntimeError:
+        if hasattr(coro, "close"):
+            coro.close()
+        return None
+    return fut.result(timeout=timeout)
 
 
 async def _offer(q: asyncio.Queue, event: "SSEEvent | None") -> None:
@@ -185,20 +239,24 @@ async def _offer(q: asyncio.Queue, event: "SSEEvent | None") -> None:
 # ══════════════════════════════════════════════════════════════════
 
 async def _persist_metrics(run_id: str, nodes: list[Any], stats: dict[str, Any]) -> None:
-    from app.db.engine import get_engine
+    from app.db.engine import run_write_tx
     from app.services.run_metrics import persist_run_metrics
 
-    async with get_engine().begin() as conn:
+    async def _op(conn: Any) -> None:
         await persist_run_metrics(conn, run_id, nodes, stats)
+
+    await run_write_tx(_op)
 
 
 async def _db_update(run_id: str, **kwargs: Any) -> None:
-    """Open a fresh async connection and update the pipeline_runs row."""
-    from app.db.engine import get_engine
+    """Open a serialized async write transaction and update the pipeline_runs row."""
+    from app.db.engine import run_write_tx
     from app.db.repositories import signals as repo
 
-    async with get_engine().begin() as conn:
+    async def _op(conn: Any) -> None:
         await repo.update_run_status(conn, run_id, **kwargs)
+
+    await run_write_tx(_op)
 
 
 def _finite_real_or_none(value: Any) -> float | None:
@@ -330,21 +388,29 @@ async def _persist_card(draft: SignalCardDraft, state: Any | None = None) -> int
     Returns the new card's integer PK so the caller can wire it into the
     pipeline_runs row and the pipeline_completed SSE event.
     """
-    from app.db.engine import get_engine
+    from app.db.engine import run_write_tx
     from app.db.repositories.signals import create_signal_card
     from app.db.repositories.predictions import create_for_signal_card
 
     payload = draft.model_dump(exclude={"created_at"})
-    async with get_engine().begin() as conn:
+    pred_rows = (
+        _prediction_rows_from_state(state, primary_ticker=draft.ticker)
+        if state is not None
+        else []
+    )
+
+    async def _op(conn: Any) -> int:
         card_id = await create_signal_card(conn, **payload)
-        if state is not None:
+        if state is not None and pred_rows:
             await create_for_signal_card(
                 conn,
                 card_id,
-                _prediction_rows_from_state(state, primary_ticker=draft.ticker),
+                pred_rows,
                 user_email=draft.user_email,
             )
         return card_id
+
+    return await run_write_tx(_op)
 
 
 async def _maybe_autogenerate_verdict(
@@ -371,8 +437,9 @@ async def _maybe_autogenerate_verdict(
     if not symbol:
         return
     try:
-        async with get_engine().begin() as conn:
-            # Are any sibling analyst runs for this ticker still in flight?
+        # Pre-check sibling runs & recency on a short read-only connection so
+        # we never hold a SQLite write lock across the strategist's LLM call.
+        async with get_engine().connect() as read_conn:
             scope = pipeline_runs.c.ticker == symbol
             if user_email:
                 scope = and_(
@@ -383,7 +450,7 @@ async def _maybe_autogenerate_verdict(
                     ),
                 )
             active = (
-                await conn.execute(
+                await read_conn.execute(
                     select(func.count())
                     .select_from(pipeline_runs)
                     .where(
@@ -399,7 +466,7 @@ async def _maybe_autogenerate_verdict(
                 return  # board still working — a later run will trigger this
 
             # Avoid duplicate verdicts when siblings finish near-simultaneously.
-            existing = await verdict_repo.latest_for_ticker(conn, symbol, user_email)
+            existing = await verdict_repo.latest_for_ticker(read_conn, symbol, user_email)
             if existing is not None and existing.created_at:
                 from datetime import datetime as _dt
 
@@ -413,6 +480,7 @@ async def _maybe_autogenerate_verdict(
                 except ValueError:
                     pass
 
+        async with get_engine().begin() as conn:
             await generate_verdict(
                 conn, symbol, user_email, run_id=run_id, persist=True
             )
@@ -473,8 +541,10 @@ class _ProgressBridge:
 
     def _db(self, **kwargs: Any) -> None:
         """Fire-and-forget DB update from the pipeline thread."""
-        asyncio.run_coroutine_threadsafe(
-            _db_update(self.run_id, **kwargs), self.loop
+        _schedule_coro(
+            _db_update(self.run_id, **kwargs),
+            self.loop,
+            label=f"progress_update({self.run_id})",
         )
 
     def _progress_pct(self, n_completed: int) -> float:
@@ -534,7 +604,7 @@ class _ProgressBridge:
             run_id=self.run_id,
             data={
                 "report_id": result.get("report_id"),
-                "confidence": result.get("confidence"),
+                "confidence": _finite_real_or_none(result.get("confidence")),
                 "signal_card_id": signal_card_id,
             },
         ))
@@ -588,7 +658,19 @@ def _execute_pipeline(
     bridge = _ProgressBridge(run_id, loop)
 
     def _db(**kwargs: Any) -> None:
-        asyncio.run_coroutine_threadsafe(_db_update(run_id, **kwargs), loop)
+        _schedule_coro(
+            _db_update(run_id, **kwargs),
+            loop,
+            label=f"db_update({run_id})",
+        )
+
+    def _db_sync(**kwargs: Any) -> None:
+        _run_coro_sync(
+            _db_update(run_id, **kwargs),
+            loop,
+            timeout=30.0,
+            label=f"db_update_sync({run_id})",
+        )
 
     _db(status="running", started_at=datetime.now(timezone.utc))
 
@@ -724,17 +806,17 @@ def _execute_pipeline(
                         run_id,
                         draft.validation_score,
                     )
-                future = asyncio.run_coroutine_threadsafe(
-                    _persist_card(draft, state), loop
+                card_id = _run_coro_sync(
+                    _persist_card(draft, state),
+                    loop,
+                    timeout=30.0,
+                    label=f"persist_card({run_id})",
                 )
-                card_id = future.result(timeout=30)
             except Exception:
                 logger.exception(
                     "Failed to persist signal card for run %s — "
                     "continuing without it", run_id,
                 )
-
-        bridge.finalize_success(result, signal_card_id=card_id)
 
         prompt_tokens, completion_tokens = get_token_meter()
         stored_nodes = bridge.node_executions_for_db()
@@ -742,24 +824,31 @@ def _execute_pipeline(
             from app.pipeline.signal_extractor import _slim_nodes
 
             stored_nodes = _slim_nodes(state.node_executions)
-        _db(
-            status="completed",
-            finished_at=datetime.now(timezone.utc),
-            node_executions=stored_nodes,
-            signal_card_id=card_id,
-            llm_prompt_tokens=int(prompt_tokens or 0),
-            llm_completion_tokens=int(completion_tokens or 0),
-            llm_model=get_last_model() or None,
-        )
+        try:
+            _db_sync(
+                status="completed",
+                finished_at=datetime.now(timezone.utc),
+                node_executions=stored_nodes,
+                signal_card_id=card_id,
+                llm_prompt_tokens=int(prompt_tokens or 0),
+                llm_completion_tokens=int(completion_tokens or 0),
+                llm_model=get_last_model() or None,
+            )
+        except Exception:
+            logger.exception("Failed to persist completed status for run %s", run_id)
+
+        bridge.finalize_success(result, signal_card_id=card_id)
+
         if state is not None:
             try:
-                from app.services.run_metrics import persist_run_metrics, stats_from_state
+                from app.services.run_metrics import stats_from_state
 
-                metrics_future = asyncio.run_coroutine_threadsafe(
+                _run_coro_sync(
                     _persist_metrics(run_id, state.node_executions, stats_from_state(state)),
                     loop,
+                    timeout=30.0,
+                    label=f"persist_metrics({run_id})",
                 )
-                metrics_future.result(timeout=30)
             except Exception:
                 logger.exception("Failed to persist stage metrics for run %s", run_id)
 
@@ -768,10 +857,12 @@ def _execute_pipeline(
         # its final house call. Skipped for sector-wide synthesis runs.
         if not synthesis:
             try:
-                verdict_future = asyncio.run_coroutine_threadsafe(
-                    _maybe_autogenerate_verdict(run_id, ticker, user_email), loop
+                _run_coro_sync(
+                    _maybe_autogenerate_verdict(run_id, ticker, user_email),
+                    loop,
+                    timeout=90.0,
+                    label=f"autogenerate_verdict({run_id})",
                 )
-                verdict_future.result(timeout=90)
             except Exception:  # pragma: no cover - best-effort
                 logger.exception(
                     "Auto-verdict step failed for run %s", run_id
@@ -779,7 +870,6 @@ def _execute_pipeline(
 
     except Exception as exc:
         logger.exception("Pipeline run %s failed", run_id)
-        bridge.finalize_failure(str(exc))
         usage: dict[str, Any] = {}
         try:
             from agents.llm_client import get_last_model, get_token_meter  # type: ignore[import]
@@ -792,12 +882,16 @@ def _execute_pipeline(
             }
         except Exception:
             usage = {}
-        _db(
-            status="failed",
-            error=str(exc)[:2000],  # truncate for the DB column
-            finished_at=datetime.now(timezone.utc),
-            **usage,
-        )
+        try:
+            _db_sync(
+                status="failed",
+                error=str(exc)[:2000],  # truncate for the DB column
+                finished_at=datetime.now(timezone.utc),
+                **usage,
+            )
+        except Exception:
+            logger.exception("Failed to persist failed status for run %s", run_id)
+        bridge.finalize_failure(str(exc))
 
     finally:
         try:
@@ -873,7 +967,7 @@ async def launch_run(
         if exc is None:
             return
         logger.exception("Pipeline executor for run %s crashed", run_id, exc_info=exc)
-        asyncio.run_coroutine_threadsafe(
+        _schedule_coro(
             _db_update(
                 run_id,
                 status="failed",
@@ -881,6 +975,7 @@ async def launch_run(
                 finished_at=datetime.now(timezone.utc),
             ),
             loop,
+            label=f"executor_crash({run_id})",
         )
         q = _queues.get(run_id)
         if q is not None:

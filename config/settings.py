@@ -56,10 +56,20 @@ elif LLM_PROVIDER == "deepseek":
     REASONING_MODEL = os.getenv("REASONING_MODEL", "deepseek-v4-pro")
     FAST_MODEL = os.getenv("FAST_MODEL", "deepseek-v4-flash")
 else:
+    _DISABLE_DEEPSEEK_DEFAULT = os.getenv("DISABLE_DEEPSEEK", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    _OPENROUTER_FALLBACK_MODEL = (
+        "google/gemma-4-31b-it"
+        if _DISABLE_DEEPSEEK_DEFAULT
+        else "deepseek/deepseek-v4-flash"
+    )
     LLM_BASE_URL = OPENROUTER_BASE_URL
     LLM_API_KEY = OPENROUTER_API_KEY
-    REASONING_MODEL = os.getenv("REASONING_MODEL", "deepseek/deepseek-v4-flash")
-    FAST_MODEL = os.getenv("FAST_MODEL", "deepseek/deepseek-v4-flash")
+    REASONING_MODEL = os.getenv("REASONING_MODEL", _OPENROUTER_FALLBACK_MODEL)
+    FAST_MODEL = os.getenv("FAST_MODEL", _OPENROUTER_FALLBACK_MODEL)
 
 # ── FRED (Federal Reserve Economic Data) ──────────────────────────
 # Free API key from https://fred.stlouisfed.org/docs/api/api_key.html
