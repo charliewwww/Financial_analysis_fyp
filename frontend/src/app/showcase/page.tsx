@@ -123,6 +123,175 @@ const FIVE_YEAR_CYCLE_ROWS: readonly CycleArmRow[] = [
   },
 ];
 
+interface TraceStep {
+  title: Record<ShowcaseLang, string>;
+  detail: Record<ShowcaseLang, string>;
+}
+
+interface AuditedTraceCase {
+  id: string;
+  ticker: string;
+  tabLabel: Record<ShowcaseLang, string>;
+  meta: Record<ShowcaseLang, string>;
+  outcomeBadge: Record<ShowcaseLang, string>;
+  outcomeTone: "positive" | "guarded";
+  sourceFile: string;
+  steps: readonly [TraceStep, TraceStep, TraceStep, TraceStep];
+}
+
+/**
+ * 3 strictly real audited 20d evaluation traces extracted verbatim from
+ * `wave5_track1f_v3val_results.json`, `wave8_track1i_2022_crash_results.json`,
+ * and `grand_60_ticker_5year_master_results.json` (zero fabricated quotes).
+ */
+const AUDITED_TRACE_CASES: readonly AuditedTraceCase[] = [
+  {
+    id: "avgo-us-semi",
+    ticker: "AVGO",
+    tabLabel: {
+      en: "AVGO · US Semi",
+      zh: "AVGO · 美股半導體",
+    },
+    meta: {
+      en: "Broadcom · 2025-11-07 · Track 1F U2 · 15 bps US",
+      zh: "Broadcom · 2025-11-07 · Track 1F U2 · 美股 15 bps 成本",
+    },
+    outcomeBadge: {
+      en: "BUY · +10.39% NetEx",
+      zh: "買入 · +10.39% 淨超額",
+    },
+    outcomeTone: "positive",
+    sourceFile: "wave5_track1f_v3val_results.json",
+    steps: [
+      {
+        title: { en: "1. 4-Desk Signal", zh: "1. 四組分析訊號" },
+        detail: {
+          en: "Supply Chain & Momentum BUY (3/5): +28.0% growth, 41.6% FCF; Value/Risk HOLD.",
+          zh: "供應鏈與動能看漲（3/5）：營收增 +28.0%、自由現金流率 41.6%；價值／風控觀望。",
+        },
+      },
+      {
+        title: { en: "2. Validator v5 Audit", zh: "2. Validator v5 審計" },
+        detail: {
+          en: "4/4 PASSED: 0 discrepancies, 0 real hallucinations vs PIT snapshot.",
+          zh: "4/4 全數通過：對照時間點快照錄得 0 偏差、0 實質數值幻覺。",
+        },
+      },
+      {
+        title: { en: "3. Risk-Overlay Gate", zh: "3. 風控疊層閘門" },
+        detail: {
+          en: "2/3 quorum cleared VIX 19.08 (<20), no CRO veto, 0.375% hurdle.",
+          zh: "2/3 選股共識通過 VIX 19.08（<20）、零 CRO 否決及 0.375% 美股成本門檻。",
+        },
+      },
+      {
+        title: { en: "4. Audited Result", zh: "4. 實證結算結果" },
+        detail: {
+          en: "20d next_open: +11.41% vs SPY +0.87% (+10.39% net excess, 15 bps).",
+          zh: "20 日開市價結算：升 +11.41% 跑贏 SPY +0.87%（扣 15 bps 淨超額 +10.39%）。",
+        },
+      },
+    ],
+  },
+  {
+    id: "0005-hkex-bluechip",
+    ticker: "0005.HK",
+    tabLabel: {
+      en: "0005.HK · HKEX Blue-Chip",
+      zh: "0005.HK · 港股藍籌",
+    },
+    meta: {
+      en: "HSBC Holdings · 2024-11-08 · Track 1F U2 · 40 bps HKEX",
+      zh: "滙豐控股 · 2024-11-08 · Track 1F U2 · 港股 40 bps 成本",
+    },
+    outcomeBadge: {
+      en: "BUY · +7.60% NetEx",
+      zh: "買入 · +7.60% 淨超額",
+    },
+    outcomeTone: "positive",
+    sourceFile: "wave5_track1f_v3val_results.json",
+    steps: [
+      {
+        title: { en: "1. 4-Desk Signal", zh: "1. 四組分析訊號" },
+        detail: {
+          en: "Momentum, Supply Chain & Risk BUY (3/5): +4.4% vs SMA50; Value HOLD.",
+          zh: "動能、供應鏈及風控看漲（3/5）：高於 50 天線 +4.4%；價值觀望。",
+        },
+      },
+      {
+        title: { en: "2. Validator v5 Audit", zh: "2. Validator v5 審計" },
+        detail: {
+          en: "4/4 PASSED: 0 discrepancies, 0 real hallucinations on HKEX snapshot.",
+          zh: "4/4 全數通過：對照港股時間點快照錄得 0 偏差、0 實質數值幻覺。",
+        },
+      },
+      {
+        title: { en: "3. Risk-Overlay Gate", zh: "3. 風控疊層閘門" },
+        detail: {
+          en: "2/3 quorum cleared VIX 14.94, 40 bps (1.00% hurdle), Rule 501 HK$0.05.",
+          zh: "2/3 共識通過 VIX 14.94、40 bps（1.00% 門檻）及 501 規則 HK$0.05 價位。",
+        },
+      },
+      {
+        title: { en: "4. Audited Result", zh: "4. 實證結算結果" },
+        detail: {
+          en: "20d next_open: +5.98% vs 2800.HK -2.02% (+7.60% net excess, 40 bps).",
+          zh: "20 日開市價結算：升 +5.98% 跑贏盈富基金 -2.02%（扣 40 bps 淨超額 +7.60%）。",
+        },
+      },
+    ],
+  },
+  {
+    id: "nflx-high-vix-gate",
+    ticker: "NFLX",
+    tabLabel: {
+      en: "NFLX · High-VIX Gate",
+      zh: "NFLX · 高 VIX 避險閘",
+    },
+    meta: {
+      en: "Netflix · 2022-05-06 · VIX 30.19 · Track 1I Crash",
+      zh: "Netflix · 2022-05-06 · VIX 30.19 · Track 1I 熊市",
+    },
+    outcomeBadge: {
+      en: "NO_EDGE · Dodged -9.10%",
+      zh: "空倉觀望 · 避過 -9.10%",
+    },
+    outcomeTone: "guarded",
+    sourceFile:
+      "wave8_track1i_2022_crash_results.json · grand_60_ticker_5year_master_results.json",
+    steps: [
+      {
+        title: { en: "1. 4-Desk Signal", zh: "1. 四組分析訊號" },
+        detail: {
+          en: "Momentum, Supply Chain & Risk AVOID (-43.9% vs SMA50); Value HOLD.",
+          zh: "動能、供應鏈及風控避開（低於 50 天線 -43.9%）；價值觀望。",
+        },
+      },
+      {
+        title: { en: "2. Validator v5 Audit", zh: "2. Validator v5 審計" },
+        detail: {
+          en: "4/4 PASSED: 0 discrepancies, 0 real hallucinations on 2022 crash snapshot.",
+          zh: "4/4 全數通過：對照 2022 熊市快照錄得 0 偏差、0 實質數值幻覺。",
+        },
+      },
+      {
+        title: { en: "3. Risk-Overlay Gate", zh: "3. 風控疊層閘門" },
+        detail: {
+          en: "GATED NO_EDGE: VIX 30.19 (>=20) needed 3/3 alpha; 2/3 held cash.",
+          zh: "觸發 NO_EDGE：VIX 30.19（>=20）須 3/3 選股一致，僅 2/3 維持空倉。",
+        },
+      },
+      {
+        title: { en: "4. Audited Result", zh: "4. 實證結算結果" },
+        detail: {
+          en: "NFLX +9.69% (Single-LLM -9.10% NetEx). High-VIX n=266: +0.12% vs -8.09% L/S.",
+          zh: "NFLX 反彈 +9.69%（Single-LLM 蝕 -9.10%）；高 VIX n=266 疊層 +0.12% 對比 -8.09%。",
+        },
+      },
+    ],
+  },
+];
+
 interface ArchitectureDecision {
   id: string;
   index: string;
@@ -201,6 +370,12 @@ interface ShowcaseCopy {
   colSharpe: string;
   colBlinding: string;
   cycleCaption: string;
+  traceEyebrow: string;
+  traceHeading: string;
+  traceMeta: string;
+  traceTablistAriaLabel: string;
+  traceSourcePrefix: string;
+  traceExecutionSuffix: string;
   archEyebrow: string;
   archHeading: string;
   audienceEyebrow: string;
@@ -252,6 +427,12 @@ const SHOWCASE_COPY: Record<ShowcaseLang, ShowcaseCopy> = {
     colBlinding: "Blinding (264p)",
     cycleCaption:
       "Alpha-Risk-Overlay v2 is the sole strategy positive across all 5 calendar years (5/5) while passing 264-pair anonymization blinding (p=1.0). Calibrated Quorum failed blinding (p=0.0192), indicating memorization risk.",
+    traceEyebrow: "Pipeline Walkthrough",
+    traceHeading: "Inside One Audited Decision",
+    traceMeta: "3 real ground-truth cells from our 60-stock 5Y audit",
+    traceTablistAriaLabel: "Audited decision trace cases",
+    traceSourcePrefix: "Audited source:",
+    traceExecutionSuffix: "temperature=0.0 · next_open execution",
     archEyebrow: "Empirical Engineering",
     archHeading: "Three Decisions Backed by Controlled Ablations",
     audienceEyebrow: "Built For Discipline",
@@ -284,7 +465,7 @@ const SHOWCASE_COPY: Record<ShowcaseLang, ShowcaseCopy> = {
         body: "sealing every prospective signal before market open.",
       },
       {
-        lead: "9,978 automated CI tests",
+        lead: "10,023 automated CI tests",
         body: "enforcing numeric grounding and security invariants.",
       },
     ],
@@ -324,6 +505,12 @@ const SHOWCASE_COPY: Record<ShowcaseLang, ShowcaseCopy> = {
     colBlinding: "無前視盲測 (264組)",
     cycleCaption:
       "Alpha-Risk-Overlay v2 為唯一於全部 5 個曆年皆錄得正回報（5/5）且通過 264 組去識別無前視偏差盲測（p=1.0）之策略；Calibrated Quorum 未通過盲測（p=0.0192），存在記憶偏差風險。",
+    traceEyebrow: "決策引擎實錄",
+    traceHeading: "拆解單筆實證審計決策",
+    traceMeta: "精選自 60 股 5 年實證庫的 3 宗真實審計個案",
+    traceTablistAriaLabel: "實證審計決策追蹤個案",
+    traceSourcePrefix: "審計來源：",
+    traceExecutionSuffix: "temperature=0.0 · 次日開市價結算",
     archEyebrow: "實證架構工程",
     archHeading: "三項受控消融實驗驗證的核心決策",
     audienceEyebrow: "為紀律研究而建",
@@ -356,7 +543,7 @@ const SHOWCASE_COPY: Record<ShowcaseLang, ShowcaseCopy> = {
         body: "於開市前為每筆前瞻訊號加蓋加密雜湊封存。",
       },
       {
-        lead: "9,978 項自動化 CI 測試",
+        lead: "10,023 項自動化 CI 測試",
         body: "持續強制數值零幻覺校驗與端對端安全防線。",
       },
     ],
@@ -387,6 +574,7 @@ function isNegativeMetric(value: string): boolean {
 
 export default function ShowcasePage() {
   const [lang, setLang] = React.useState<ShowcaseLang>("en");
+  const [activeTraceIdx, setActiveTraceIdx] = React.useState<number>(0);
   const [shareState, setShareState] = React.useState<ShareFeedback>("idle");
   const shareTimerRef = React.useRef<number | null>(null);
 
@@ -413,6 +601,8 @@ export default function ShowcasePage() {
   });
 
   const copy = SHOWCASE_COPY[lang];
+  const activeTraceCase =
+    AUDITED_TRACE_CASES[activeTraceIdx] ?? AUDITED_TRACE_CASES[0];
   const liveProof = proofQuery.data?.available ? proofQuery.data : null;
   const effectiveProof = liveProof ?? AUDITED_60_STOCK_FALLBACK_PROOF;
   const proofSourceLabel = liveProof
@@ -756,6 +946,111 @@ export default function ShowcasePage() {
         <p className="mt-3 text-xs leading-5 text-[var(--al-on-surface-muted)]">
           {copy.cycleCaption}
         </p>
+      </section>
+
+      {/* 3b. Interactive 3-Case "Inside One Audited Decision" Pipeline Trace */}
+      <section
+        data-testid="showcase-engine-trace"
+        aria-labelledby="engine-trace-heading"
+        className="al-print-block min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-5 shadow-[var(--al-shadow-premium)] sm:p-6 dark:bg-[#161e2e] print:p-4 print:shadow-none"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <p className="al-eyebrow" style={{ color: "var(--al-gold)" }}>
+              {copy.traceEyebrow}
+            </p>
+            <h2
+              id="engine-trace-heading"
+              className="mt-1 font-heading text-xl font-extrabold tracking-tight text-[var(--al-on-surface)]"
+            >
+              {copy.traceHeading}
+            </h2>
+          </div>
+          <span className="text-xs text-[var(--al-on-surface-muted)]">
+            {copy.traceMeta}
+          </span>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label={copy.traceTablistAriaLabel}
+          className="mt-4 flex flex-wrap items-center gap-2"
+        >
+          {AUDITED_TRACE_CASES.map((traceCase, idx) => {
+            const isSelected = idx === activeTraceIdx;
+            return (
+              <button
+                key={traceCase.id}
+                id={`showcase-trace-tab-${idx}`}
+                type="button"
+                role="tab"
+                data-testid={`showcase-trace-tab-${idx}`}
+                aria-selected={isSelected}
+                aria-controls="showcase-trace-panel"
+                onClick={() => setActiveTraceIdx(idx)}
+                className={
+                  isSelected
+                    ? "cursor-pointer rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-bold text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "cursor-pointer rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
+                }
+              >
+                {traceCase.tabLabel[lang]}
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          id="showcase-trace-panel"
+          role="tabpanel"
+          data-testid="showcase-trace-panel"
+          aria-labelledby={`showcase-trace-tab-${activeTraceIdx}`}
+          className="mt-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-2.5 dark:bg-[#0f172a]">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="font-mono text-xs font-bold text-[var(--al-on-surface)]">
+                {activeTraceCase.ticker}
+              </span>
+              <span className="text-xs tabular-nums text-[var(--al-on-surface-muted)]">
+                {activeTraceCase.meta[lang]}
+              </span>
+            </div>
+            <span
+              data-testid="showcase-trace-outcome"
+              className={
+                activeTraceCase.outcomeTone === "positive"
+                  ? "inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                  : "inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              }
+            >
+              {activeTraceCase.outcomeBadge[lang]}
+            </span>
+          </div>
+
+          <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 print:gap-2">
+            {activeTraceCase.steps.map((step, stepIdx) => (
+              <li
+                key={`${activeTraceCase.id}-step-${stepIdx}`}
+                data-testid={`showcase-trace-step-${stepIdx}`}
+                className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#0f172a] print:p-2.5"
+              >
+                <p className="font-heading text-xs font-extrabold tracking-tight text-[var(--al-on-surface)]">
+                  {step.title[lang]}
+                </p>
+                <p className="mt-1.5 text-xs leading-5 tabular-nums text-[var(--al-on-surface-muted)]">
+                  {step.detail[lang]}
+                </p>
+              </li>
+            ))}
+          </ol>
+
+          <p className="text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+            {copy.traceSourcePrefix}{" "}
+            <span className="font-mono">{activeTraceCase.sourceFile}</span> ·{" "}
+            {copy.traceExecutionSuffix}
+          </p>
+        </div>
       </section>
 
       {/* 4. 3 Empirical Architecture Decisions (<25 words per card in EN) */}

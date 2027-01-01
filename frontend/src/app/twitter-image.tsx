@@ -25,7 +25,7 @@ const PROOF_PILLS = [
   },
   {
     label: "GROUNDING & QUALITY",
-    value: "0 Hallucinated Claims · 9,978 Tests",
+    value: "0 Real Hallucinations · 10,023 Tests",
   },
 ] as const;
 

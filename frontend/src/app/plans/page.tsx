@@ -129,7 +129,8 @@ const AUDITED_60_STOCK_PROOF_FALLBACK: BacktestProofResponse = {
   ],
 };
 
-const AUDITED_CI_TEST_TOTAL = "9,978";
+const AUDITED_CI_TEST_TOTAL = "10,023";
+const AUDITED_CI_TEST_BREAKDOWN = "716 Core · 847 API · 8,460 UI";
 
 interface ChatGptComparisonRow {
   id: string;
@@ -1240,6 +1241,35 @@ interface ExecutiveBriefInput {
   snapshotDate: string;
 }
 
+interface HkPilotBriefInput {
+  universeStocks: number;
+  yearsCovered: number;
+  totalEvaluations: number;
+  lsReturnPct: string;
+  netExcess1xPct: string;
+  realHallucinations: number;
+  ledgerHeadShort: string;
+  predictionsSealed: number;
+  settlementsChecked: number;
+}
+
+function buildHkPilotBriefMarkdown(input: HkPilotBriefInput): string {
+  const evalsText = input.totalEvaluations.toLocaleString("en-US");
+  return [
+    "MarketPulse — Hong Kong On-Prem Enterprise & Family-Office Pilot Brief",
+    "Scope: 2–4 week scoped HK on-prem pilot (air-gapped Ollama $0.00/board or private VPC / BYO Gemini; zero external egress, MIT zero lock-in).",
+    "5 Audited Reusable Modules:",
+    `1. Numerical Fact Validator v5 — ${input.realHallucinations} real hallucinations across 38,387 verified claims (39 -> 0 hard flags across 5,580 corpus docs).`,
+    "2. Bilingual PIT Hybrid RAG & PageIndex — EN + CJK BM25+/ChromaDB RRF (100% Recall@3) with strict published <= as_of_date temporal isolation.",
+    `3. Multi-Agent Alpha-Risk-Overlay v2 — Role-separated CRO veto & Platt OOS calibration; positive 5/5 calendar years (2022–2026), ${input.lsReturnPct} 20d L/S (${input.netExcess1xPct} 1x NetEx).`,
+    "4. Concurrency-Hardened On-Prem Runner — Verified across 12 concurrent runs (SQLite WAL / PostgreSQL, RFC 8259 finite JSON, $0.00/board Ollama).",
+    `5. Tamper-Evident SHA-256 Decision Audit Ledger — Append-only hash chain (Track 2 head #${input.ledgerHeadShort}, ${input.predictionsSealed} sealed calls).`,
+    `Verification Baseline: ${input.universeStocks} US & HKEX stocks · ${input.yearsCovered}Y (2022–2026) · ${evalsText} real evals · 0 memorization bias (264 pairs, p=1.0) · ${AUDITED_CI_TEST_TOTAL} automated CI tests (${AUDITED_CI_TEST_BREAKDOWN}).`,
+    "Pilot Delivery: Wk 1 Zero-Egress Setup -> Wk 2 Corpus & Validator Calibration -> Wk 3 Shadow Audit & SHA-256 Ledger -> Wk 4 Executive Readout & Source Handoff.",
+    `HK SFC Type 4 Regulatory Boundary: Strictly research-only workflow software — NOT regulated investment advice (Advising on Securities). Pooled 20d net excess is p=0.16 (not statistically significant at p < 0.05; 5d horizon loses after frictions; ${input.settlementsChecked}/${input.predictionsSealed} prospective calls settled).`,
+  ].join("\n");
+}
+
 function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
   const cadenceLabel =
     input.billing === "annual" ? "Annual (Save 20%)" : "Monthly";
@@ -1269,7 +1299,7 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
     `**Snapshot:** ${input.snapshotDate} · **Currency:** ${input.currency} · **Billing:** ${cadenceLabel}`,
     "",
     "## Verified Proof & Live Track Record",
-    `- **Audited 60-Stock, 5-Year Track Record (2022–2026 · 1,538 Real Evals):** Alpha-Risk-Overlay v2 positive in 5/5 calendar years (+33.24% 20d L/S, +0.71% 1x NetEx, 0 blinding bias p=1.0, 0 real hallucinations across 38,387 claims, ${AUDITED_CI_TEST_TOTAL} CI tests). Research proof only — pooled 20d net excess is p=0.16 (not statistically significant at p < 0.05); not SFC Type 4 regulated investment advice.`,
+    `- **Audited 60-Stock, 5-Year Track Record (2022–2026 · 1,538 Real Evals):** Alpha-Risk-Overlay v2 positive in 5/5 calendar years (+33.24% 20d L/S, +0.71% 1x NetEx, 0 blinding bias p=1.0, 0 real hallucinations across 38,387 claims, ${AUDITED_CI_TEST_TOTAL} CI tests: ${AUDITED_CI_TEST_BREAKDOWN}). Research proof only — pooled 20d net excess is p=0.16 (not statistically significant at p < 0.05); not SFC Type 4 regulated investment advice.`,
     `- **Zero-Lookahead 32-Cell US+HKEX Eval:** ${VERIFIED_EVAL_BASELINE.directionalHitPct} directional hit rate (p = 0.0139) · ${VERIFIED_EVAL_BASELINE.lookaheadLeaks} lookahead leaks`,
     `- **Filing Provenance & Compression:** ${VERIFIED_EVAL_BASELINE.citationGroundingPct} PageIndex SEC/HKEX citation grounding · ${VERIFIED_EVAL_BASELINE.compression} research compression`,
     "- **6/6 Complete US + HKEX Flagship `$0.00` Live Proof Record:** `MSFT 92% · LLY 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88% · 1299.HK 82%` — **37/37 (100%) verified claims · 89.0% mean audited evidence · 6/6 coherent Stage-2 Dossiers at `$0.00` marginal API cost**",
@@ -1567,7 +1597,11 @@ export default function PlansPage() {
   const [billing, setBilling] = useState<BillingCycle>("monthly");
   const [proModalOpen, setProModalOpen] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
+  const [pilotCopyState, setPilotCopyState] = useState<
+    "idle" | "copied" | "failed"
+  >("idle");
   const copyBriefTimerRef = useRef<number | null>(null);
+  const copyPilotTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
   const magneticTileProps = useMagneticPointerProps<HTMLDivElement>();
   const magneticTierProps = useMagneticPointerProps<HTMLElement>();
@@ -1579,6 +1613,10 @@ export default function PlansPage() {
       if (copyBriefTimerRef.current !== null) {
         window.clearTimeout(copyBriefTimerRef.current);
         copyBriefTimerRef.current = null;
+      }
+      if (copyPilotTimerRef.current !== null) {
+        window.clearTimeout(copyPilotTimerRef.current);
+        copyPilotTimerRef.current = null;
       }
     };
   }, []);
@@ -1726,6 +1764,41 @@ export default function PlansPage() {
       if (!isMountedRef.current) return;
       setCopiedBrief(false);
       copyBriefTimerRef.current = null;
+    }, 2000);
+  }
+
+  async function handleCopyPilotBrief() {
+    const pilotBrief = buildHkPilotBriefMarkdown({
+      universeStocks: effectiveAuditedProof.universe_stocks,
+      yearsCovered: effectiveAuditedProof.years_covered,
+      totalEvaluations: effectiveAuditedProof.total_evaluations,
+      lsReturnPct: auditedLsPct,
+      netExcess1xPct: auditedNetEx1xPct,
+      realHallucinations: auditedHallucinations,
+      ledgerHeadShort: auditedLedgerHead,
+      predictionsSealed:
+        effectiveAuditedProof.prospective_ledger?.predictions_checked ?? 16,
+      settlementsChecked:
+        effectiveAuditedProof.prospective_ledger?.settlements_checked ?? 0,
+    });
+    if (!pilotBrief) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(pilotBrief);
+    } catch {
+      copied = false;
+    }
+
+    if (!isMountedRef.current) return;
+    setPilotCopyState(copied ? "copied" : "failed");
+    if (copyPilotTimerRef.current !== null) {
+      window.clearTimeout(copyPilotTimerRef.current);
+    }
+    copyPilotTimerRef.current = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      setPilotCopyState("idle");
+      copyPilotTimerRef.current = null;
     }, 2000);
   }
 
@@ -2033,6 +2106,9 @@ export default function PlansPage() {
             <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
               {AUDITED_CI_TEST_TOTAL} CI Tests
             </div>
+            <div className="mt-0.5 text-[11px] leading-4 tabular-nums text-[var(--al-on-surface-muted)]">
+              {AUDITED_CI_TEST_BREAKDOWN}
+            </div>
             <div className="mt-0.5 truncate font-mono text-[11px] leading-4 tabular-nums text-[var(--al-on-surface-muted)]">
               SHA-256 #{auditedLedgerHead}
             </div>
@@ -2285,14 +2361,46 @@ export default function PlansPage() {
               </ul>
             </div>
 
-            <div className="mt-4 border-t border-[var(--al-outline)] pt-3">
+            <div className="mt-4 flex min-w-0 flex-wrap items-center gap-2 border-t border-[var(--al-outline)] pt-3">
               <Link
                 href="/showcase"
-                className="inline-flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-2 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
+                className="inline-flex min-w-0 flex-1 items-center justify-between gap-2 whitespace-nowrap rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-2 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
               >
                 <span>Review Enterprise Proof</span>
                 <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
               </Link>
+
+              <button
+                type="button"
+                data-testid="plans-copy-pilot-brief"
+                onClick={handleCopyPilotBrief}
+                title="Copy concise Hong Kong B2B Enterprise Pilot brief to clipboard"
+                className={cn(
+                  "al-print-hide inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
+                  pilotCopyState === "copied"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : pilotCopyState === "failed"
+                      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-[#2a1218] dark:text-rose-300"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                )}
+              >
+                {pilotCopyState === "copied" ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : pilotCopyState === "failed" ? (
+                  <>
+                    <X className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Copy failed</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Copy HK Pilot Brief</span>
+                  </>
+                )}
+              </button>
             </div>
           </article>
         </div>

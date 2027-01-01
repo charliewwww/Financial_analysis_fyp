@@ -287,7 +287,7 @@ describe("opengraph-image.tsx and twitter-image.tsx social preview cards", () =>
       expect(src).toContain("60 Stocks · 5Y (2022–2026)");
       expect(src).toContain("1,538 Real Evals · 5/5 Yrs Positive");
       expect(src).toContain("0 Memorization (p=1.0)");
-      expect(src).toContain("0 Hallucinated Claims · 9,978 Tests");
+      expect(src).toContain("0 Real Hallucinations · 10,023 Tests");
       expect(src).toContain("Research &amp; Risk Intelligence · Not Investment Advice");
 
       // Satori constraints: zero CSS Grid, zero Tailwind className attributes
@@ -444,7 +444,7 @@ describe("Public /showcase Product & Audited Proof Page", () => {
       "local zero-egress execution or private cloud API keys",
     );
     expect(institutionalCard).toHaveTextContent("SHA-256 tamper-evident ledger");
-    expect(institutionalCard).toHaveTextContent("9,978 automated CI tests");
+    expect(institutionalCard).toHaveTextContent("10,023 automated CI tests");
 
     const footer = screen.getByTestId("showcase-honest-footer");
     expect(footer.tagName).toBe("SECTION");
@@ -539,6 +539,9 @@ describe("Public /showcase Product & Audited Proof Page", () => {
     expect(
       screen.getByTestId("showcase-audience-institutional"),
     ).toHaveTextContent("本地零外洩 Ollama");
+    expect(
+      screen.getByTestId("showcase-audience-institutional"),
+    ).toHaveTextContent("10,023 項自動化 CI 測試");
 
     const disclaimer = screen.getByTestId("showcase-honest-footer");
     expect(disclaimer.tagName).toBe("SECTION");
@@ -628,6 +631,131 @@ describe("Public /showcase Product & Audited Proof Page", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("switches all 3 real audited pipeline trace tabs in EN and 繁中 with <60 words per case and solid-editorial CI Fortress hygiene", () => {
+    vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
+      LIVE_60_STOCK_PROOF,
+    );
+
+    const { container } = renderShowcase();
+
+    const traceSection = screen.getByTestId("showcase-engine-trace");
+    expect(traceSection.className).toContain("al-print-block");
+    expect(traceSection).toHaveTextContent("Inside One Audited Decision");
+
+    // Verify placement cleanly between 5-Year Table and 3 Empirical Decisions cards
+    const cycleSection = screen.getByTestId("showcase-cycle-table-section");
+    const archSection = screen.getByTestId("showcase-architecture-section");
+    expect(
+      cycleSection.compareDocumentPosition(traceSection) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeGreaterThan(0);
+    expect(
+      traceSection.compareDocumentPosition(archSection) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeGreaterThan(0);
+
+    const tab0 = screen.getByTestId("showcase-trace-tab-0");
+    const tab1 = screen.getByTestId("showcase-trace-tab-1");
+    const tab2 = screen.getByTestId("showcase-trace-tab-2");
+    const panel = screen.getByTestId("showcase-trace-panel");
+
+    // Case 0 (default): AVGO US Semiconductor
+    expect(tab0).toHaveAttribute("aria-selected", "true");
+    expect(tab1).toHaveAttribute("aria-selected", "false");
+    expect(tab2).toHaveAttribute("aria-selected", "false");
+    expect(panel).toHaveTextContent("AVGO");
+    expect(panel).toHaveTextContent("1. 4-Desk Signal");
+    expect(panel).toHaveTextContent("2. Validator v5 Audit");
+    expect(panel).toHaveTextContent("3. Risk-Overlay Gate");
+    expect(panel).toHaveTextContent("4. Audited Result");
+    expect(panel).toHaveTextContent("0 real hallucinations");
+    expect(panel).toHaveTextContent("+10.39%");
+    expect(panel).toHaveTextContent("wave5_track1f_v3val_results.json");
+
+    const countActiveStepWords = () => {
+      const steps = [0, 1, 2, 3].map((idx) =>
+        screen.getByTestId(`showcase-trace-step-${idx}`),
+      );
+      return steps
+        .flatMap((el) =>
+          Array.from(el.querySelectorAll("p")).map((p) =>
+            (p.textContent ?? "").trim(),
+          ),
+        )
+        .join(" ")
+        .split(/\s+/)
+        .filter(Boolean).length;
+    };
+    expect(countActiveStepWords()).toBeLessThan(60);
+
+    // Case 1: 0005.HK HSBC Blue-Chip (40 bps HKEX + Rule 501)
+    fireEvent.click(tab1);
+    expect(tab0).toHaveAttribute("aria-selected", "false");
+    expect(tab1).toHaveAttribute("aria-selected", "true");
+    expect(tab2).toHaveAttribute("aria-selected", "false");
+    expect(panel).toHaveTextContent("0005.HK");
+    expect(panel).toHaveTextContent("40 bps");
+    expect(panel).toHaveTextContent("Rule 501");
+    expect(panel).toHaveTextContent("+7.60%");
+    expect(countActiveStepWords()).toBeLessThan(60);
+
+    // Case 2: NFLX High-VIX Crisis Gate (VIX 30.19 + n=266 cohort)
+    fireEvent.click(tab2);
+    expect(tab0).toHaveAttribute("aria-selected", "false");
+    expect(tab1).toHaveAttribute("aria-selected", "false");
+    expect(tab2).toHaveAttribute("aria-selected", "true");
+    expect(panel).toHaveTextContent("NFLX");
+    expect(panel).toHaveTextContent("VIX 30.19");
+    expect(panel).toHaveTextContent("NO_EDGE");
+    expect(panel).toHaveTextContent("-9.10%");
+    expect(panel).toHaveTextContent("n=266");
+    expect(panel).toHaveTextContent("+0.12%");
+    expect(panel).toHaveTextContent("-8.09%");
+    expect(countActiveStepWords()).toBeLessThan(60);
+
+    // Switch to 繁中 (Executive HK Traditional Chinese) and cycle all 3 tabs
+    fireEvent.click(screen.getByTestId("showcase-lang-zh"));
+    expect(traceSection).toHaveTextContent("拆解單筆實證審計決策");
+    expect(panel).toHaveTextContent("1. 四組分析訊號");
+    expect(panel).toHaveTextContent("2. Validator v5 審計");
+    expect(panel).toHaveTextContent("3. 風控疊層閘門");
+    expect(panel).toHaveTextContent("4. 實證結算結果");
+    expect(panel).toHaveTextContent("空倉觀望 · 避過 -9.10%");
+    expect(panel).toHaveTextContent("高 VIX n=266");
+
+    fireEvent.click(tab1);
+    expect(tab1).toHaveAttribute("aria-selected", "true");
+    expect(panel).toHaveTextContent("滙豐控股");
+    expect(panel).toHaveTextContent("501 規則 HK$0.05");
+    expect(panel).toHaveTextContent("盈富基金");
+    expect(panel).toHaveTextContent("+7.60%");
+
+    fireEvent.click(tab0);
+    expect(tab0).toHaveAttribute("aria-selected", "true");
+    expect(panel).toHaveTextContent("美股 15 bps 成本");
+    expect(panel).toHaveTextContent("0 實質數值幻覺");
+    expect(panel).toHaveTextContent("+10.39%");
+
+    // Solid-editorial CI Fortress DOM check across the interactive trace section
+    expect(
+      traceSection.querySelectorAll("a button, button a, a a, button button"),
+    ).toHaveLength(0);
+    for (const el of [
+      traceSection,
+      ...Array.from(traceSection.querySelectorAll<HTMLElement>("*")),
+    ]) {
+      const cls = el.getAttribute("class") ?? "";
+      const style = el.getAttribute("style") ?? "";
+      expect(cls).not.toMatch(AL_GLASS_RE);
+      expect(cls).not.toMatch(BACKDROP_BLUR_RE);
+      expect(cls).not.toMatch(COLOR_MIX_RE);
+      expect(cls).not.toMatch(ANY_ALPHA_UTILITY_RE);
+      expect(style).not.toMatch(COLOR_MIX_RE);
+      expect(style).not.toMatch(RGBA_HSLA_RE);
+    }
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(3);
   });
 });
 

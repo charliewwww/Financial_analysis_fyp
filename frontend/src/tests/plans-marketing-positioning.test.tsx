@@ -220,11 +220,15 @@ describe("PlansPage Commercial Packaging & Audited 60-Stock Proof", () => {
         within(anchor).getByTestId("audited-metric-hallucinations"),
       ).toHaveTextContent("38,387 verified claims");
       expect(within(anchor).getByTestId("audited-metric-ci")).toHaveTextContent(
-        "9,978 CI Tests",
+        "10,023 CI Tests",
+      );
+      expect(within(anchor).getByTestId("audited-metric-ci")).toHaveTextContent(
+        "716 Core · 847 API · 8,460 UI",
       );
       expect(within(anchor).getByTestId("audited-metric-ci")).toHaveTextContent(
         "SHA-256 #52d4a4b7156e",
       );
+      expect(anchor.textContent ?? "").not.toContain("9,978");
 
       const showcaseLink = within(anchor).getByTestId("plans-showcase-link");
       expect(showcaseLink).toHaveAttribute("href", "/showcase");
@@ -497,7 +501,8 @@ describe("PlansPage Commercial Packaging & Audited 60-Stock Proof", () => {
       expect(md).toContain("5/5 calendar years");
       expect(md).toContain("+33.24% 20d L/S");
       expect(md).toContain("p=1.0");
-      expect(md).toContain("9,978 CI tests");
+      expect(md).toContain("10,023 CI tests: 716 Core · 847 API · 8,460 UI");
+      expect(md).not.toContain("9,978");
       expect(md).toContain("p=0.16");
       expect(md).toContain("SFC Type 4");
       expect(md).not.toContain("HK$198");
@@ -583,6 +588,7 @@ describe("PlansPage Commercial Packaging & Audited 60-Stock Proof", () => {
     expect(plansSource).not.toMatch(DOM_HTML_SINK_RE);
     expect(plansSource).not.toMatch(DYNAMIC_EXEC_RE);
     expect(plansSource).not.toMatch(CLEARTEXT_HTTP_RE);
+    expect(plansSource).not.toContain("9,978");
 
     const alphaTokens = Array.from(
       plansSource.matchAll(ANY_ALPHA_UTILITY_GLOBAL_RE),
@@ -697,5 +703,184 @@ describe("PlansPage Commercial Packaging & Audited 60-Stock Proof", () => {
 
     const pageRoot = screen.getByTestId("plans-page-root");
     expect(pageRoot).toHaveClass("pb-24", "print:pb-0");
+  });
+
+  it("13. copies a concise 10–12 line HK B2B Enterprise Pilot brief from Card #3 with 2s solid emerald Copied feedback and unmount timer cleanup", async () => {
+    vi.spyOn(api, "fetchPerformance").mockRejectedValueOnce(new Error("offline"));
+    vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
+      LIVE_60_STOCK_PROOF,
+    );
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { unmount } = renderPlansPage();
+
+      const enterpriseCard = screen.getByTestId("deployment-path-enterprise");
+      const proofLink = within(enterpriseCard).getByRole("link", {
+        name: /Review Enterprise Proof/i,
+      });
+      const pilotBtn = within(enterpriseCard).getByTestId(
+        "plans-copy-pilot-brief",
+      );
+
+      expect(proofLink).toHaveAttribute("href", "/showcase");
+      expect(pilotBtn).toHaveAttribute("type", "button");
+      expect(pilotBtn).toHaveClass("print:hidden");
+      expect(pilotBtn).toHaveTextContent("Copy HK Pilot Brief");
+
+      vi.useFakeTimers();
+
+      await act(async () => {
+        fireEvent.click(pilotBtn);
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const brief = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      const lines = brief.split("\n").filter((line) => line.trim().length > 0);
+      expect(lines.length).toBeGreaterThanOrEqual(10);
+      expect(lines.length).toBeLessThanOrEqual(12);
+
+      // Exact verified Hong Kong B2B Enterprise Pilot specs
+      expect(brief).toContain("2–4 week scoped HK on-prem pilot");
+      expect(brief).toContain("air-gapped Ollama $0.00/board");
+      expect(brief).toContain("private VPC / BYO Gemini");
+      expect(brief).toContain("5 Audited Reusable Modules");
+      expect(brief).toContain("Numerical Fact Validator v5");
+      expect(brief).toContain("0 real hallucinations across 38,387 verified claims");
+      expect(brief).toContain("Bilingual PIT Hybrid RAG");
+      expect(brief).toContain("Multi-Agent Alpha-Risk-Overlay v2");
+      expect(brief).toContain("5/5 calendar years (2022–2026)");
+      expect(brief).toContain("+33.24% 20d L/S");
+      expect(brief).toContain("Concurrency-Hardened On-Prem Runner");
+      expect(brief).toContain("Tamper-Evident SHA-256 Decision Audit Ledger");
+      expect(brief).toContain("#52d4a4b7156e");
+      expect(brief).toContain("60 US & HKEX stocks");
+      expect(brief).toContain("5Y (2022–2026)");
+      expect(brief).toContain("1,538 real evals");
+      expect(brief).toContain("p=1.0");
+      expect(brief).toContain("10,023 automated CI tests");
+      expect(brief).toContain("716 Core · 847 API · 8,460 UI");
+      expect(brief).toContain("HK SFC Type 4");
+      expect(brief).toContain("research-only workflow software");
+      expect(brief).toContain("NOT regulated investment advice");
+      expect(brief).toContain("p=0.16");
+      expect(brief).not.toContain("9,978");
+      expect(brief).not.toMatch(/guarant/i);
+
+      // Solid emerald confirmation state (15-Layer CI Fortress compliant)
+      expect(pilotBtn).toHaveTextContent("Copied");
+      expect(pilotBtn.className).toContain("bg-emerald-50");
+      expect(pilotBtn.className).toContain("dark:bg-[#0d241b]");
+      expect(pilotBtn.className).toContain("text-emerald-800");
+      expect(pilotBtn.className).toContain("dark:text-emerald-300");
+      expect(pilotBtn.className).not.toMatch(AL_GLASS_RE);
+      expect(pilotBtn.className).not.toMatch(BACKDROP_BLUR_RE);
+      expect(pilotBtn.className).not.toMatch(RGBA_HSLA_RE);
+      expect(
+        Array.from(pilotBtn.className.matchAll(ANY_ALPHA_UTILITY_GLOBAL_RE)),
+      ).toEqual([]);
+
+      // Resets cleanly after 2 seconds
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(pilotBtn).toHaveTextContent("Copy HK Pilot Brief");
+
+      // Re-click and unmount mid-timer to verify clean timer disposal
+      await act(async () => {
+        fireEvent.click(pilotBtn);
+      });
+      expect(pilotBtn).toHaveTextContent("Copied");
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("14. shows graceful solid rose Copy failed feedback on Card #3 when clipboard and execCommand both fail, then resets after 2s", async () => {
+    vi.spyOn(api, "fetchPerformance").mockRejectedValueOnce(new Error("offline"));
+    vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
+      LIVE_60_STOCK_PROOF,
+    );
+
+    const writeTextMock = vi
+      .fn()
+      .mockRejectedValue(new Error("Clipboard blocked"));
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const originalExecCommand = document.execCommand;
+    const execCommandMock = vi.fn().mockReturnValue(false);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      writable: true,
+      value: execCommandMock,
+    });
+
+    try {
+      renderPlansPage();
+      const pilotBtn = screen.getByTestId("plans-copy-pilot-brief");
+      expect(pilotBtn).toHaveTextContent("Copy HK Pilot Brief");
+
+      vi.useFakeTimers();
+
+      await act(async () => {
+        fireEvent.click(pilotBtn);
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+
+      // Solid rose failure feedback (zero /NN alpha, zero blur, zero rgba)
+      expect(pilotBtn).toHaveTextContent("Copy failed");
+      expect(pilotBtn.className).toContain("bg-rose-50");
+      expect(pilotBtn.className).toContain("border-rose-300");
+      expect(pilotBtn.className).toContain("text-rose-800");
+      expect(pilotBtn.className).toContain("dark:bg-[#2a1218]");
+      expect(pilotBtn.className).toContain("dark:border-rose-700");
+      expect(pilotBtn.className).toContain("dark:text-rose-300");
+      expect(pilotBtn.className).not.toMatch(AL_GLASS_RE);
+      expect(pilotBtn.className).not.toMatch(BACKDROP_BLUR_RE);
+      expect(pilotBtn.className).not.toMatch(RGBA_HSLA_RE);
+      expect(
+        Array.from(pilotBtn.className.matchAll(ANY_ALPHA_UTILITY_GLOBAL_RE)),
+      ).toEqual([]);
+
+      // Resets cleanly after 2 seconds
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(pilotBtn).toHaveTextContent("Copy HK Pilot Brief");
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+      Object.defineProperty(document, "execCommand", {
+        configurable: true,
+        writable: true,
+        value: originalExecCommand,
+      });
+    }
   });
 });
