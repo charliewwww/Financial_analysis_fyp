@@ -136,6 +136,7 @@ docker compose up --build
 
 - **[B2B Enterprise & On-Prem Capability Brief](docs/B2B_CAPABILITY_BRIEF.md)** — 1-page printable overview of MarketPulse's 5 audited production modules, air-gapped Ollama privacy guarantees, and 2–4 week Hong Kong enterprise pilot structure.
 - **[Printable Bilingual Executive One-Pager (`EN | 繁中`)](docs/executive-one-pager.html)** — Zero-dependency self-contained A4/Letter executive brief ready to open locally and print/save to PDF in English or Hong Kong Traditional Chinese.
+- **[5-Slide Bilingual LinkedIn Document Carousel (`EN | 繁中`)](docs/linkedin-carousel.html)** — Zero-dependency self-contained 4:5 portrait (`1080×1350`) 5-slide visual audit deck ready to toggle `EN | 繁中` and export directly to a 5-page LinkedIn PDF.
 - **[Release Notes (`v2.0.0`) & PR #3 Summary](docs/RELEASE_NOTES_V2.md)** — Ready-to-publish GitHub release notes summarizing the 60-stock 5-year evaluation, 3 causal ablations, `10,023` CI tests, and bilingual showcase upgrades.
 - **[Go-To-Market & Distribution Launch Kit](docs/MARKETING_LAUNCH_KIT.md)** — Ready-to-publish LinkedIn posts (including bilingual HK "上班族" workflow), X thread, Show HN / Reddit technical posts, outreach templates, and personal portfolio playbook.
 - **[Product Demo & HK B2B Call Playbook](docs/DEMO_WALKTHROUGH_SCRIPT.md)** — Click-by-click 90-second video storyboard, 10-minute HK family-office / SME call script, and radically honest answers to the top 6 tough questions.

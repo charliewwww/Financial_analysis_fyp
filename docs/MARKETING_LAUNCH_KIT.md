@@ -111,6 +111,12 @@ MarketPulse 純粹係開源研究同風險管理工程工具（唔構成任何�
 #香港科技 #美股 #港股 #OpenSource #AIEngineering #上班族理財工具 #BuildInPublic
 ```
 
+### LinkedIn 5-Slide Document Carousel (`4:5` Portrait PDF · `EN | 繁中`)
+
+- **Asset:** [`docs/linkedin-carousel.html`](linkedin-carousel.html) — zero-dependency, self-contained 5-slide (`1080×1350`) visual audit deck in both **English** and **Hong Kong Traditional Chinese** (`?lang=zh` or top-bar `EN | 繁中` toggle).
+- **Export Workflow:** Open locally in Chrome/Edge, select `EN` (for Post A / Post B) or `繁中` (for HK Cantonese/bilingual reach), click **Export 5-Slide PDF** (`Print → Save as PDF`, Margins: None, Background graphics: On) to generate an exact 5-page `4:5` PDF, and upload directly as a **LinkedIn Document** post (put the GitHub repo URL in the first comment to avoid reach throttling).
+- **Slide Flow:** Slide 1 Cover Hook (`1,538` evals · `60` stocks · `5` years) → Slide 2 Controlled SEC `8-K` Prose RAG Ablation (`-1.04%` to `-1.25%`) → Slide 3 `264`-Pair Blinding Audit (`p=0.0192` Quorum vs `p=1.0000` Overlay + `NFLX 2022-05-06` `VIX 30.19` gate) → Slide 4 `5/5`-Year L/S Bar Chart (`+33.24%` L/S · `0` real hallucinations) → Slide 5 Honest Caveats (`p=0.16`, `5d` noise, `0/16` settled `#52d4a4b7156e`, HK SFC Type 4 research-only) & MIT / HK On-Prem Pilot CTA.
+
 ---
 
 ## 2. X / Twitter 7-Post Thread

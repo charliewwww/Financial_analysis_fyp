@@ -1,0 +1,1850 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MarketPulse — 5-Slide Audited Research LinkedIn Carousel (4:5 Portrait · EN / 繁中)</title>
+  <style>
+    :root {
+      --obsidian: #0e131b;
+      --obsidian-panel: #151c28;
+      --obsidian-elevated: #1b2434;
+      --obsidian-border: rgba(212, 175, 55, 0.28);
+      --obsidian-hairline: rgba(247, 245, 240, 0.12);
+      --ivory: #f7f5f0;
+      --paper: #ffffff;
+      --surface: #faf8f3;
+      --ink: #14181f;
+      --muted: #4b5568;
+      --hairline: #dfd9cd;
+      --brass: #c9a227;
+      --brass-bright: #d4af37;
+      --brass-deep: #7d5f12;
+      --brass-tint: #fbf6e6;
+      --emerald: #0f6e4a;
+      --emerald-bright: #34d399;
+      --emerald-tint: #eaf7f1;
+      --emerald-border: #9ad3ba;
+      --rose: #a8243b;
+      --rose-bright: #fb7185;
+      --rose-tint: #fdf0f2;
+      --rose-border: #e7a3af;
+      --slate-light: #c5cedd;
+      --slate-muted: #8b97ac;
+      --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang HK", "Microsoft JhengHei", "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "Consolas", "SFMono-Regular", Menlo, Monaco, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html[data-lang="en"] .lang-zh { display: none !important; }
+    html[data-lang="zh"] .lang-en { display: none !important; }
+
+    body {
+      background-color: #1c222d;
+      color: var(--ink);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      padding: 86px 20px 56px;
+    }
+
+    /* Floating Print-Hidden Toolbar (Solid Obsidian) */
+    .toolbar {
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 100;
+      width: min(1080px, calc(100vw - 28px));
+      background-color: #11161f;
+      color: #f7f5f0;
+      border: 1px solid rgba(212, 175, 55, 0.42);
+      border-radius: 12px;
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+    }
+
+    .toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--slate-light);
+    }
+
+    .toolbar-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: #f7f5f0;
+      font-weight: 700;
+    }
+
+    .toolbar-dot {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background-color: #0e131b;
+      border: 1.5px solid var(--brass-bright);
+      color: var(--brass-bright);
+      font-size: 11px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .slide-counter {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background-color: #1a2230;
+      border: 1px solid rgba(212, 175, 55, 0.35);
+      color: var(--brass-bright);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 5px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .toolbar-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .nav-pill {
+      border: 1px solid rgba(247, 245, 240, 0.16);
+      background-color: #1a2230;
+      color: var(--slate-light);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+
+    .nav-pill[aria-current="true"] {
+      background-color: var(--brass-bright);
+      border-color: var(--brass-bright);
+      color: #0e131b;
+    }
+
+    .toolbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .lang-group {
+      display: inline-flex;
+      border: 1px solid rgba(247, 245, 240, 0.22);
+      border-radius: 8px;
+      overflow: hidden;
+      background-color: #1a2230;
+    }
+
+    .lang-btn {
+      border: 0;
+      background-color: transparent;
+      color: var(--slate-light);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+
+    .lang-btn[aria-pressed="true"] {
+      background-color: var(--brass-bright);
+      color: #0e131b;
+    }
+
+    .action-btn {
+      border: 1px solid var(--brass-bright);
+      background-color: var(--brass-bright);
+      color: #0e131b;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 800;
+      padding: 6px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .action-link {
+      border: 1px solid rgba(247, 245, 240, 0.22);
+      background-color: #1a2230;
+      color: #f7f5f0;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 11px;
+      border-radius: 8px;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    /* Slide Deck Container */
+    .deck {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 32px;
+    }
+
+    /* Exact 4:5 Portrait LinkedIn Carousel Slide: 1080 x 1350 px */
+    .slide {
+      width: 1080px;
+      height: 1350px;
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 58px 66px 52px;
+      border-radius: 14px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      break-after: page;
+      page-break-after: always;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .slide:last-child {
+      break-after: auto;
+      page-break-after: auto;
+    }
+
+    .slide--dark {
+      background-color: var(--obsidian);
+      background-image:
+        radial-gradient(circle at 88% 12%, rgba(212, 175, 55, 0.14) 0%, rgba(14, 19, 27, 0) 44%),
+        radial-gradient(circle at 12% 88%, rgba(201, 162, 39, 0.09) 0%, rgba(14, 19, 27, 0) 42%);
+      color: #f7f5f0;
+      border-top: 8px solid var(--brass-bright);
+    }
+
+    .slide--ivory {
+      background-color: var(--ivory);
+      color: var(--ink);
+      border-top: 8px solid var(--brass);
+    }
+
+    /* Shared Slide Chrome */
+    .slide-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 22px;
+      border-bottom: 1.5px solid var(--hairline);
+    }
+
+    .slide--dark .slide-top {
+      border-bottom-color: var(--obsidian-hairline);
+    }
+
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .monogram {
+      width: 48px;
+      height: 48px;
+      border-radius: 11px;
+      background-color: #0e131b;
+      border: 2.5px solid var(--brass-bright);
+      color: var(--brass-bright);
+      font-weight: 800;
+      font-size: 19px;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .eyebrow {
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: 0.11em;
+      text-transform: uppercase;
+      color: var(--brass-deep);
+    }
+
+    .slide--dark .eyebrow {
+      color: var(--brass-bright);
+    }
+
+    .slide-num-pill {
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 800;
+      padding: 7px 16px;
+      border-radius: 999px;
+      background-color: var(--brass-tint);
+      border: 1.5px solid var(--brass);
+      color: var(--brass-deep);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .slide--dark .slide-num-pill {
+      background-color: rgba(212, 175, 55, 0.14);
+      border-color: rgba(212, 175, 55, 0.55);
+      color: var(--brass-bright);
+    }
+
+    .slide-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 28px 0 24px;
+      gap: 24px;
+      min-height: 0;
+    }
+
+    .slide-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-top: 20px;
+      border-top: 1.5px solid var(--hairline);
+      font-size: 17px;
+      color: var(--muted);
+    }
+
+    .slide--dark .slide-footer {
+      border-top-color: var(--obsidian-hairline);
+      color: var(--slate-muted);
+    }
+
+    .swipe-pill {
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--brass-deep);
+      background-color: var(--brass-tint);
+      border: 1.5px solid var(--brass);
+      border-radius: 999px;
+      padding: 6px 16px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .slide--dark .swipe-pill {
+      color: #0e131b;
+      background-color: var(--brass-bright);
+      border-color: var(--brass-bright);
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Typography */
+    .hero-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      align-self: flex-start;
+      background-color: rgba(212, 175, 55, 0.14);
+      border: 1.5px solid rgba(212, 175, 55, 0.5);
+      color: var(--brass-bright);
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 9px 18px;
+      border-radius: 999px;
+    }
+
+    .cover-title {
+      font-size: 58px;
+      font-weight: 800;
+      line-height: 1.13;
+      letter-spacing: -0.025em;
+      color: #f7f5f0;
+    }
+
+    html[data-lang="zh"] .cover-title {
+      font-size: 49px;
+      line-height: 1.24;
+      letter-spacing: -0.01em;
+    }
+
+    .cover-title .accent {
+      color: var(--brass-bright);
+      display: block;
+      margin-top: 10px;
+    }
+
+    .cover-subtitle {
+      font-size: 24px;
+      font-weight: 600;
+      color: var(--slate-light);
+      line-height: 1.4;
+      border-left: 4px solid var(--brass-bright);
+      padding-left: 18px;
+    }
+
+    .slide-title {
+      font-size: 44px;
+      font-weight: 800;
+      line-height: 1.16;
+      letter-spacing: -0.025em;
+      color: var(--ink);
+    }
+
+    html[data-lang="zh"] .slide-title {
+      font-size: 42px;
+      line-height: 1.24;
+      letter-spacing: -0.01em;
+    }
+
+    .slide--dark .slide-title {
+      color: #f7f5f0;
+      font-size: 52px;
+    }
+
+    html[data-lang="zh"] .slide--dark .slide-title {
+      font-size: 50px;
+    }
+
+    .slide-title .hl-rose { color: var(--rose); }
+    .slide-title .hl-emerald { color: var(--emerald); }
+    .slide-title .hl-brass { color: var(--brass-deep); }
+    .slide--dark .slide-title .hl-brass { color: var(--brass-bright); }
+
+    .slide-lead {
+      font-size: 21px;
+      line-height: 1.42;
+      color: var(--muted);
+    }
+
+    .slide--dark .slide-lead {
+      color: var(--slate-light);
+      font-size: 23px;
+    }
+
+    /* Slide 1 Specifics */
+    .cover-kpis {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+    }
+
+    .cover-kpi {
+      background-color: var(--obsidian-panel);
+      border: 1.5px solid var(--obsidian-border);
+      border-radius: 14px;
+      padding: 20px 18px;
+    }
+
+    .cover-kpi-val {
+      font-size: 32px;
+      font-weight: 800;
+      color: var(--brass-bright);
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+    }
+
+    .cover-kpi-lbl {
+      font-size: 16.5px;
+      font-weight: 700;
+      color: #f7f5f0;
+      margin-top: 8px;
+      line-height: 1.25;
+    }
+
+    .cover-kpi-sub {
+      font-size: 15.5px;
+      color: var(--slate-muted);
+      margin-top: 4px;
+      line-height: 1.3;
+    }
+
+    .cover-roadmap {
+      background-color: var(--obsidian-panel);
+      border: 1.5px solid var(--obsidian-hairline);
+      border-radius: 16px;
+      padding: 22px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .roadmap-item {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 21px;
+      line-height: 1.32;
+      color: #eef1f6;
+    }
+
+    .roadmap-num {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 800;
+      color: #0e131b;
+      background-color: var(--brass-bright);
+      border-radius: 8px;
+      width: 38px;
+      height: 34px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .roadmap-item strong {
+      color: var(--brass-bright);
+    }
+
+    /* Ivory Cards & Charts (Slides 2–4) */
+    .chart-card {
+      background-color: var(--paper);
+      border: 1.5px solid var(--hairline);
+      border-radius: 16px;
+      padding: 24px 28px 20px;
+    }
+
+    .chart-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+
+    .chart-title {
+      font-size: 19px;
+      font-weight: 800;
+      color: var(--ink);
+      letter-spacing: 0.01em;
+    }
+
+    .chart-badge {
+      font-size: 15.5px;
+      font-weight: 800;
+      padding: 5px 12px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .badge-rose {
+      background-color: var(--rose-tint);
+      color: var(--rose);
+      border: 1.5px solid var(--rose-border);
+    }
+
+    .badge-emerald {
+      background-color: var(--emerald-tint);
+      color: var(--emerald);
+      border: 1.5px solid var(--emerald-border);
+    }
+
+    .badge-brass {
+      background-color: var(--brass-tint);
+      color: var(--brass-deep);
+      border: 1.5px solid var(--brass);
+    }
+
+    .svg-frame {
+      width: 100%;
+      display: block;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+
+    .insight-card {
+      background-color: var(--paper);
+      border: 1.5px solid var(--hairline);
+      border-radius: 14px;
+      padding: 22px 24px;
+    }
+
+    .insight-card--rose {
+      border-left: 6px solid var(--rose);
+    }
+
+    .insight-card--emerald {
+      border-left: 6px solid var(--emerald);
+    }
+
+    .insight-card--brass {
+      border-left: 6px solid var(--brass);
+    }
+
+    .insight-card--dark {
+      background-color: var(--obsidian);
+      border-color: var(--obsidian);
+      color: #f7f5f0;
+    }
+
+    .insight-kicker {
+      font-size: 15.5px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
+
+    .kicker-rose { color: var(--rose); }
+    .kicker-emerald { color: var(--emerald); }
+    .kicker-brass { color: var(--brass-deep); }
+    .insight-card--dark .kicker-brass { color: var(--brass-bright); }
+
+    .insight-title {
+      font-size: 22px;
+      font-weight: 800;
+      line-height: 1.25;
+      margin-bottom: 8px;
+      color: var(--ink);
+    }
+
+    .insight-card--dark .insight-title {
+      color: #f7f5f0;
+    }
+
+    .insight-body {
+      font-size: 18.5px;
+      line-height: 1.42;
+      color: var(--muted);
+    }
+
+    .insight-card--dark .insight-body {
+      color: var(--slate-light);
+    }
+
+    .insight-body strong {
+      color: var(--ink);
+    }
+
+    .insight-card--dark .insight-body strong {
+      color: var(--brass-bright);
+    }
+
+    /* Slide 3 Blinding Compare Cards */
+    .audit-card {
+      background-color: var(--paper);
+      border: 2px solid var(--hairline);
+      border-radius: 16px;
+      padding: 24px 26px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .audit-card--flag {
+      border-color: var(--rose-border);
+      border-top: 6px solid var(--rose);
+    }
+
+    .audit-card--pass {
+      border-color: var(--emerald-border);
+      border-top: 6px solid var(--emerald);
+    }
+
+    .audit-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .audit-name {
+      font-size: 24px;
+      font-weight: 800;
+      color: var(--ink);
+      line-height: 1.2;
+    }
+
+    .audit-sub {
+      font-size: 17px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .audit-stat-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 14px;
+      border-top: 1.5px solid var(--hairline);
+      font-size: 17.5px;
+      font-weight: 700;
+    }
+
+    .case-banner {
+      background-color: var(--obsidian);
+      color: #f7f5f0;
+      border-radius: 16px;
+      border-left: 7px solid var(--brass-bright);
+      padding: 24px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .case-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .case-eyebrow {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--brass-bright);
+    }
+
+    .case-badge {
+      background-color: rgba(52, 211, 153, 0.16);
+      border: 1.5px solid rgba(52, 211, 153, 0.55);
+      color: var(--emerald-bright);
+      font-size: 16px;
+      font-weight: 800;
+      padding: 5px 14px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .case-steps {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    .case-step {
+      background-color: var(--obsidian-panel);
+      border: 1px solid var(--obsidian-hairline);
+      border-radius: 12px;
+      padding: 15px 16px;
+    }
+
+    .case-step-lbl {
+      font-size: 15px;
+      font-weight: 800;
+      color: var(--brass-bright);
+      margin-bottom: 5px;
+    }
+
+    .case-step-txt {
+      font-size: 17px;
+      line-height: 1.38;
+      color: #e6ebf2;
+    }
+
+    /* Slide 4 Legend & Stats */
+    .legend-row {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      flex-wrap: wrap;
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .swatch {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      display: inline-block;
+    }
+
+    .swatch-brass { background-color: var(--brass); }
+    .swatch-slate { background-color: #94a3b8; }
+    .swatch-rose { background-color: var(--rose); }
+
+    /* Slide 5 Caveats & CTA */
+    .caveat-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+    }
+
+    .caveat-card {
+      background-color: var(--obsidian-panel);
+      border: 1.5px solid rgba(251, 113, 133, 0.32);
+      border-left: 5px solid var(--rose-bright);
+      border-radius: 14px;
+      padding: 20px 22px;
+    }
+
+    .caveat-card--amber {
+      border-color: rgba(212, 175, 55, 0.36);
+      border-left-color: var(--brass-bright);
+    }
+
+    .caveat-title {
+      font-size: 21px;
+      font-weight: 800;
+      color: #f7f5f0;
+      margin-bottom: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .caveat-tag {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 800;
+      color: var(--rose-bright);
+      white-space: nowrap;
+    }
+
+    .caveat-card--amber .caveat-tag {
+      color: var(--brass-bright);
+    }
+
+    .caveat-body {
+      font-size: 17.5px;
+      line-height: 1.4;
+      color: var(--slate-light);
+    }
+
+    .cta-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 18px;
+    }
+
+    .cta-box {
+      background-color: var(--obsidian-elevated);
+      border: 2px solid var(--brass-bright);
+      border-radius: 16px;
+      padding: 22px 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .cta-box--pilot {
+      border-color: rgba(212, 175, 55, 0.42);
+      background-color: var(--obsidian-panel);
+    }
+
+    .cta-kicker {
+      font-size: 15.5px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--brass-bright);
+    }
+
+    .cta-heading {
+      font-size: 24px;
+      font-weight: 800;
+      color: #f7f5f0;
+      line-height: 1.24;
+    }
+
+    .cta-desc {
+      font-size: 17.5px;
+      line-height: 1.4;
+      color: var(--slate-light);
+    }
+
+    .repo-pill {
+      display: inline-block;
+      background-color: #0e131b;
+      border: 1.5px solid var(--brass-bright);
+      color: var(--brass-bright);
+      font-family: var(--font-mono);
+      font-size: 17.5px;
+      font-weight: 700;
+      padding: 10px 16px;
+      border-radius: 10px;
+      letter-spacing: -0.01em;
+    }
+
+    /* Responsive Screen Preview Scaling (Never affects print) */
+    @media screen and (max-width: 1130px) {
+      body {
+        padding: 124px 10px 40px;
+      }
+      .deck {
+        align-items: flex-start;
+        overflow-x: auto;
+      }
+    }
+
+    /* Exact 5-Page 4:5 Portrait LinkedIn PDF Export */
+    @page {
+      size: 1080px 1350px;
+      margin: 0;
+    }
+
+    @media print {
+      html,
+      body {
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 1080px !important;
+        background-color: transparent !important;
+      }
+      .toolbar {
+        display: none !important;
+      }
+      .deck {
+        display: block !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        gap: 0 !important;
+      }
+      .slide {
+        width: 1080px !important;
+        height: 1350px !important;
+        margin: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        overflow: hidden !important;
+        break-after: page;
+        page-break-after: always;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .slide:last-child {
+        break-after: auto !important;
+        page-break-after: auto !important;
+      }
+      .slide,
+      .slide * {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Floating Print-Hidden Toolbar -->
+  <div class="toolbar" role="region" aria-label="Carousel export and language controls">
+    <div class="toolbar-left">
+      <span class="toolbar-brand">
+        <span class="toolbar-dot" aria-hidden="true">MP</span>
+        <span class="lang-en">LinkedIn Carousel (4:5 · 1080×1350)</span>
+        <span class="lang-zh">LinkedIn 輪播簡報（4:5 · 1080×1350）</span>
+      </span>
+      <span class="slide-counter" id="slide-counter" aria-live="polite">Slide 1 / 5</span>
+      <div class="toolbar-nav" role="group" aria-label="Jump to slide">
+        <button type="button" class="nav-pill" data-slide="1" aria-current="true">1</button>
+        <button type="button" class="nav-pill" data-slide="2" aria-current="false">2</button>
+        <button type="button" class="nav-pill" data-slide="3" aria-current="false">3</button>
+        <button type="button" class="nav-pill" data-slide="4" aria-current="false">4</button>
+        <button type="button" class="nav-pill" data-slide="5" aria-current="false">5</button>
+      </div>
+    </div>
+    <div class="toolbar-actions">
+      <div class="lang-group" role="group" aria-label="Language toggle">
+        <button type="button" id="btn-en" class="lang-btn" aria-pressed="true">EN</button>
+        <button type="button" id="btn-zh" class="lang-btn" aria-pressed="false">繁中</button>
+      </div>
+      <button type="button" id="btn-print" class="action-btn">
+        <span class="lang-en">Export 5-Slide PDF</span>
+        <span class="lang-zh">匯出 5 頁 PDF</span>
+      </button>
+      <a class="action-link" href="https://github.com/charliewwww/Financial_analysis_fyp" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+  </div>
+
+  <main class="deck">
+    <!-- =========================================================
+         SLIDE 1: COVER HOOK (DARK OBSIDIAN)
+    ========================================================== -->
+    <article class="slide slide--dark" id="slide-1" data-slide-index="1" aria-label="Slide 1 of 5: Cover Hook">
+      <header class="slide-top">
+        <div class="brand-lockup">
+          <div class="monogram" aria-hidden="true">MP</div>
+          <div>
+            <div class="eyebrow">
+              <span class="lang-en">MarketPulse · Open-Source Financial AI Audit</span>
+              <span class="lang-zh">MarketPulse · 開源金融 AI 實證審計</span>
+            </div>
+          </div>
+        </div>
+        <div class="slide-num-pill">01 / 05</div>
+      </header>
+
+      <div class="slide-body">
+        <div class="hero-tag">
+          <span class="lang-en">Zero Lookahead · 60 Disjoint Stocks · 2022–2026</span>
+          <span class="lang-zh">零前視偏差 · 60 隻獨立美港股 · 2022–2026</span>
+        </div>
+
+        <h1 class="cover-title">
+          <span class="lang-en">
+            We Ran 1,538 Real Stock Evals Across 60 US &amp; HKEX Stocks &amp; 5 Years (2022–2026).
+            <span class="accent">3 Things Surprised Us.</span>
+          </span>
+          <span class="lang-zh">
+            橫跨 5 年（2022–2026）及 60 隻美港股，<br />我們跑了 1,538 次實盤規則評估。
+            <span class="accent">3 個發現出乎意料。</span>
+          </span>
+        </h1>
+
+        <p class="cover-subtitle">
+          <span class="lang-en">MarketPulse Engineering Audit · Zero Lookahead · 10,023+ CI Tests</span>
+          <span class="lang-zh">MarketPulse 工程實證審計 · 零前視偏差 · 10,023+ 項 CI 自動化測試</span>
+        </p>
+
+        <div class="cover-kpis">
+          <div class="cover-kpi">
+            <div class="cover-kpi-val num">60</div>
+            <div class="cover-kpi-lbl">
+              <span class="lang-en">Disjoint Stocks</span>
+              <span class="lang-zh">獨立覆蓋股票</span>
+            </div>
+            <div class="cover-kpi-sub">
+              <span class="lang-en">30 US + 30 HKEX · 0 overlap</span>
+              <span class="lang-zh">30 美股 + 30 港股 · 零重疊</span>
+            </div>
+          </div>
+          <div class="cover-kpi">
+            <div class="cover-kpi-val num">1,538</div>
+            <div class="cover-kpi-lbl">
+              <span class="lang-en">Real LLM Evals</span>
+              <span class="lang-zh">真實模型評估</span>
+            </div>
+            <div class="cover-kpi-sub">
+              <span class="lang-en">2022 Crash → 2026 Rotation</span>
+              <span class="lang-zh">2022 熊市 → 2026 輪動</span>
+            </div>
+          </div>
+          <div class="cover-kpi">
+            <div class="cover-kpi-val num">264</div>
+            <div class="cover-kpi-lbl">
+              <span class="lang-en">Blinded 20d Pairs</span>
+              <span class="lang-zh">20 日去識別盲測</span>
+            </div>
+            <div class="cover-kpi-sub">
+              <span class="lang-en">--anonymize leak check</span>
+              <span class="lang-zh">隱去代號防記憶核查</span>
+            </div>
+          </div>
+          <div class="cover-kpi">
+            <div class="cover-kpi-val num">0</div>
+            <div class="cover-kpi-lbl">
+              <span class="lang-en">Real Hallucinations</span>
+              <span class="lang-zh">實質數值幻覺</span>
+            </div>
+            <div class="cover-kpi-sub">
+              <span class="lang-en">38,387 verified claims</span>
+              <span class="lang-zh">核對 38,387 項數據</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="cover-roadmap">
+          <div class="roadmap-item">
+            <span class="roadmap-num">01</span>
+            <span class="lang-en"><strong>Naive RAG backfired:</strong> Raw SEC 8-K prose cut 20d net excess by <strong>-1.04% to -1.25%</strong>.</span>
+            <span class="lang-zh"><strong>原始 RAG 反拖累：</strong>注入 SEC 8-K 管理層文本令 20 日淨超額反跌 <strong>-1.04% 至 -1.25%</strong>。</span>
+          </div>
+          <div class="roadmap-item">
+            <span class="roadmap-num">02</span>
+            <span class="lang-en"><strong>Blinding caught memorization:</strong> Quorum flagged (<strong>p=0.0192</strong>); Role-Separated Overlay passed (<strong>p=1.0000</strong>).</span>
+            <span class="lang-zh"><strong>盲測揭發記憶偏差：</strong>多數表決被標記（<strong>p=0.0192</strong>）；職責分離疊層零偏差（<strong>p=1.0000</strong>）。</span>
+          </div>
+          <div class="roadmap-item">
+            <span class="roadmap-num">03</span>
+            <span class="lang-en"><strong>Full-cycle resilience:</strong> Only 1 arm stayed positive in <strong>5/5 years</strong> (<strong>+33.24% L/S</strong>) — plus honest caveats.</span>
+            <span class="lang-zh"><strong>跨週期韌性：</strong>唯一連續 <strong>5/5 年</strong>正回報架構（<strong>+33.24% 多空</strong>）——附完整誠實限制。</span>
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-footer">
+        <span class="mono">
+          <span class="lang-en">next_open · 15/40 bps · B=10,000 Bootstrap · Research-Only (MIT)</span>
+          <span class="lang-zh">次日開市結算 · 15/40 基點成本 · B=10,000 自助檢定 · 僅供研究（MIT）</span>
+        </span>
+        <span class="swipe-pill">
+          <span class="lang-en">Swipe for Data →</span>
+          <span class="lang-zh">向右滑看實證 →</span>
+        </span>
+      </footer>
+    </article>
+
+    <!-- =========================================================
+         SLIDE 2: FINDING #1 — WHY NAIVE RAG HURT (MUSEUM IVORY)
+    ========================================================== -->
+    <article class="slide slide--ivory" id="slide-2" data-slide-index="2" aria-label="Slide 2 of 5: Why Naive RAG Hurt">
+      <header class="slide-top">
+        <div class="eyebrow">
+          <span class="lang-en">Finding 01 · Controlled 60-Pair US Causal Ablation</span>
+          <span class="lang-zh">發現 01 · 60 對美股受控因果消融實驗</span>
+        </div>
+        <div class="slide-num-pill">02 / 05</div>
+      </header>
+
+      <div class="slide-body">
+        <div>
+          <h2 class="slide-title">
+            <span class="lang-en">Dumping Raw SEC 8-K Prose Into RAG Hurt 20d Net Excess Return by <span class="hl-rose">-1.04% to -1.25%</span>.</span>
+            <span class="lang-zh">將原始 SEC 8-K 公告文本直接灌入 RAG，令 20 日淨超額回報反跌 <span class="hl-rose">-1.04% 至 -1.25%</span>。</span>
+          </h2>
+          <p class="slide-lead" style="margin-top: 14px;">
+            <span class="lang-en">Across <strong>60 matched US post-earnings cells</strong> (AMZN, AVGO, CVX, GOOGL, JPM · 2024–2026) with identical prices, technicals, macro &amp; structured XBRL — only toggling raw 8-K/10-Q prose ON vs OFF.</span>
+            <span class="lang-zh">在 <strong>60 對完全配對美股業績後樣本</strong>（AMZN、AVGO、CVX、GOOGL、JPM · 2024–2026）中，鎖定相同股價、技術指標、宏觀及結構化 XBRL 數據——僅開關原始 8-K/10-Q 文本。</span>
+          </p>
+        </div>
+
+        <!-- Inline Crisp SVG Bar Chart: Excerpts ON minus OFF (20d ITT Net Excess) -->
+        <div class="chart-card">
+          <div class="chart-header">
+            <div class="chart-title">
+              <span class="lang-en">20d ITT Δ Net Excess (Raw 8-K Prose ON minus OFF · 60 Paired US Cells)</span>
+              <span class="lang-zh">20 日意圖處理淨超額差值（注入 8-K 文本減去關閉 · 60 對配對美股）</span>
+            </div>
+            <span class="chart-badge badge-rose">
+              <span class="lang-en">95% CI &lt; 0 on Baseline &amp; Quorum</span>
+              <span class="lang-zh">基線及表決 95% 信賴區間全負</span>
+            </span>
+          </div>
+
+          <svg class="svg-frame" viewBox="0 0 892 346" role="img" aria-label="20d ITT net excess change when adding raw SEC 8-K prose: Baseline -1.25%, Quorum -1.04%, Single-LLM -0.55%, Alpha-Risk-Overlay -0.19%">
+            <!-- Background Plot Grid (x=280 is -1.50%, x=680 is 0.00%, scale = 266.67 px per 1.00%) -->
+            <rect x="260" y="14" width="430" height="278" rx="8" fill="#faf8f3" stroke="#e5dfd3" stroke-width="1" />
+            <!-- Vertical Gridlines: -1.5%, -1.0%, -0.5%, 0.0% -->
+            <line x1="280" y1="14" x2="280" y2="292" stroke="#e5dfd3" stroke-width="1" stroke-dasharray="4 4" />
+            <line x1="413" y1="14" x2="413" y2="292" stroke="#e5dfd3" stroke-width="1" stroke-dasharray="4 4" />
+            <line x1="547" y1="14" x2="547" y2="292" stroke="#e5dfd3" stroke-width="1" stroke-dasharray="4 4" />
+            <line x1="680" y1="14" x2="680" y2="292" stroke="#14181f" stroke-width="2" />
+
+            <!-- Axis Labels -->
+            <text x="280" y="318" text-anchor="middle" fill="#4b5568" font-size="16" font-family="Consolas, monospace" font-weight="700">-1.50%</text>
+            <text x="413" y="318" text-anchor="middle" fill="#4b5568" font-size="16" font-family="Consolas, monospace" font-weight="700">-1.00%</text>
+            <text x="547" y="318" text-anchor="middle" fill="#4b5568" font-size="16" font-family="Consolas, monospace" font-weight="700">-0.50%</text>
+            <text x="680" y="318" text-anchor="middle" fill="#14181f" font-size="16" font-family="Consolas, monospace" font-weight="800">0.00%</text>
+
+            <!-- Row 1: Full-Desk Baseline (-1.25%, width = 333.3 -> x=346.7) -->
+            <g class="lang-en">
+              <text x="12" y="54" fill="#14181f" font-size="20" font-weight="800">Full-Desk Baseline</text>
+              <text x="12" y="77" fill="#a8243b" font-size="15.5" font-weight="700">95% CI [-2.63%, -0.16%] &lt; 0</text>
+            </g>
+            <g class="lang-zh">
+              <text x="12" y="54" fill="#14181f" font-size="20" font-weight="800">四席基線（Baseline）</text>
+              <text x="12" y="77" fill="#a8243b" font-size="15.5" font-weight="700">95% CI [-2.63%, -0.16%] &lt; 0</text>
+            </g>
+            <rect x="347" y="35" width="333" height="40" rx="7" fill="#a8243b" />
+            <text x="702" y="54" fill="#a8243b" font-size="22" font-family="Consolas, monospace" font-weight="800">-1.25%</text>
+            <text x="702" y="76" fill="#4b5568" font-size="15.5" font-family="Consolas, monospace" font-weight="700">Δ L/S -11.00%</text>
+
+            <!-- Row 2: Calibrated Quorum (-1.04%, width = 277.3 -> x=402.7) -->
+            <g class="lang-en">
+              <text x="12" y="124" fill="#14181f" font-size="20" font-weight="800">Calibrated Quorum</text>
+              <text x="12" y="147" fill="#a8243b" font-size="15.5" font-weight="700">95% CI [-2.00%, -0.15%] &lt; 0</text>
+            </g>
+            <g class="lang-zh">
+              <text x="12" y="124" fill="#14181f" font-size="20" font-weight="800">校準表決（Quorum）</text>
+              <text x="12" y="147" fill="#a8243b" font-size="15.5" font-weight="700">95% CI [-2.00%, -0.15%] &lt; 0</text>
+            </g>
+            <rect x="403" y="105" width="277" height="40" rx="7" fill="#c2334c" />
+            <text x="702" y="124" fill="#a8243b" font-size="22" font-family="Consolas, monospace" font-weight="800">-1.04%</text>
+            <text x="702" y="146" fill="#4b5568" font-size="15.5" font-family="Consolas, monospace" font-weight="700">Δ L/S -14.03%</text>
+
+            <!-- Row 3: Single-LLM (-0.55%, width = 146.7 -> x=533.3) -->
+            <g class="lang-en">
+              <text x="12" y="194" fill="#14181f" font-size="20" font-weight="700">Single-LLM Prompt</text>
+              <text x="12" y="217" fill="#4b5568" font-size="15.5">95% CI [-1.08%, +0.08%]</text>
+            </g>
+            <g class="lang-zh">
+              <text x="12" y="194" fill="#14181f" font-size="20" font-weight="700">單一模型（Single-LLM）</text>
+              <text x="12" y="217" fill="#4b5568" font-size="15.5">95% CI [-1.08%, +0.08%]</text>
+            </g>
+            <rect x="533" y="175" width="147" height="40" rx="7" fill="#94a3b8" />
+            <text x="702" y="194" fill="#4b5568" font-size="22" font-family="Consolas, monospace" font-weight="800">-0.55%</text>
+            <text x="702" y="216" fill="#4b5568" font-size="15.5" font-family="Consolas, monospace" font-weight="700">Δ L/S  -7.32%</text>
+
+            <!-- Row 4: Alpha-Risk-Overlay (-0.19%, width = 50.7 -> x=629.3) -->
+            <g class="lang-en">
+              <text x="12" y="262" fill="#0f6e4a" font-size="20" font-weight="800">Alpha-Risk-Overlay v2</text>
+              <text x="12" y="285" fill="#0f6e4a" font-size="15.5" font-weight="700">&gt;90% damage buffered by gates</text>
+            </g>
+            <g class="lang-zh">
+              <text x="12" y="262" fill="#0f6e4a" font-size="20" font-weight="800">風控疊層（Overlay v2）</text>
+              <text x="12" y="285" fill="#0f6e4a" font-size="15.5" font-weight="700">閘門過濾逾 90% 文本雜訊衝擊</text>
+            </g>
+            <rect x="629" y="243" width="51" height="40" rx="7" fill="#c9a227" />
+            <text x="702" y="262" fill="#7d5f12" font-size="22" font-family="Consolas, monospace" font-weight="800">-0.19%</text>
+            <text x="702" y="284" fill="#0f6e4a" font-size="15.5" font-family="Consolas, monospace" font-weight="700">Δ L/S  -0.86%</text>
+
+            <!-- Caption Note -->
+            <g class="lang-en">
+              <text x="12" y="340" fill="#4b5568" font-size="15.5" font-weight="600">Quorum 20d L/S flipped from +9.82% (Structured XBRL Only) down to -4.21% (with Raw 8-K Prose).</text>
+            </g>
+            <g class="lang-zh">
+              <text x="12" y="340" fill="#4b5568" font-size="15.5" font-weight="600">校準表決 20 日多空由純結構化 XBRL 的 +9.82% 暴跌至注入 8-K 文本後的 -4.21%。</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="two-col">
+          <div class="insight-card insight-card--rose">
+            <div class="insight-kicker kicker-rose">
+              <span class="lang-en">Why Narrative Dilution Failed</span>
+              <span class="lang-zh">為何文本稀釋拖累判斷</span>
+            </div>
+            <div class="insight-title">
+              <span class="lang-en">Upbeat Prose = Priced-In Over-Trading</span>
+              <span class="lang-zh">樂觀公關語氣誘發追高過度交易</span>
+            </div>
+            <p class="insight-body">
+              <span class="lang-en">Earnings 8-K text celebrates past beats already priced in. Injecting prose inflated 20d BUY calls across <strong>every desk</strong> (Supply Chain 28→39, Value 15→24, Risk 15→21) and cut all 4 specialists' L/S.</span>
+              <span class="lang-zh">業績 8-K 充滿已反映於股價的正面措辭，注入文本後<strong>四個分析席位全線膨脹買入訊號</strong>（供應鏈 28→39、價值 15→24、風控 15→21），四組多空表現全面下滑。</span>
+            </p>
+          </div>
+
+          <div class="insight-card insight-card--emerald">
+            <div class="insight-kicker kicker-emerald">
+              <span class="lang-en">Production Architecture Fix</span>
+              <span class="lang-zh">生產系統架構修正</span>
+            </div>
+            <div class="insight-title">
+              <span class="lang-en">Structured Point-in-Time Metrics Won</span>
+              <span class="lang-zh">結構化時點指標完勝原始文本</span>
+            </div>
+            <p class="insight-body">
+              <span class="lang-en">Default locked to <strong>structured XBRL</strong> (<span class="mono">filed &lt;= cutoff</span>) + technicals + macro (<span class="mono">include_filing_excerpts=False</span>). Standalone Value OFF hit <strong>66.7%</strong> (+1.79% NetEx, +7.92% L/S).</span>
+              <span class="lang-zh">生產預設鎖定<strong>結構化 XBRL</strong>（<span class="mono">filed &lt;= cutoff</span>）+ 技術面 + 宏觀（<span class="mono">include_filing_excerpts=False</span>）。關閉文本後價值席勝率達 <strong>66.7%</strong>（淨超額 +1.79%）。</span>
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-footer">
+        <span class="mono">
+          <span class="lang-en">Source: wave5_sec_excerpts_causal_ablation_report.md · 15 bps US 1x</span>
+          <span class="lang-zh">來源：wave5_sec_excerpts_causal_ablation_report.md · 美股 15 基點成本</span>
+        </span>
+        <span class="swipe-pill">
+          <span class="lang-en">Next: Blinding Audit →</span>
+          <span class="lang-zh">下頁：盲測審計 →</span>
+        </span>
+      </footer>
+    </article>
+
+    <!-- =========================================================
+         SLIDE 3: FINDING #2 — BLINDING EXPOSED MEMORIZATION (MUSEUM IVORY)
+    ========================================================== -->
+    <article class="slide slide--ivory" id="slide-3" data-slide-index="3" aria-label="Slide 3 of 5: Blinding Audit">
+      <header class="slide-top">
+        <div class="eyebrow">
+          <span class="lang-en">Finding 02 · 264-Pair Contamination Blinding &amp; Crisis Gate</span>
+          <span class="lang-zh">發現 02 · 264 對去識別防記憶盲測及熊市避險閘</span>
+        </div>
+        <div class="slide-num-pill">03 / 05</div>
+      </header>
+
+      <div class="slide-body">
+        <div>
+          <h2 class="slide-title">
+            <span class="lang-en">Our Multi-Agent Quorum Scored +27.64% L/S — Until <span class="hl-rose">264-Pair Blinding Caught Memorization (p=0.0192)</span>.</span>
+            <span class="lang-zh">多代理表決錄得 +27.64% 多空回報——直至 <span class="hl-rose">264 對盲測揭發模型記憶偏差（p=0.0192）</span>。</span>
+          </h2>
+          <p class="slide-lead" style="margin-top: 12px;">
+            <span class="lang-en">Using <span class="mono">--anonymize</span> stripped tickers, company names &amp; calendar dates across all 60 stocks &amp; 5 years to test whether LLM hit rates relied on parametric memory.</span>
+            <span class="lang-zh">以 <span class="mono">--anonymize</span> 徹底隱去股票代號、公司名稱及日期，橫跨 60 股 5 年檢驗模型究竟靠基本面推論，抑或靠訓練記憶作答。</span>
+          </p>
+        </div>
+
+        <!-- Side-by-Side Comparison Cards with Crisp Inline SVG Bars -->
+        <div class="two-col">
+          <!-- Quorum FLAGGED -->
+          <div class="audit-card audit-card--flag">
+            <div class="audit-head">
+              <div>
+                <div class="audit-name">
+                  <span class="lang-en">Calibrated Quorum</span>
+                  <span class="lang-zh">校準多數表決（Quorum）</span>
+                </div>
+                <div class="audit-sub">
+                  <span class="lang-en">Shared voting · +27.64% L/S (4/5 yrs)</span>
+                  <span class="lang-zh">混合表決 · +27.64% 多空（4/5 年正）</span>
+                </div>
+              </div>
+              <span class="chart-badge badge-rose">
+                <span class="lang-en">FLAGGED</span>
+                <span class="lang-zh">記憶風險</span>
+              </span>
+            </div>
+
+            <svg class="svg-frame" viewBox="0 0 400 156" role="img" aria-label="Calibrated Quorum hit rate dropped from 46.6% unblinded to 39.8% blinded, p=0.0192">
+              <!-- Unblinded bar: 46.6% of 60% max scale (280px) = 217px -->
+              <g class="lang-en"><text x="0" y="24" fill="#4b5568" font-size="16" font-weight="700">Unblinded (Named Ticker)</text></g>
+              <g class="lang-zh"><text x="0" y="24" fill="#4b5568" font-size="16" font-weight="700">非盲測（顯示股票名稱）</text></g>
+              <rect x="0" y="34" width="320" height="32" rx="6" fill="#f3f0e8" />
+              <rect x="0" y="34" width="248" height="32" rx="6" fill="#94a3b8" />
+              <text x="332" y="57" fill="#14181f" font-size="21" font-family="Consolas, monospace" font-weight="800">46.6%</text>
+
+              <!-- Blinded bar: 39.8% -> 212px -->
+              <g class="lang-en"><text x="0" y="96" fill="#a8243b" font-size="16" font-weight="800">Blinded (--anonymize)</text></g>
+              <g class="lang-zh"><text x="0" y="96" fill="#a8243b" font-size="16" font-weight="800">去識別盲測（--anonymize）</text></g>
+              <rect x="0" y="106" width="320" height="32" rx="6" fill="#fdf0f2" />
+              <rect x="0" y="106" width="212" height="32" rx="6" fill="#a8243b" />
+              <text x="332" y="129" fill="#a8243b" font-size="21" font-family="Consolas, monospace" font-weight="800">39.8%</text>
+            </svg>
+
+            <div class="audit-stat-row">
+              <span class="mono" style="color: #a8243b;">Δ -6.8% · McNemar 15/4</span>
+              <span class="mono" style="color: #a8243b;">p = 0.0192</span>
+            </div>
+          </div>
+
+          <!-- Alpha-Risk-Overlay PASSED -->
+          <div class="audit-card audit-card--pass">
+            <div class="audit-head">
+              <div>
+                <div class="audit-name">
+                  <span class="lang-en">Alpha-Risk-Overlay v2</span>
+                  <span class="lang-zh">職責分離風控疊層 v2</span>
+                </div>
+                <div class="audit-sub">
+                  <span class="lang-en">Role-separated CRO · +33.24% L/S</span>
+                  <span class="lang-zh">方向與風控分離 · +33.24% 多空</span>
+                </div>
+              </div>
+              <span class="chart-badge badge-emerald">
+                <span class="lang-en">0 BIAS · PASS</span>
+                <span class="lang-zh">零偏差通過</span>
+              </span>
+            </div>
+
+            <svg class="svg-frame" viewBox="0 0 400 156" role="img" aria-label="Alpha-Risk-Overlay v2 hit rate held steady at 50.0% unblinded vs 51.9% blinded, p=1.0000">
+              <!-- Unblinded bar: 50.0% -> 267px -->
+              <g class="lang-en"><text x="0" y="24" fill="#4b5568" font-size="16" font-weight="700">Unblinded (Named Ticker)</text></g>
+              <g class="lang-zh"><text x="0" y="24" fill="#4b5568" font-size="16" font-weight="700">非盲測（顯示股票名稱）</text></g>
+              <rect x="0" y="34" width="320" height="32" rx="6" fill="#f3f0e8" />
+              <rect x="0" y="34" width="267" height="32" rx="6" fill="#c9a227" />
+              <text x="332" y="57" fill="#14181f" font-size="21" font-family="Consolas, monospace" font-weight="800">50.0%</text>
+
+              <!-- Blinded bar: 51.9% -> 277px -->
+              <g class="lang-en"><text x="0" y="96" fill="#0f6e4a" font-size="16" font-weight="800">Blinded (--anonymize)</text></g>
+              <g class="lang-zh"><text x="0" y="96" fill="#0f6e4a" font-size="16" font-weight="800">去識別盲測（--anonymize）</text></g>
+              <rect x="0" y="106" width="320" height="32" rx="6" fill="#eaf7f1" />
+              <rect x="0" y="106" width="277" height="32" rx="6" fill="#0f6e4a" />
+              <text x="332" y="129" fill="#0f6e4a" font-size="21" font-family="Consolas, monospace" font-weight="800">51.9%</text>
+            </svg>
+
+            <div class="audit-stat-row">
+              <span class="mono" style="color: #0f6e4a;">
+                <span class="lang-en">0 Memorization Bias (0/1)</span>
+                <span class="lang-zh">零記憶偏差（McNemar 0/1）</span>
+              </span>
+              <span class="mono" style="color: #0f6e4a;">p = 1.0000</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Real Crisis Case Study: NFLX 2022-05-06 -->
+        <div class="case-banner">
+          <div class="case-top">
+            <div class="case-eyebrow">
+              <span class="lang-en">Real Audited Trade · NFLX 2022-05-06 · VIX 30.19 (Track 1I Crash)</span>
+              <span class="lang-zh">真實熊市風控案例 · NFLX 2022-05-06 · VIX 30.19（Track 1I 崩盤）</span>
+            </div>
+            <span class="case-badge">
+              <span class="lang-en">NO_EDGE · Dodged -9.10% NetEx</span>
+              <span class="lang-zh">觸發空倉 · 避過 -9.10% 淨超額虧損</span>
+            </span>
+          </div>
+
+          <div class="case-steps">
+            <div class="case-step">
+              <div class="case-step-lbl">
+                <span class="lang-en">1. Desk Signal Split</span>
+                <span class="lang-zh">1. 四席訊號分歧</span>
+              </div>
+              <div class="case-step-txt">
+                <span class="lang-en">Momentum, Supply Chain &amp; Risk voted AVOID (-43.9% vs SMA50), while Value held HOLD.</span>
+                <span class="lang-zh">動能、供應鏈及風控看淡（低於 50 天線 -43.9%），但價值席維持觀望。</span>
+              </div>
+            </div>
+            <div class="case-step">
+              <div class="case-step-lbl">
+                <span class="lang-en">2. High-VIX Gate Fired</span>
+                <span class="lang-zh">2. 高 VIX 閘門攔截</span>
+              </div>
+              <div class="case-step-txt">
+                <span class="lang-en">At <strong>VIX 30.19 (&gt;=20)</strong>, Overlay required unanimous 3/3 Alpha consensus; 2/3 stayed in cash.</span>
+                <span class="lang-zh">處於 <strong>VIX 30.19（&gt;=20）</strong>恐慌期須 3/3 選股一致，僅得 2/3 即強制空倉觀望。</span>
+              </div>
+            </div>
+            <div class="case-step">
+              <div class="case-step-lbl">
+                <span class="lang-en">3. 20d Audited Result</span>
+                <span class="lang-zh">3. 20 日實盤結算</span>
+              </div>
+              <div class="case-step-txt">
+                <span class="lang-en">NFLX squeezed <strong>+9.69%</strong> — Single-LLM ate <strong>-9.10% NetEx</strong>. High-VIX n=266: +0.12% vs -8.09% L/S.</span>
+                <span class="lang-zh">NFLX 急彈 <strong>+9.69%</strong>——單一模型蝕 <strong>-9.10% 淨超額</strong>。高 VIX 266 宗疊層 +0.12% 對比 -8.09%。</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-footer">
+        <span class="mono">
+          <span class="lang-en">Source: grand_60_ticker_5year_master_results.json · 264 matched 20d pairs</span>
+          <span class="lang-zh">來源：grand_60_ticker_5year_master_results.json · 264 對 20 日盲測</span>
+        </span>
+        <span class="swipe-pill">
+          <span class="lang-en">Next: 5-Year Chart →</span>
+          <span class="lang-zh">下頁：五年實證圖 →</span>
+        </span>
+      </footer>
+    </article>
+
+    <!-- =========================================================
+         SLIDE 4: FINDING #3 — 5/5 CALENDAR YEARS POSITIVE (MUSEUM IVORY)
+    ========================================================== -->
+    <article class="slide slide--ivory" id="slide-4" data-slide-index="4" aria-label="Slide 4 of 5: 5-Year Consistency">
+      <header class="slide-top">
+        <div class="eyebrow">
+          <span class="lang-en">Finding 03 · 5-Year Full-Cycle Track Record (N=840 · 20d Horizon)</span>
+          <span class="lang-zh">發現 03 · 橫跨五年完整牛熊週期實證（N=840 · 20 日週期）</span>
+        </div>
+        <div class="slide-num-pill">04 / 05</div>
+      </header>
+
+      <div class="slide-body">
+        <div>
+          <h2 class="slide-title">
+            <span class="lang-en">2022 Crash to 2026 Rotation: <span class="hl-brass">+33.24% L/S (+0.71 Sharpe)</span> — Only Arm Positive in All 5 Years.</span>
+            <span class="lang-zh">2022 崩盤至 2026 輪動：<span class="hl-brass">+33.24% 多空（+0.71 夏普）</span>——唯一連續 5 年正回報策略。</span>
+          </h2>
+        </div>
+
+        <!-- Inline Crisp SVG 5-Year Annual L/S Bar Chart -->
+        <div class="chart-card">
+          <div class="chart-header">
+            <div class="chart-title">
+              <span class="lang-en">Annual 20d L/S Return by Regime (2022–2026 · 60 Stocks)</span>
+              <span class="lang-zh">各曆年 20 日多空回報對比（2022–2026 · 60 隻美港股）</span>
+            </div>
+            <span class="chart-badge badge-emerald">
+              <span class="lang-en">5 / 5 Years Positive</span>
+              <span class="lang-zh">5 / 5 曆年全正</span>
+            </span>
+          </div>
+
+          <div class="legend-row" style="margin-bottom: 14px;">
+            <span class="legend-item">
+              <span class="swatch swatch-brass"></span>
+              <span class="lang-en">Alpha-Risk-Overlay v2: <strong>+33.24% L/S (+0.71 Sh) · 5/5 yrs</strong></span>
+              <span class="lang-zh">風控疊層 Overlay v2：<strong>+33.24% 多空（+0.71 夏普）· 5/5 年正</strong></span>
+            </span>
+            <span class="legend-item">
+              <span class="swatch swatch-slate"></span>
+              <span class="lang-en">Single-LLM: <strong>+14.66% L/S (+0.30 Sh) · 3/5 yrs</strong></span>
+              <span class="lang-zh">單一模型 Single-LLM：<strong>+14.66% 多空（+0.30 夏普）· 3/5 年正</strong></span>
+            </span>
+          </div>
+
+          <svg class="svg-frame" viewBox="0 0 892 380" role="img" aria-label="5-year annual 20d L/S bar chart comparing Alpha-Risk-Overlay v2 (+3.57%, +0.51%, +10.36%, +10.69%, +4.78%) vs Single-LLM (-5.15%, -5.02%, +4.21%, +10.90%, +10.14%)">
+            <!-- Plot area: y=26 (+13%) to y=316 (-7.7%); zero line at y=208; scale = 14px per 1% -->
+            <rect x="64" y="18" width="816" height="296" rx="8" fill="#faf8f3" stroke="#e5dfd3" stroke-width="1" />
+
+            <!-- Horizontal gridlines: +10% (y=68), +5% (y=138), 0% (y=208), -5% (y=278) -->
+            <line x1="64" y1="68" x2="880" y2="68" stroke="#e5dfd3" stroke-width="1" stroke-dasharray="4 4" />
+            <line x1="64" y1="138" x2="880" y2="138" stroke="#e5dfd3" stroke-width="1" stroke-dasharray="4 4" />
+            <line x1="64" y1="208" x2="880" y2="208" stroke="#14181f" stroke-width="2" />
+            <line x1="64" y1="278" x2="880" y2="278" stroke="#e5dfd3" stroke-width="1" stroke-dasharray="4 4" />
+
+            <!-- Y-Axis Ticks -->
+            <text x="54" y="73" text-anchor="end" fill="#4b5568" font-size="15" font-family="Consolas, monospace" font-weight="700">+10%</text>
+            <text x="54" y="143" text-anchor="end" fill="#4b5568" font-size="15" font-family="Consolas, monospace" font-weight="700">+5%</text>
+            <text x="54" y="213" text-anchor="end" fill="#14181f" font-size="15" font-family="Consolas, monospace" font-weight="800">0%</text>
+            <text x="54" y="283" text-anchor="end" fill="#4b5568" font-size="15" font-family="Consolas, monospace" font-weight="700">-5%</text>
+
+            <!-- 2022 Crash (Center x=148; bars w=48, gap=14 -> left 93..141, right 155..203) -->
+            <rect x="93" y="158" width="48" height="50" rx="6" fill="#c9a227" />
+            <text x="115" y="148" text-anchor="middle" fill="#7d5f12" font-size="15" font-family="Consolas, monospace" font-weight="800">+3.57%</text>
+            <rect x="155" y="208" width="48" height="72" rx="6" fill="#c2334c" />
+            <text x="181" y="300" text-anchor="middle" fill="#a8243b" font-size="15" font-family="Consolas, monospace" font-weight="800">-5.15%</text>
+            <g class="lang-en">
+              <text x="148" y="344" text-anchor="middle" fill="#14181f" font-size="19" font-weight="800">2022</text>
+              <text x="148" y="366" text-anchor="middle" fill="#4b5568" font-size="15">Global Crash</text>
+            </g>
+            <g class="lang-zh">
+              <text x="148" y="344" text-anchor="middle" fill="#14181f" font-size="19" font-weight="800">2022</text>
+              <text x="148" y="366" text-anchor="middle" fill="#4b5568" font-size="15">環球熊市</text>
+            </g>
+
+            <!-- 2023 Bear (Center x=309; left 254..302, right 316..364) -->
+            <rect x="254" y="199" width="48" height="9" rx="3" fill="#0f6e4a" />
+            <text x="276" y="189" text-anchor="middle" fill="#0f6e4a" font-size="15" font-family="Consolas, monospace" font-weight="800">+0.51%</text>
+            <rect x="316" y="208" width="48" height="70" rx="6" fill="#c2334c" />
+            <text x="342" y="298" text-anchor="middle" fill="#a8243b" font-size="15" font-family="Consolas, monospace" font-weight="800">-5.02%</text>
+            <g class="lang-en">
+              <text x="309" y="344" text-anchor="middle" fill="#14181f" font-size="19" font-weight="800">2023</text>
+              <text x="309" y="366" text-anchor="middle" fill="#0f6e4a" font-size="14.5" font-weight="700">Sole + Arm</text>
+            </g>
+            <g class="lang-zh">
+              <text x="309" y="344" text-anchor="middle" fill="#14181f" font-size="19" font-weight="800">2023</text>
+              <text x="309" y="366" text-anchor="middle" fill="#0f6e4a" font-size="14.5" font-weight="700">唯一正回報</text>
+            </g>
+
+            <!-- 2024 AI Bull (Center x=470; left 415..463, right 477..525) -->
+            <rect x="415" y="63" width="48" height="145" rx="6" fill="#c9a227" />
+            <text x="437" y="53" text-anchor="middle" fill="#7d5f12" font-size="15" font-family="Consolas, monospace" font-weight="800">+10.36%</text>
+            <rect x="477" y="149" width="48" height="59" rx="6" fill="#94a3b8" />
+            <text x="503" y="139" text-anchor="middle" fill="#4b5568" font-size="15" font-family="Consolas, monospace" font-weight="700">+4.21%</text>
+            <g class="lang-en">
+              <text x="470" y="344" text-anchor="middle" fill="#14181f" font-size="19" font-weight="800">2024</text>
+              <text x="470" y="366" text-anchor="middle" fill="#4b5568" font-size="15">AI Bull</text>
+            </g>
+            <g class="lang-zh">
+              <text x="470" y="344" text-anchor="middle" fill="#14181f" font-size="19" font-weight="800">2024</text>
+              <text x="470" y="366" text-anchor="middle" fill="#4b5568" font-size="15">AI 牛市</text>
+            </g>
+
+            <!-- 2025 Tariff Vol (Center x=631; left 576..624, right 638..686; labels at 593 & 669 -> 76px center-to-center!) -->
+            <rect x="576" y="58" width="48" height="150" rx="6" fill="#c9a227" />
+            <text x="593" y="47" text-anchor="middle" fill="#7d5f12" font-size="15" font-family="Consolas, monospace" font-weight="800">+10.69%</text>
+            <rect x="638" y="55" width="48" height="153" rx="6" fill="#94a3b8" />
+            <text x="669" y="47" text-anchor="middle" fill="#4b5568" font-size="15" font-family="Consolas, monospace" font-weight="700">+10.90%</text>
+            <g class="lang-en">
+              <text x="631" y="344" text-anchor="middle" fill="#14181f" font-size="19" font-weight="800">2025</text>
+              <text x="631" y="366" text-anchor="middle" fill="#4b5568" font-size="15">Tariff Vol</text>
+            </g>
+            <g class="lang-zh">
+              <text x="631" y="344" text-anchor="middle" fill="#14181f" font-size="19" font-weight="800">2025</text>
+              <text x="631" y="366" text-anchor="middle" fill="#4b5568" font-size="15">關稅波動</text>
+            </g>
+
+            <!-- 2026 Rotation (Center x=792; left 737..785, right 799..847) -->
+            <rect x="737" y="141" width="48" height="67" rx="6" fill="#c9a227" />
+            <text x="759" y="131" text-anchor="middle" fill="#7d5f12" font-size="15" font-family="Consolas, monospace" font-weight="800">+4.78%</text>
+            <rect x="799" y="66" width="48" height="142" rx="6" fill="#94a3b8" />
+            <text x="825" y="56" text-anchor="middle" fill="#4b5568" font-size="15" font-family="Consolas, monospace" font-weight="700">+10.14%</text>
+            <g class="lang-en">
+              <text x="792" y="344" text-anchor="middle" fill="#14181f" font-size="19" font-weight="800">2026</text>
+              <text x="792" y="366" text-anchor="middle" fill="#4b5568" font-size="15">Rotation</text>
+            </g>
+            <g class="lang-zh">
+              <text x="792" y="344" text-anchor="middle" fill="#14181f" font-size="19" font-weight="800">2026</text>
+              <text x="792" y="366" text-anchor="middle" fill="#4b5568" font-size="15">板塊輪動</text>
+            </g>
+          </svg>
+        </div>
+
+        <!-- Bottom Dual Proof Cards -->
+        <div class="two-col">
+          <div class="insight-card insight-card--dark">
+            <div class="insight-kicker kicker-brass">
+              <span class="lang-en">Pure Pre-Registered Holdout (Zero Tuning)</span>
+              <span class="lang-zh">純預註冊零調參樣本外實證</span>
+            </div>
+            <div class="insight-title">
+              <span class="lang-en">+26.46% L/S · 4.28% Max DD</span>
+              <span class="lang-zh">+26.46% 多空 · 最大回撤僅 4.28%</span>
+            </div>
+            <p class="insight-body">
+              <span class="lang-en">Across <strong>N=440</strong> zero-tuning cells (40 unseen stocks, all 5 years): <strong>+1.35%</strong> 1x / <strong>+1.10%</strong> 2x NetEx, +0.74 Sharpe, passes 1x LOTO (+0.20%).</span>
+              <span class="lang-zh">橫跨 <strong>N=440</strong> 零調參評估（40 隻全新股票、完整五年）：1x 淨超額 <strong>+1.35%</strong> / 2x <strong>+1.10%</strong>，夏普 +0.74，通過 1x 剔除頭號股考驗（+0.20%）。</span>
+            </p>
+          </div>
+
+          <div class="insight-card insight-card--emerald">
+            <div class="insight-kicker kicker-emerald">
+              <span class="lang-en">Deterministic Numerical Validator v5</span>
+              <span class="lang-zh">確定性零幻覺數值驗證器 v5</span>
+            </div>
+            <div class="insight-title">
+              <span class="lang-en">0 Real Hallucinations / 38,387 Claims</span>
+              <span class="lang-zh">核對 38,387 項數據 · 零實質幻覺</span>
+            </div>
+            <p class="insight-body">
+              <span class="lang-en">Cross-checks every price, margin &amp; EPS against frozen snapshots before UI display (<strong>39 → 0</strong> hard flags across 5,580 docs; Platt OOS cut ECE <strong>76%–90%</strong>).</span>
+              <span class="lang-zh">輸出前強制對照凍結數據快照核查每個股價、利潤率與 EPS（5,580 份文檔硬標記 <strong>39 → 0</strong>；樣本外 Platt 校準降誤差 <strong>76%–90%</strong>）。</span>
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-footer">
+        <span class="mono">
+          <span class="lang-en">Grand N=840 · 420 US + 420 HKEX · 15/40 bps · Benchmark B&amp;H +94.56% L/O</span>
+          <span class="lang-zh">全庫 N=840 · 420 美股 + 420 港股 · 15/40 基點 · 基準買入持有 +94.56%</span>
+        </span>
+        <span class="swipe-pill">
+          <span class="lang-en">Final: Honest Caveats →</span>
+          <span class="lang-zh">尾頁：誠實限制與開源 →</span>
+        </span>
+      </footer>
+    </article>
+
+    <!-- =========================================================
+         SLIDE 5: HONEST CAVEATS & OPEN-SOURCE / HK ON-PREM CTA (DARK OBSIDIAN)
+    ========================================================== -->
+    <article class="slide slide--dark" id="slide-5" data-slide-index="5" aria-label="Slide 5 of 5: Honest Caveats and CTA">
+      <header class="slide-top">
+        <div class="brand-lockup">
+          <div class="monogram" aria-hidden="true">MP</div>
+          <div>
+            <div class="eyebrow">
+              <span class="lang-en">Transparency First · Open-Source &amp; On-Prem</span>
+              <span class="lang-zh">透明界線 · 開源及香港本地化部署</span>
+            </div>
+          </div>
+        </div>
+        <div class="slide-num-pill">05 / 05</div>
+      </header>
+
+      <div class="slide-body">
+        <div>
+          <h2 class="slide-title">
+            <span class="lang-en">Radical Honesty <span class="hl-brass">Over Hype</span>.</span>
+            <span class="lang-zh">寧講真話，<span class="hl-brass">絕不吹捧</span>。</span>
+          </h2>
+          <p class="slide-lead" style="margin-top: 10px;">
+            <span class="lang-en">What our 5-year audit does <strong>not</strong> claim — published right beside the code.</span>
+            <span class="lang-zh">這份五年實證審計<strong>沒有</strong>聲稱的事情——與開源程式碼一併公開。</span>
+          </p>
+        </div>
+
+        <!-- 4 Explicit Honest Caveats -->
+        <div class="caveat-grid">
+          <div class="caveat-card">
+            <div class="caveat-title">
+              <span class="lang-en">Not Statistically Significant</span>
+              <span class="lang-zh">未達統計顯著水平</span>
+              <span class="caveat-tag">p = 0.16</span>
+            </div>
+            <p class="caveat-body">
+              <span class="lang-en">Pooled 20d Overlay net excess (+0.71% 1x) sits at L1 p=0.1585 / L2 p=0.1560 — <strong>not p &lt; 0.05</strong>. Compelling research evidence, not proven alpha.</span>
+              <span class="lang-zh">20 日風控疊層綜合淨超額（+0.71% 1x）檢定為 L1 p=0.1585 / L2 p=0.1560，<strong>未達 p &lt; 0.05</strong>；屬研究證據而非必賺保證。</span>
+            </p>
+          </div>
+
+          <div class="caveat-card">
+            <div class="caveat-title">
+              <span class="lang-en">5d Horizon Fails Frictions</span>
+              <span class="lang-zh">5 日短線全線不敵成本</span>
+              <span class="caveat-tag">15/40 bps</span>
+            </div>
+            <p class="caveat-body">
+              <span class="lang-en">All 4 LLM arms lost money on 5d after realistic 15 bps US / 40 bps HKEX round-trip costs (-0.21% to -0.50% NetEx). <strong>Do not trade 5d.</strong></span>
+              <span class="lang-zh">計入 15 基點美股 / 40 基點港股雙邊成本後，全部四個模型 5 日淨超額皆負（-0.21% 至 -0.50%）。<strong>切勿用於 5 日短炒。</strong></span>
+            </p>
+          </div>
+
+          <div class="caveat-card caveat-card--amber">
+            <div class="caveat-title">
+              <span class="lang-en">Unsettled SHA-256 Ledger</span>
+              <span class="lang-zh">前瞻防篡改帳本待結算</span>
+              <span class="caveat-tag">0 / 16</span>
+            </div>
+            <p class="caveat-body">
+              <span class="lang-en">Track 2 Week 1 SHA-256 ledger (<span class="mono">#52d4a4b7156e</span>) has <strong>0/16 settled</strong> calls; live sign-off needs &gt;=30 cohorts. (HKEX flips -0.26% ex-0992.HK.)</span>
+              <span class="lang-zh">Track 2 首週防篡改帳本（<span class="mono">#52d4a4b7156e</span>）<strong>0/16 宗已結算</strong>，實盤須累積 &gt;=30 組樣本。（剔除 0992.HK 港股為 -0.26%。）</span>
+            </p>
+          </div>
+
+          <div class="caveat-card caveat-card--amber">
+            <div class="caveat-title">
+              <span class="lang-en">HK SFC Type 4 Boundary</span>
+              <span class="lang-zh">香港 SFC 第 4 類合規界線</span>
+              <span class="caveat-tag">
+                <span class="lang-en">Research</span>
+                <span class="lang-zh">僅供研究</span>
+              </span>
+            </div>
+            <p class="caveat-body">
+              <span class="lang-en">Strictly open-source <strong>research &amp; risk-workflow software</strong> — NOT regulated investment advice, stock tips, or SFC Type 4 / Type 9 activity.</span>
+              <span class="lang-zh">純粹屬開源<strong>研究與風控工程軟件</strong>——絕不構成香港證監會第 4 / 9 類受規管投資建議、股票貼士或資產管理服務。</span>
+            </p>
+          </div>
+        </div>
+
+        <!-- Dual CTA Boxes: Open-Source MIT + HK On-Prem Pilot -->
+        <div class="cta-grid">
+          <div class="cta-box">
+            <div>
+              <div class="cta-kicker">
+                <span class="lang-en">Self-Hosted MIT · $0.00 / Board on Ollama</span>
+                <span class="lang-zh">MIT 開源本地部署 · Ollama $0.00 / 次</span>
+              </div>
+              <div class="cta-heading" style="margin-top: 6px;">
+                <span class="lang-en">Inspect Every Report, JSON &amp; 10,023+ CI Tests</span>
+                <span class="lang-zh">查閱全套報告、JSON 及 10,023+ 項 CI 測試</span>
+              </div>
+              <p class="cta-desc" style="margin-top: 8px;">
+                <span class="lang-en">Runs air-gapped on local Ollama (<span class="mono">qwen3.5:9b</span>) or launches a 60-second zero-key seeded demo.</span>
+                <span class="lang-zh">支援完全離線本地 Ollama（<span class="mono">qwen3.5:9b</span>），或免金鑰 60 秒啟動預載示範。</span>
+              </p>
+            </div>
+            <div class="repo-pill">github.com/charliewwww/Financial_analysis_fyp</div>
+          </div>
+
+          <div class="cta-box cta-box--pilot">
+            <div>
+              <div class="cta-kicker">
+                <span class="lang-en">HK On-Prem Enterprise Pilot</span>
+                <span class="lang-zh">香港本地零外洩企業試點</span>
+              </div>
+              <div class="cta-heading" style="margin-top: 6px;">
+                <span class="lang-en">2–4 Week Scoped Pilot</span>
+                <span class="lang-zh">2 至 4 週定向試點方案</span>
+              </div>
+              <p class="cta-desc" style="margin-top: 8px;">
+                <span class="lang-en">Package Validator v5, Bilingual PIT Hybrid RAG, Risk-Overlay &amp; SHA-256 Ledger inside your own VPC for HK family offices &amp; regulated teams. Zero cloud egress, zero lock-in.</span>
+                <span class="lang-zh">為香港家族辦公室及合規團隊將數值驗證器 v5、雙語時點 RAG、風控疊層及 SHA-256 帳本部署至私有網絡，零數據外洩、零鎖定。</span>
+              </p>
+            </div>
+            <div class="mono" style="font-size: 15px; color: #d4af37; font-weight: 700;">
+              <span class="lang-en">W1 Deploy → W2 Validate → W3 Blind → W4 MIT Handoff</span>
+              <span class="lang-zh">W1 部署 → W2 驗證 → W3 盲測 → W4 MIT 移交</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-footer">
+        <span>
+          <span class="lang-en">Charlie Wong · HK Software &amp; AI Engineer · MIT License</span>
+          <span class="lang-zh">Charlie Wong · 香港軟件及人工智能工程師 · MIT 開源授權</span>
+        </span>
+        <span class="swipe-pill">
+          <span class="lang-en">Save · Repo Link in Comments</span>
+          <span class="lang-zh">收藏備用 · 留言區附連結</span>
+        </span>
+      </footer>
+    </article>
+  </main>
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var btnEn = document.getElementById("btn-en");
+      var btnZh = document.getElementById("btn-zh");
+      var btnPrint = document.getElementById("btn-print");
+      var counterEl = document.getElementById("slide-counter");
+      var navBtns = document.querySelectorAll(".nav-pill");
+      var slides = document.querySelectorAll(".slide");
+      var currentSlide = 1;
+      var totalSlides = slides.length || 5;
+
+      function renderCounter() {
+        if (!counterEl) return;
+        var isZh = root.getAttribute("data-lang") === "zh";
+        counterEl.textContent = isZh
+          ? ("第 " + currentSlide + " / " + totalSlides + " 頁")
+          : ("Slide " + currentSlide + " / " + totalSlides);
+        for (var i = 0; i < navBtns.length; i++) {
+          var idx = parseInt(navBtns[i].getAttribute("data-slide") || "0", 10);
+          navBtns[i].setAttribute("aria-current", idx === currentSlide ? "true" : "false");
+        }
+      }
+
+      function setLang(lang) {
+        var next = lang === "zh" ? "zh" : "en";
+        root.setAttribute("data-lang", next);
+        root.setAttribute("lang", next === "zh" ? "zh-HK" : "en");
+        if (btnEn) btnEn.setAttribute("aria-pressed", String(next === "en"));
+        if (btnZh) btnZh.setAttribute("aria-pressed", String(next === "zh"));
+        renderCounter();
+      }
+
+      if (btnEn) btnEn.addEventListener("click", function () { setLang("en"); });
+      if (btnZh) btnZh.addEventListener("click", function () { setLang("zh"); });
+      if (btnPrint) btnPrint.addEventListener("click", function () { window.print(); });
+
+      for (var i = 0; i < navBtns.length; i++) {
+        (function (btn) {
+          btn.addEventListener("click", function () {
+            var idx = parseInt(btn.getAttribute("data-slide") || "1", 10);
+            var target = document.getElementById("slide-" + idx);
+            if (target && target.scrollIntoView) {
+              target.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+            currentSlide = idx;
+            renderCounter();
+          });
+        })(navBtns[i]);
+      }
+
+      if (typeof IntersectionObserver !== "undefined" && slides.length > 0) {
+        var observer = new IntersectionObserver(
+          function (entries) {
+            var best = null;
+            for (var j = 0; j < entries.length; j++) {
+              if (entries[j].isIntersecting) {
+                if (!best || entries[j].intersectionRatio > best.intersectionRatio) {
+                  best = entries[j];
+                }
+              }
+            }
+            if (best && best.target) {
+              var idx = parseInt(best.target.getAttribute("data-slide-index") || "1", 10);
+              if (idx >= 1 && idx <= totalSlides) {
+                currentSlide = idx;
+                renderCounter();
+              }
+            }
+          },
+          { threshold: [0.35, 0.6] }
+        );
+        for (var k = 0; k < slides.length; k++) {
+          observer.observe(slides[k]);
+        }
+      }
+
+      if (typeof window !== "undefined" && window.location && window.location.search) {
+        if (/[?&]lang=zh(?:&|$)/i.test(window.location.search)) {
+          setLang("zh");
+          return;
+        }
+      }
+      renderCounter();
+    })();
+  </script>
+</body>
+</html>
