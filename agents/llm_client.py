@@ -16,6 +16,7 @@ Observability:
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import logging
 import os
@@ -256,14 +257,38 @@ def _get_client() -> OpenAI:
 # They are NEVER cached, persisted, or logged — when the run finishes the
 # thread-local is cleared, falling back to the server's env credentials.
 
-_cred_local = threading.local()
-
-
 @dataclass
 class _LLMCredentials:
     api_key: str
     base_url: str | None = None
     model: str | None = None
+
+
+_LLM_CREDS: contextvars.ContextVar[_LLMCredentials | None] = contextvars.ContextVar(
+    "_LLM_CREDS", default=None
+)
+_TEMPERATURE_OVERRIDE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "_TEMPERATURE_OVERRIDE", default=None
+)
+
+
+def get_temperature_override() -> float | None:
+    """Return the active context-scoped temperature override, or None if unset."""
+    return _TEMPERATURE_OVERRIDE.get()
+
+
+@contextmanager
+def temperature_override(temperature: float | None):
+    """Force all LLM calls inside this context to use ``temperature`` (if not None)."""
+    if temperature is None:
+        yield get_temperature_override()
+        return
+    value = float(temperature)
+    token = _TEMPERATURE_OVERRIDE.set(value)
+    try:
+        yield value
+    finally:
+        _TEMPERATURE_OVERRIDE.reset(token)
 
 
 @contextmanager
@@ -272,28 +297,30 @@ def llm_credentials_override(
     base_url: str | None = None,
     model: str | None = None,
 ):
-    """Scope browser-supplied LLM credentials to the current thread.
+    """Scope browser-supplied LLM credentials to the current execution context.
 
-    A blank/None api_key is a no-op (the server's env key is used instead),
-    so callers can pass through optional credentials unconditionally.
+    A blank/None api_key clears active credentials inside the block (so the
+    server's env key is used instead), and restores the previous credentials on
+    exit. Because this uses a ContextVar, credentials also propagate cleanly
+    into worker threads submitted via ``contextvars.copy_context().run``.
     """
-    prev = getattr(_cred_local, "creds", None)
     if api_key and api_key.strip():
-        _cred_local.creds = _LLMCredentials(
+        creds: _LLMCredentials | None = _LLMCredentials(
             api_key=api_key.strip(),
             base_url=(base_url or "").strip() or LLM_BASE_URL,
             model=(model or "").strip() or None,
         )
     else:
-        _cred_local.creds = None
+        creds = None
+    token = _LLM_CREDS.set(creds)
     try:
         yield
     finally:
-        _cred_local.creds = prev
+        _LLM_CREDS.reset(token)
 
 
 def _active_creds() -> "_LLMCredentials | None":
-    return getattr(_cred_local, "creds", None)
+    return _LLM_CREDS.get()
 
 
 def _active_client() -> OpenAI:
@@ -1022,6 +1049,9 @@ def call_llm(
         an error string (which would get saved as the "analysis").
     """
     model = model or _forced_model() or REASONING_MODEL
+    temp_override = get_temperature_override()
+    if temp_override is not None:
+        temperature = float(temp_override)
 
     # Safety kill-switch: allow tests / offline runs to guarantee zero DeepSeek spend.
     if os.getenv("DISABLE_DEEPSEEK", "").strip().lower() in {"1", "true", "yes"}:
@@ -1159,6 +1189,9 @@ def call_llm_with_metadata(
         langfuse_name, langfuse_metadata, langfuse_trace_id
     """
     model = model or _forced_model() or REASONING_MODEL
+    temp_override = get_temperature_override()
+    if temp_override is not None:
+        temperature = float(temp_override)
 
     # Safety kill-switch: allow tests / offline runs to guarantee zero DeepSeek spend.
     if os.getenv("DISABLE_DEEPSEEK", "").strip().lower() in {"1", "true", "yes"}:

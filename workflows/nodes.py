@@ -41,7 +41,9 @@ from utils.prompts import (
     build_validation_prompt,
 )
 from config.settings import REASONING_MODEL, FAST_MODEL, MAX_PROMPT_CHARS, NEWS_MAX_AGE_DAYS
-from data_sources.shared_fetch import cached_call
+from data_sources.shared_fetch import cached_call, get_pit_as_of_date, pit_mode
+from evals import point_in_time as _pit_mod
+from evals.point_in_time import fetch_point_in_time
 from database.reports_db import save_report_from_state
 from utils.numerical_validator import validate_numbers
 from utils.output_quality import check_output_quality
@@ -50,12 +52,28 @@ from utils.anomaly_detection import detect_anomalies
 from vectordb.agentic_rag import format_agentic_evidence_for_prompt, run_agentic_rag
 from vectordb.memory_store import AgentMemoryStore, EpisodicMemory
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+import contextvars
 import logging
 import os
 import re
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+_USE_LESSONS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_USE_LESSONS", default=True
+)
+
+
+@contextmanager
+def lessons_override(enabled: bool):
+    """Context-scoped toggle for historical lessons / AgentMemoryStore usage."""
+    token = _USE_LESSONS.set(bool(enabled))
+    try:
+        yield bool(enabled)
+    finally:
+        _USE_LESSONS.reset(token)
 
 
 # ── Langfuse trace helper ────────────────────────────────────────
@@ -235,15 +253,29 @@ def _get_memory_store() -> AgentMemoryStore | None:
 def _query_rag_bounded(**kwargs) -> dict:
     """Cap the vector lookup so analyze does not sit on a hung store."""
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rag")
-    future = pool.submit(rag_query, **kwargs)
+    future = pool.submit(contextvars.copy_context().run, rag_query, **kwargs)
     try:
         return future.result(timeout=20)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+_ORIG_FETCH_PIT = fetch_point_in_time
+
+
+def _assert_not_pit_mode(source_name: str) -> None:
+    """Block any live external fetcher when point-in-time backtest mode is active."""
+    pit_date = get_pit_as_of_date()
+    if pit_date:
+        raise RuntimeError(
+            f"Live fetcher '{source_name}' is forbidden in point-in-time backtest mode "
+            f"(as_of_date={pit_date})"
+        )
+
+
 def _fetch_news(sector_dict: dict) -> list[dict]:
     """Thread target: fetch RSS news articles, shared across analysts for 30 minutes."""
+    _assert_not_pit_mode("news")
     tickers = tuple(sorted(str(t).upper() for t in sector_dict.get("tickers") or []))
     key = (
         tickers,
@@ -255,18 +287,21 @@ def _fetch_news(sector_dict: dict) -> list[dict]:
 
 def _fetch_prices(tickers: list[str]) -> list[dict]:
     """Thread target: fetch Yahoo Finance prices, shared across analysts."""
+    _assert_not_pit_mode("prices")
     key = tuple(sorted(str(t).upper() for t in tickers))
     return cached_call("prices", key, lambda: get_sector_prices(list(tickers)))
 
 
 def _fetch_technicals(tickers: list[str]) -> list[dict]:
     """Thread target: compute technical indicators, shared across analysts."""
+    _assert_not_pit_mode("technicals")
     key = tuple(sorted(str(t).upper() for t in tickers))
     return cached_call("technicals", key, lambda: compute_sector_technicals(list(tickers)))
 
 
 def _fetch_filings(tickers: list[str]) -> list[dict]:
     """Thread target: fetch SEC EDGAR filings."""
+    _assert_not_pit_mode("filings")
     filings = []
     for ticker in tickers:  # Removed [:3] cap — fetch filings for all sector tickers
         ticker_filings = get_filings_with_text(
@@ -281,11 +316,13 @@ def _fetch_filings(tickers: list[str]) -> list[dict]:
 
 def _fetch_macro() -> dict:
     """Thread target: fetch FRED macro snapshot."""
+    _assert_not_pit_mode("macro")
     return get_macro_snapshot()
 
 
 def _fetch_market_context(tickers: list[str]) -> list[dict]:
     """Thread target: earnings dates, rating changes and estimate revisions."""
+    _assert_not_pit_mode("market_context")
     from data_sources.market_context import context_for_tickers
 
     return context_for_tickers(tickers)
@@ -293,23 +330,25 @@ def _fetch_market_context(tickers: list[str]) -> list[dict]:
 
 def fetch_node(state: PipelineState) -> PipelineState:
     """
-    Fetch all raw data for the sector — concurrently.
+    Fetch all raw data for the sector — concurrently in live mode, or strictly
+    point-in-time when ``state.as_of_date`` is set.
 
-    Uses ThreadPoolExecutor to run all five I/O-bound data fetches
-    (news, prices, technicals, filings, macro) in parallel instead of
-    sequentially. Typical wall-time drops from ~30-45s to ~10-15s.
-
-    Reads: sector_id, sector_tickers, sector_keywords
-    Writes: articles, prices, technicals, filings, fetch_metadata
+    Reads: sector_id, sector_tickers, sector_keywords, as_of_date
+    Writes: articles, prices, technicals, filings, macro_data, market_context, fetch_metadata
 
     On re-fetch (retry), broadens search by including the sector name
     and description words as extra keywords so we get different results.
     """
     sector_dict = _state_to_sector_dict(state)
+    as_of = str(getattr(state, "as_of_date", "") or get_pit_as_of_date() or "").strip()
 
     # On re-fetch, widen the search: longer window, company-name query, broader keywords.
     # At most one widen. A second insufficient verdict does not fetch again.
-    widening = state.fetch_retry_count > 0 and not (state.fetch_metadata or {}).get("widened")
+    widening = (
+        not as_of
+        and state.fetch_retry_count > 0
+        and not (state.fetch_metadata or {}).get("widened")
+    )
     if state.fetch_retry_count > 0:
         extra_keywords = state.sector_name.lower().split()
         extra_keywords += state.sector_description.lower().split()[:10]
@@ -325,36 +364,55 @@ def fetch_node(state: PipelineState) -> PipelineState:
         sector_dict["news_max_age_days"] = int(NEWS_MAX_AGE_DAYS) * 2
         logger.info("Re-fetch: widening news window to %s days", sector_dict["news_max_age_days"])
 
-    # ── Launch all fetches concurrently ───────────────────────────
-    # shutdown(wait=False): a source that ignores the 120s timeout must not
-    # keep this stage parked until that thread happens to return.
-    logger.info("Starting concurrent data fetch (6 sources)...")
-    pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="fetch")
-    try:
-        fut_news = pool.submit(_fetch_news, sector_dict)
-        fut_prices = pool.submit(_fetch_prices, state.sector_tickers)
-        fut_technicals = pool.submit(_fetch_technicals, state.sector_tickers)
-        fut_filings = pool.submit(_fetch_filings, state.sector_tickers)
-        fut_macro = pool.submit(_fetch_macro)
-        fut_context = pool.submit(_fetch_market_context, state.sector_tickers)
-
-        futures = {
-            "news": fut_news,
-            "prices": fut_prices,
-            "technicals": fut_technicals,
-            "filings": fut_filings,
-            "macro": fut_macro,
-            "context": fut_context,
+    if as_of:
+        # ── Point-in-time backtest path (zero live fetchers) ──────
+        logger.info("Starting point-in-time data fetch @ %s (live fetchers disabled)...", as_of)
+        pit_fn = (
+            fetch_point_in_time
+            if fetch_point_in_time is not _ORIG_FETCH_PIT
+            else _pit_mod.fetch_point_in_time
+        )
+        with pit_mode(as_of):
+            pit_results = pit_fn(state.sector_tickers, sector_dict, as_of) or {}
+        results = {
+            "news": list(pit_results.get("news") or []),
+            "prices": list(pit_results.get("prices") or []),
+            "technicals": list(pit_results.get("technicals") or []),
+            "filings": [],
+            "macro": {},
+            "context": [],
         }
-        results = {}
-        for name, fut in futures.items():
-            try:
-                results[name] = fut.result(timeout=120)
-            except Exception as exc:
-                logger.error("Concurrent fetch '%s' failed: %s", name, exc)
-                results[name] = [] if name not in {"macro"} else {}
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    else:
+        # ── Launch all live fetches concurrently ──────────────────
+        # shutdown(wait=False): a source that ignores the 120s timeout must not
+        # keep this stage parked until that thread happens to return.
+        logger.info("Starting concurrent data fetch (6 sources)...")
+        pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="fetch")
+        try:
+            fut_news = pool.submit(contextvars.copy_context().run, _fetch_news, sector_dict)
+            fut_prices = pool.submit(contextvars.copy_context().run, _fetch_prices, state.sector_tickers)
+            fut_technicals = pool.submit(contextvars.copy_context().run, _fetch_technicals, state.sector_tickers)
+            fut_filings = pool.submit(contextvars.copy_context().run, _fetch_filings, state.sector_tickers)
+            fut_macro = pool.submit(contextvars.copy_context().run, _fetch_macro)
+            fut_context = pool.submit(contextvars.copy_context().run, _fetch_market_context, state.sector_tickers)
+
+            futures = {
+                "news": fut_news,
+                "prices": fut_prices,
+                "technicals": fut_technicals,
+                "filings": fut_filings,
+                "macro": fut_macro,
+                "context": fut_context,
+            }
+            results = {}
+            for name, fut in futures.items():
+                try:
+                    results[name] = fut.result(timeout=120)
+                except Exception as exc:
+                    logger.error("Concurrent fetch '%s' failed: %s", name, exc)
+                    results[name] = [] if name not in {"macro"} else {}
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     # ── Record results into state with NodeRunner logging ─────────
     with NodeRunner(state, "fetch_news") as node:
@@ -378,14 +436,18 @@ def fetch_node(state: PipelineState) -> PipelineState:
         if widening:
             prior["widened"] = True
             prior["widen_on_refetch"] = False
-        article_stats = getattr(fetch_news_for_sector, "last_stats", None) or {}
+        if as_of:
+            prior["point_in_time"] = True
+            prior["as_of_date"] = as_of
+        else:
+            article_stats = getattr(fetch_news_for_sector, "last_stats", None) or {}
+            if article_stats:
+                prior["article_stats"] = dict(article_stats)
         prior.update({
             "total_articles": len(state.articles),
             "sources": list(set(a.source for a in state.articles)),
             "source_counts": _count_by_source(state.articles),
         })
-        if article_stats:
-            prior["article_stats"] = dict(article_stats)
         state.fetch_metadata = prior
         node.decision = f"fetched_{len(state.articles)}_articles"
 
@@ -437,7 +499,7 @@ def fetch_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "ingest_vectordb") as node:
         node.input_keys = ["articles", "filings"]
         node.output_keys = []
-        if getattr(state, "as_of_date", ""):
+        if as_of:
             logger.info("Vector store ingest skipped (backtest / point-in-time mode)")
             node.decision = "skipped_backtest"
         elif rag_is_available():
@@ -848,7 +910,7 @@ def analyze_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "rag_query") as node:
         node.input_keys = ["sector_id", "sector_keywords", "sector_tickers", "articles", "filings"]
         node.output_keys = ["rag_context", "rag_metadata", "evidence_items"]
-        as_of = getattr(state, "as_of_date", "") or ""
+        as_of = str(getattr(state, "as_of_date", "") or get_pit_as_of_date() or "").strip()
         dense_hits: list[dict] = []
         chroma_context = ""
         chroma_meta: dict = {}
@@ -925,7 +987,7 @@ def analyze_node(state: PipelineState) -> PipelineState:
         agentic_context = ""
         agentic_stats: dict = {}
         try:
-            mem_store = _get_memory_store()
+            mem_store = None if (as_of or not _USE_LESSONS.get()) else _get_memory_store()
             bundle = run_agentic_rag(
                 primary_ticker or state.sector_name,
                 sector_name=state.sector_name,
@@ -1570,7 +1632,8 @@ def save_node(state: PipelineState) -> PipelineState:
     """
     # Backtest / point-in-time runs must never write to the live DB or vector
     # store (they use backdated data). Record a skipped node for provenance.
-    if getattr(state, "as_of_date", ""):
+    as_of = str(getattr(state, "as_of_date", "") or get_pit_as_of_date() or "").strip()
+    if as_of:
         with NodeRunner(state, "save_to_db") as node:
             node.input_keys = ["analysis_text", "confidence_score"]
             node.output_keys = ["report_id"]
@@ -1622,7 +1685,7 @@ def save_node(state: PipelineState) -> PipelineState:
 
         # Record live Episodic Memory snapshot (best-effort; skipped during backtests)
         try:
-            mem_store = _get_memory_store()
+            mem_store = None if (as_of or not _USE_LESSONS.get()) else _get_memory_store()
             if mem_store is not None and state.sector_tickers and state.analysis_text:
                 from utils.structured_call import extract_structured_call
                 parsed_call = extract_structured_call(state.analysis_text)
@@ -1778,17 +1841,24 @@ def _parse_predictions(analysis_text: str, tickers: list[str]) -> list[dict]:
 
         # Match ticker line — handles many LLM formatting variants:
         #   **NVDA**: BULLISH | Expected move: +3%
+        #   **ASSET_01:** BULLISH | Expected move: +3%
         #   *   **[LITE]**: **BEARISH** | Expected move: -3% to -6%
+        #   1. **ASSET_01**: NO EDGE | Expected move: 0%
         #   - **NVDA** : BULLISH | Expected move: +5%
         ticker_match = re.match(
-            r'^[-*\s]*\*{0,2}\[?([A-Z]{1,5}(?:\.[A-Z]{1,2})?|\d{1,5}\.HK)\]?\*{0,2}\s*:\s*\*{0,2}(BULLISH|BEARISH|NEUTRAL)\*{0,2}',
+            r'^(?:(?:\d+[.)]\s+)|(?:[-•]\s*)|(?:\*\s+))?\*{0,2}\[?(ASSET_\d{2,}|[A-Z]{1,5}(?:\.[A-Z]{1,2})?|\d{1,5}\.HK)\]?\*{0,2}\s*:\*{0,2}\s*\*{0,2}(BULLISH|BEARISH|NEUTRAL|NO[\s_-]EDGE|ABSTAIN)\*{0,2}',
             stripped, re.IGNORECASE
         )
         if ticker_match:
             if current:
                 predictions.append(current)
             ticker = ticker_match.group(1).upper()
-            direction = ticker_match.group(2).upper()
+            raw_direction = ticker_match.group(2).upper().strip()
+            direction = (
+                "NO_EDGE"
+                if raw_direction in {"NO EDGE", "NO-EDGE", "ABSTAIN"}
+                else raw_direction
+            )
             # Extract predicted change range
             change_match = re.search(r'[Ee]xpected\s+move:\s*(.+?)(?:\n|$)', stripped)
             if not change_match:

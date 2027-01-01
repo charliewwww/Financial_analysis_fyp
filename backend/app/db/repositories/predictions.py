@@ -482,14 +482,34 @@ async def get_accuracy_stats(
     total_rated = correct + incorrect
     accuracy_pct = round(correct / total_rated * 100, 1) if total_rated > 0 else None
 
-    # Average absolute change (proxy for magnitude error)
-    avg_err_q = select(
-        func.avg(func.abs(predictions.c.actual_change_1w)).label("avg_err")
-    ).where(predictions.c.actual_change_1w.isnot(None))
+    # True forecast MAE: AVG(|actual_change_1w - expected_move_pct|) when numeric
+    # forecasts exist; fall back to legacy AVG(|actual_change_1w|) ONLY when zero
+    # scored rows carry expected_move_pct.
+    mae_q = (
+        select(
+            func.avg(
+                func.abs(
+                    predictions.c.actual_change_1w - predictions.c.expected_move_pct
+                )
+            ).label("avg_err")
+        )
+        .where(predictions.c.actual_change_1w.isnot(None))
+        .where(predictions.c.expected_move_pct.isnot(None))
+    )
     if scope is not None:
-        avg_err_q = avg_err_q.where(scope)
-    avg_err_row = (await db.execute(avg_err_q)).mappings().first()
-    avg_err_val = _finite_float(avg_err_row["avg_err"]) if avg_err_row else None
+        mae_q = mae_q.where(scope)
+    mae_row = (await db.execute(mae_q)).mappings().first()
+    avg_err_val = _finite_float(mae_row["avg_err"]) if mae_row else None
+
+    if avg_err_val is None:
+        legacy_err_q = select(
+            func.avg(func.abs(predictions.c.actual_change_1w)).label("avg_err")
+        ).where(predictions.c.actual_change_1w.isnot(None))
+        if scope is not None:
+            legacy_err_q = legacy_err_q.where(scope)
+        legacy_row = (await db.execute(legacy_err_q)).mappings().first()
+        avg_err_val = _finite_float(legacy_row["avg_err"]) if legacy_row else None
+
     avg_err = round(avg_err_val, 2) if avg_err_val is not None else None
 
     by_type: dict[str, Any] = {}

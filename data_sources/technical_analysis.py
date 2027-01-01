@@ -10,28 +10,73 @@ These indicators are:
 3. Used for future anomaly detection (Z-score volume spikes)
 """
 
+import contextvars
+import logging
+import threading
 import time
 
 import pandas as pd
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from data_sources.yahoo_finance import get_price_history
+from data_sources import yahoo_finance as _yf_mod
+from data_sources.shared_fetch import get_pit_as_of_date
+from data_sources.yahoo_finance import get_price_history, get_price_history_as_of
 
-_HISTORY_CACHE: dict[str, tuple[float, pd.DataFrame]] = {}
+logger = logging.getLogger(__name__)
+
+_ORIG_GET_PRICE_HISTORY_AS_OF = get_price_history_as_of
+_HISTORY_CACHE: dict[tuple[str, str, str], tuple[float, pd.DataFrame]] = {}
+_HISTORY_CACHE_LOCK = threading.Lock()
 _HISTORY_TTL_SECONDS = 120.0
 
 
-def _cached_history(ticker: str, period: str = "1y") -> pd.DataFrame:
-    now = time.time()
-    hit = _HISTORY_CACHE.get(ticker)
-    if hit and now - hit[0] < _HISTORY_TTL_SECONDS:
-        return hit[1]
-    frame = get_price_history(ticker, period=period)
-    _HISTORY_CACHE[ticker] = (now, frame)
+def _resolve_as_of(as_of_date: str | None) -> str | None:
+    """Resolve explicit as_of_date or active PIT context scope."""
+    resolved = (as_of_date or get_pit_as_of_date() or "").strip()
+    return resolved or None
+
+
+def _truncate_history_as_of(frame: pd.DataFrame, as_of_date: str) -> pd.DataFrame:
+    """Defensively strip any rows strictly after ``as_of_date``."""
+    if frame is None or frame.empty:
+        return frame
+    if isinstance(frame.index, pd.DatetimeIndex):
+        cutoff_date = pd.Timestamp(as_of_date).date()
+        return frame[frame.index.date <= cutoff_date]
     return frame
 
-import logging
-logger = logging.getLogger(__name__)
+
+def _fetch_history_as_of(
+    ticker: str, as_of_date: str, lookback_days: int = 400
+) -> pd.DataFrame:
+    """Invoke get_price_history_as_of cleanly whether patched here or on yahoo_finance."""
+    fn = (
+        get_price_history_as_of
+        if get_price_history_as_of is not _ORIG_GET_PRICE_HISTORY_AS_OF
+        else _yf_mod.get_price_history_as_of
+    )
+    frame = fn(ticker, as_of_date, lookback_days=lookback_days)
+    return _truncate_history_as_of(frame, as_of_date)
+
+
+def _cached_history(
+    ticker: str, period: str = "1y", as_of_date: str | None = None
+) -> pd.DataFrame:
+    effective_as_of = _resolve_as_of(as_of_date)
+    cache_key = (ticker.upper(), period, effective_as_of or "live")
+    now = time.time()
+    with _HISTORY_CACHE_LOCK:
+        hit = _HISTORY_CACHE.get(cache_key)
+        if hit and now - hit[0] < _HISTORY_TTL_SECONDS:
+            return hit[1]
+    if effective_as_of:
+        frame = _fetch_history_as_of(ticker, effective_as_of, lookback_days=400)
+    else:
+        frame = get_price_history(ticker, period=period)
+    if frame is not None and not frame.empty:
+        with _HISTORY_CACHE_LOCK:
+            _HISTORY_CACHE[cache_key] = (now, frame)
+    return frame
 
 
 def compute_technicals(ticker: str, as_of_date: str | None = None) -> dict:
@@ -46,9 +91,9 @@ def compute_technicals(ticker: str, as_of_date: str | None = None) -> dict:
     When ``as_of_date`` (YYYY-MM-DD) is given, indicators are computed only
     from price history up to that date (point-in-time backtest, no lookahead).
     """
-    if as_of_date:
-        from data_sources.yahoo_finance import get_price_history_as_of
-        hist = get_price_history_as_of(ticker, as_of_date, lookback_days=400)
+    effective_as_of = _resolve_as_of(as_of_date)
+    if effective_as_of:
+        hist = _fetch_history_as_of(ticker, effective_as_of, lookback_days=400)
     else:
         hist = get_price_history(ticker, period="1y")
 
@@ -110,7 +155,7 @@ def compute_technicals(ticker: str, as_of_date: str | None = None) -> dict:
             # ── Volatility ──────────────────────────────────────
             "volatility_20d": round(float(close.pct_change().rolling(20).std().iloc[-1] * 100), 2) if len(close) >= 21 else None,
         }
-        result.update(_horizon_context(ticker, hist, close))
+        result.update(_horizon_context(ticker, hist, close, as_of_date=effective_as_of))
 
         # Add a human-readable summary line
         result["summary"] = _generate_ta_summary(result)
@@ -121,17 +166,32 @@ def compute_technicals(ticker: str, as_of_date: str | None = None) -> dict:
         return {"ticker": ticker, "error": f"Technical analysis failed: {e}"}
 
 
-def compute_sector_technicals(tickers: list[str]) -> list[dict]:
+def compute_sector_technicals(
+    tickers: list[str], as_of_date: str | None = None
+) -> list[dict]:
     """Compute technical indicators for all tickers in a sector — concurrently."""
     if not tickers:
         return []
 
+    effective_as_of = _resolve_as_of(as_of_date)
     results_map: dict[str, dict] = {}
 
     with ThreadPoolExecutor(max_workers=min(len(tickers), 6)) as pool:
-        future_to_ticker = {
-            pool.submit(compute_technicals, t): t for t in tickers
-        }
+        if effective_as_of:
+            future_to_ticker = {
+                pool.submit(
+                    contextvars.copy_context().run,
+                    compute_technicals,
+                    t,
+                    as_of_date=effective_as_of,
+                ): t
+                for t in tickers
+            }
+        else:
+            future_to_ticker = {
+                pool.submit(contextvars.copy_context().run, compute_technicals, t): t
+                for t in tickers
+            }
         for future in as_completed(future_to_ticker):
             ticker = future_to_ticker[future]
             try:
@@ -146,9 +206,16 @@ def compute_sector_technicals(tickers: list[str]) -> list[dict]:
 
 # ── Indicator Calculations ─────────────────────────────────────────
 
-def _horizon_context(ticker: str, hist: pd.DataFrame, close: pd.Series) -> dict:
+def _horizon_context(
+    ticker: str,
+    hist: pd.DataFrame,
+    close: pd.Series,
+    *,
+    as_of_date: str | None = None,
+) -> dict:
     """ATR, up-week base rate, and return versus SPY or the Hang Seng."""
     extra: dict = {}
+    effective_as_of = _resolve_as_of(as_of_date)
     try:
         if {"High", "Low"}.issubset(hist.columns) and len(close) >= 15:
             prev = close.shift(1)
@@ -172,16 +239,44 @@ def _horizon_context(ticker: str, hist: pd.DataFrame, close: pd.Series) -> dict:
         bench = "^HSI" if symbol.endswith(".HK") else "SPY"
         extra["benchmark"] = bench
         if symbol not in {"SPY", "^HSI", "^GSPC"}:
-            bhist = _cached_history(bench, period="1y")
+            bhist = _cached_history(bench, period="1y", as_of_date=effective_as_of)
+            if effective_as_of and bhist is not None and not bhist.empty:
+                bhist = _truncate_history_as_of(bhist, effective_as_of)
             if bhist is not None and not bhist.empty and "Close" in bhist.columns:
                 bclose = bhist["Close"].dropna()
+                if isinstance(close.index, pd.DatetimeIndex) and isinstance(
+                    bclose.index, pd.DatetimeIndex
+                ):
+                    s_by_date = pd.Series(
+                        close.to_numpy(dtype=float), index=pd.Index(close.index.date)
+                    )
+                    s_by_date = s_by_date[~s_by_date.index.duplicated(keep="last")].dropna()
+                    b_by_date = pd.Series(
+                        bclose.to_numpy(dtype=float), index=pd.Index(bclose.index.date)
+                    )
+                    b_by_date = b_by_date[~b_by_date.index.duplicated(keep="last")].dropna()
+                    common = s_by_date.index.intersection(b_by_date.index).sort_values()
+                    s_aligned = s_by_date.loc[common] if len(common) > 0 else pd.Series(dtype=float)
+                    b_aligned = b_by_date.loc[common] if len(common) > 0 else pd.Series(dtype=float)
+                else:
+                    s_aligned = close.dropna()
+                    b_aligned = bclose
 
                 def _excess(n: int) -> float | None:
-                    if len(close) <= n or len(bclose) <= n:
+                    if len(s_aligned) <= n or len(b_aligned) <= n:
                         return None
-                    s0, s1 = float(close.iloc[-(n + 1)]), float(close.iloc[-1])
-                    b0, b1 = float(bclose.iloc[-(n + 1)]), float(bclose.iloc[-1])
-                    if s0 == 0 or b0 == 0:
+                    s0, s1 = float(s_aligned.iloc[-(n + 1)]), float(s_aligned.iloc[-1])
+                    b0, b1 = float(b_aligned.iloc[-(n + 1)]), float(b_aligned.iloc[-1])
+                    if (
+                        s0 == 0
+                        or b0 == 0
+                        or not (
+                            np.isfinite(s0)
+                            and np.isfinite(s1)
+                            and np.isfinite(b0)
+                            and np.isfinite(b1)
+                        )
+                    ):
                         return None
                     return round(((s1 / s0) - (b1 / b0)) * 100, 2)
 

@@ -27,11 +27,13 @@ Progress callbacks:
         ("error", "something broke")
 """
 
+import contextvars
 import os
 import signal
 import time
 import logging
 import threading
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -41,8 +43,10 @@ from config.settings import LANGFUSE_ENABLED, LLM_PROVIDER
 from agents.llm_client import (
     request_cancellation as _request_cancel,
     reset_cancellation as _reset_cancel,
+    temperature_override,
     PipelineCancelled,
 )
+from data_sources.shared_fetch import get_pit_as_of_date, pit_mode
 from models.state import PipelineState, Article, NodeExecution
 from workflows.nodes import (
     fetch_node,
@@ -54,6 +58,7 @@ from workflows.nodes import (
     save_node,
     should_refetch,
     should_reanalyze,
+    lessons_override,
 )
 from vectordb.chroma_store import warm_up as _chroma_warm_up
 from agents.llm_client import check_llm_health, LLMHealthCheckError
@@ -181,6 +186,9 @@ def run_sector_analysis(
     max_validation_retries: int = 1,
     model_override: str = "",
     as_of_date: str = "",
+    temperature: float | None = None,
+    use_lessons: bool = True,
+    run_evals: bool = True,
 ) -> dict:
     """
     Run the full LangGraph pipeline for ONE sector.
@@ -212,6 +220,9 @@ def run_sector_analysis(
             max_validation_retries=max_validation_retries,
             model_override=model_override,
             as_of_date=as_of_date,
+            temperature=temperature,
+            use_lessons=use_lessons,
+            run_evals=run_evals,
         )
         result = _state_to_result(state)
 
@@ -337,7 +348,13 @@ def run_weekly_analysis(
             for i, (sid, sector) in enumerate(valid_sectors, 1):
                 if progress_fn:
                     progress_fn("sector_start", f"[{i}/{total}] {sector['name']}")
-                fut = pool.submit(run_sector_analysis, sid, sector, progress_fn=progress_fn)
+                fut = pool.submit(
+                    contextvars.copy_context().run,
+                    run_sector_analysis,
+                    sid,
+                    sector,
+                    progress_fn=progress_fn,
+                )
                 futures[fut] = sector
 
             for fut in as_completed(futures):
@@ -401,6 +418,9 @@ def _run_sector_graph(
     max_validation_retries: int = 1,
     model_override: str = "",
     as_of_date: str = "",
+    temperature: float | None = None,
+    use_lessons: bool = True,
+    run_evals: bool = True,
 ) -> PipelineState:
     """
     Execute the LangGraph pipeline for a single sector.
@@ -410,6 +430,8 @@ def _run_sector_graph(
     """
     start = time.time()
 
+    effective_as_of = str(as_of_date or get_pit_as_of_date() or "").strip()
+
     # ── Initialize state ──────────────────────────────────────────
     state = PipelineState.from_sector(sector_id, sector)
     state.agent_id = agent_id
@@ -417,7 +439,7 @@ def _run_sector_graph(
         state.agent_name = agent_name
     state.agent_identity = agent_identity
     state.model_override = model_override or ""
-    state.as_of_date = as_of_date or ""
+    state.as_of_date = effective_as_of
     state.pipeline_status = "running"
     state.max_fetch_retries = max_fetch_retries
     state.max_validation_retries = max_validation_retries
@@ -477,7 +499,14 @@ def _run_sector_graph(
     try:
         # LangGraph copies the state internally, so the original `state`
         # object is NOT mutated. Reconstruct from the result dict.
-        result_dict = graph.invoke(state)
+        with ExitStack() as stack:
+            if temperature is not None:
+                stack.enter_context(temperature_override(temperature))
+            if not use_lessons:
+                stack.enter_context(lessons_override(False))
+            if effective_as_of:
+                stack.enter_context(pit_mode(effective_as_of))
+            result_dict = graph.invoke(state)
     finally:
         _thread_local.progress_fn = None  # Always clean up
 
@@ -561,29 +590,40 @@ def _run_sector_graph(
         except Exception as e:
             logger.warning("Failed to finalize Langfuse trace: %s", e)
 
-    # ── Push evaluation scores to Langfuse ────────────────────────
-    # Scores are computed regardless of Langfuse status (for local use)
-    # and pushed to Langfuse when enabled. This enables quality tracking
-    # over time and regression detection.
-    try:
-        from evals.scoring import push_scores_to_langfuse
-        eval_scores = push_scores_to_langfuse(state)
-        logger.info("Eval scores: overall=%.2f", eval_scores.get("overall", 0))
-    except Exception as e:
-        logger.debug("Eval scoring skipped: %s", e)
+    # ── Post-graph evaluation & LLM-as-Judge ─────────────────────
+    # Skip during backtests (as_of_date / pit_mode) or when run_evals=False
+    # so backtests never make surprise candidate-billed judge LLM calls.
+    skip_evals = (not run_evals) or bool(getattr(state, "as_of_date", "")) or bool(effective_as_of)
+    if not skip_evals:
+        # ── Push evaluation scores to Langfuse ────────────────────────
+        # Scores are computed regardless of Langfuse status (for local use)
+        # and pushed to Langfuse when enabled. This enables quality tracking
+        # over time and regression detection.
+        try:
+            from evals.scoring import push_scores_to_langfuse
+            eval_scores = push_scores_to_langfuse(state)
+            logger.info("Eval scores: overall=%.2f", eval_scores.get("overall", 0))
+        except Exception as e:
+            logger.debug("Eval scoring skipped: %s", e)
 
-    # ── Run LLM-as-Judge evaluation ───────────────────────────────
-    # Uses a separate LLM call to grade analysis quality on 5 dimensions.
-    # Scores are pushed to the same Langfuse trace for side-by-side comparison.
-    try:
-        from evals.llm_judge import run_llm_judge
-        judge_scores = run_llm_judge(state)
-        if judge_scores:
-            logger.info(
-                "LLM judge: overall=%.2f", judge_scores.get("judge_overall", 0)
-            )
-    except Exception as e:
-        logger.debug("LLM judge skipped: %s", e)
+        # ── Run LLM-as-Judge evaluation ───────────────────────────────
+        # Uses a separate LLM call to grade analysis quality on 5 dimensions.
+        # Scores are pushed to the same Langfuse trace for side-by-side comparison.
+        try:
+            from evals.llm_judge import run_llm_judge
+            judge_scores = run_llm_judge(state)
+            if judge_scores:
+                logger.info(
+                    "LLM judge: overall=%.2f", judge_scores.get("judge_overall", 0)
+                )
+        except Exception as e:
+            logger.debug("LLM judge skipped: %s", e)
+    else:
+        logger.debug(
+            "Post-graph evals/LLM-judge skipped (run_evals=%s, as_of_date=%r)",
+            run_evals,
+            getattr(state, "as_of_date", "") or effective_as_of,
+        )
 
     return state
 
@@ -649,7 +689,8 @@ def check_old_predictions():
     from concurrent.futures import ThreadPoolExecutor, as_completed
     with ThreadPoolExecutor(max_workers=min(len(tickers_to_check), 6)) as pool:
         future_to_ticker = {
-            pool.submit(get_stock_snapshot, t): t for t in tickers_to_check
+            pool.submit(contextvars.copy_context().run, get_stock_snapshot, t): t
+            for t in tickers_to_check
         }
         for future in as_completed(future_to_ticker):
             ticker = future_to_ticker[future]

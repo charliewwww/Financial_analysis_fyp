@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -19,13 +19,19 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.db.tables import agents, chief_verdicts, predictions, signal_cards
 from app.services.horizon import (
     MIN_MEANINGFUL_SAMPLES,
+    _UP,
     _is_finite_real,
     binomial_p_value,
     brier_score,
+    brier_skill_score,
     directional_breakdown,
+    effective_sample_size,
+    excess_strategy_return,
     information_coefficient,
+    is_directional,
     market_of,
     median,
+    round_trip_cost_bps,
     strategy_return,
     wilson_interval,
 )
@@ -198,8 +204,7 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
             continue
         change = float(raw_change)
         direction = str(call.get("direction") or "")
-        label = direction.upper()
-        if label in {"BULLISH", "BEARISH", "BUY", "SELL"}:
+        if is_directional(direction):
             always_up_n += 1
             if change > 0:
                 always_up_hits += 1
@@ -215,8 +220,10 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
             bench = call.get("benchmark_return")
             if _is_finite_real(bench):
                 bench_val = float(bench)
-                excess_followed.append(signed - bench_val)
                 bench_returns.append(bench_val)
+                ex = excess_strategy_return(direction, change, bench_val)
+                if ex is not None and _is_finite_real(ex):
+                    excess_followed.append(ex)
         probability = call.get("probability_up")
         if _is_finite_real(probability):
             brier_pairs.append((float(probability), 1 if change > 0 else 0))
@@ -256,6 +263,18 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
         return rows
 
     curve = _equity_curve([c for c in scored if c.get("source") == "house"])
+    eff = effective_sample_size(scored)
+    dir_stats = directional_breakdown(calls)
+    dir_n = dir_stats["directional_scored"]
+    dir_hits = dir_stats["directional_correct"]
+    always_up_raw = (always_up_hits / always_up_n) if always_up_n else None
+    p_vs_always_up = (
+        binomial_p_value(dir_hits, dir_n, p0=always_up_raw)
+        if dir_n > 0 and always_up_raw is not None and 0.0 < always_up_raw < 1.0
+        else None
+    )
+    bss = brier_skill_score(brier_pairs)
+
     alerts = []
     if n >= MIN_MEANINGFUL_SAMPLES and hit is not None:
         if hit < 0.5:
@@ -263,6 +282,11 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
         always_up = _rate(always_up_hits, always_up_n)
         if always_up is not None and hit < always_up:
             alerts.append("Scored hit rate is below an always-up baseline.")
+    if eff["pooled_sources_warning"] and n >= MIN_MEANINGFUL_SAMPLES:
+        alerts.append(
+            "Sample pools multiple analysts/sources on the same ticker and date; "
+            "filter to House verdicts (single horizon) for independent significance."
+        )
     for row in _group(lambda c: c.get("agent_name") or c.get("source")):
         if row["n"] >= MIN_MEANINGFUL_SAMPLES and row["hit_rate"] is not None and row["hit_rate"] < 0.5:
             alerts.append(f"{row['key']} hit rate is below a coin flip over the last {row['n']} scored calls.")
@@ -297,12 +321,19 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
             "signal_card_id": call.get("signal_card_id"),
         }
 
-    dir_stats = directional_breakdown(calls)
+    statistically_powered = bool(
+        not eff["pooled_sources_warning"]
+        and eff["effective_n"] >= MIN_MEANINGFUL_SAMPLES
+    )
 
     return {
         "horizon_trading_days": 5,
         "meaningful_min": MIN_MEANINGFUL_SAMPLES,
         "meaningful": n >= MIN_MEANINGFUL_SAMPLES,
+        "effective_n": eff["effective_n"],
+        "distinct_decision_dates": eff["distinct_dates"],
+        "pooled_sources_warning": eff["pooled_sources_warning"],
+        "statistically_powered": statistically_powered,
         "counts": {
             "calls": len(calls),
             "scored": n,
@@ -324,7 +355,10 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
         "wilson_low": None if low is None else round(low, 4),
         "wilson_high": None if high is None else round(high, 4),
         "p_value_vs_coin": None if p_value is None else round(p_value, 4),
-        "significant": bool(p_value is not None and p_value < 0.05 and n >= MIN_MEANINGFUL_SAMPLES),
+        "p_value_vs_always_up": None if p_vs_always_up is None else round(p_vs_always_up, 4),
+        "significant": bool(
+            p_value is not None and p_value < 0.05 and statistically_powered
+        ),
         "avg_followed_return_pct": None if not followed else round(sum(followed) / len(followed), 4),
         "median_followed_return_pct": median(followed),
         "avg_excess_followed_pct": None if not excess_followed else round(sum(excess_followed) / len(excess_followed), 4),
@@ -336,6 +370,7 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
             "benchmark_avg_pct": None if not bench_returns else round(sum(bench_returns) / len(bench_returns), 4),
         },
         "brier_score": brier_score(brier_pairs),
+        "brier_skill_score": bss,
         "information_coefficient": information_coefficient(ic_pred, ic_actual),
         "calibration": calibration,
         "by_source": _group(lambda c: c.get("source")),
@@ -349,6 +384,12 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
         "equity_curve": curve["points"],
         "max_drawdown_pct": curve["max_drawdown_pct"],
         "sharpe": curve["sharpe"],
+        "long_only_equity_curve": curve["long_only_points"],
+        "long_only_sharpe": curve["long_only_sharpe"],
+        "long_only_max_drawdown_pct": curve["long_only_max_drawdown_pct"],
+        "profit_factor": curve["profit_factor"],
+        "payoff_ratio": curve["payoff_ratio"],
+        "avg_cost_bps": curve["avg_cost_bps"],
         "turnover": curve["trades"],
         "cost_per_correct_usd": (
             round(cost_total / correct_n, 4) if cost_known and correct_n else None
@@ -381,45 +422,180 @@ def _calibration(pairs: list[tuple[float, int]]) -> list[dict[str, Any]]:
     return rows
 
 
+def _calc_sharpe(returns: list[float], periods_per_year: float | None) -> float | None:
+    if len(returns) < 2 or periods_per_year is None or periods_per_year <= 0:
+        return None
+    mean = sum(returns) / len(returns)
+    var = sum((r - mean) ** 2 for r in returns) / (len(returns) - 1)
+    if var <= 1e-18 or not math.isfinite(var):
+        return None
+    raw = (mean / (var ** 0.5)) * (periods_per_year ** 0.5)
+    return round(raw, 3) if math.isfinite(raw) else None
+
+
 def _equity_curve(house_calls: list[dict[str, Any]]) -> dict[str, Any]:
-    ordered = sorted(house_calls, key=lambda c: c.get("created_at") or "")
-    equity = 1.0
-    peak = 1.0
-    max_dd = 0.0
-    points = [{"date": None, "equity": 1.0}]
-    returns = []
-    trades = 0
-    for call in ordered:
+    """Date-bucketed equal-weighted equity curves (Long/Short + Long-Only).
+
+    Calls on the same decision date form ONE equal-weighted portfolio bucket
+    rather than serial 100%-concentrated bets. Applies realistic market-specific
+    round-trip frictions (15 bps US, 40 bps HKEX) to active trades, including
+    AVOID on the Long/Short leg, while Long-Only holds cash (0% return, 0 bps)
+    on bearish/HOLD calls.
+    """
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    bucket_dates: dict[str, date | None] = {}
+    bucket_labels: dict[str, str | None] = {}
+
+    for idx, call in enumerate(house_calls):
         raw_change = call.get("change_pct")
         if not _is_finite_real(raw_change):
             continue
-        signed = strategy_return(str(call.get("direction") or ""), float(raw_change))
+        direction = str(call.get("direction") or "").strip().upper()
+        signed = strategy_return(direction, float(raw_change))
         if signed is None or not _is_finite_real(signed):
             continue
-        label = str(call.get("direction") or "").upper()
-        cost = 0.001 if label in {"BUY", "SELL"} else 0.0
-        if cost:
-            trades += 1
-        ret = signed / 100.0 - cost
-        returns.append(ret)
-        equity *= 1 + ret
-        peak = max(peak, equity)
-        if peak:
-            max_dd = max(max_dd, (peak - equity) / peak)
-        points.append({"date": call.get("created_at"), "equity": round(equity, 4)})
-    sharpe = None
-    if len(returns) >= 2:
-        mean = sum(returns) / len(returns)
-        var = sum((r - mean) ** 2 for r in returns) / (len(returns) - 1)
-        if var > 0 and math.isfinite(var):
-            sharpe_raw = (mean / (var ** 0.5)) * (52 ** 0.5)
-            if math.isfinite(sharpe_raw):
-                sharpe = round(sharpe_raw, 3)
+
+        raw_created = str(call.get("created_at") or "").strip()
+        day_str = raw_created[:10] if len(raw_created) >= 10 else ""
+        parsed_day: date | None = None
+        if day_str:
+            try:
+                parsed_day = date.fromisoformat(day_str)
+            except ValueError:
+                parsed_day = None
+
+        if parsed_day is not None:
+            key = day_str
+            bucket_dates[key] = parsed_day
+            bucket_labels[key] = day_str
+        else:
+            key = f"__undated_{idx:08d}"
+            bucket_dates[key] = None
+            bucket_labels[key] = raw_created or None
+        buckets.setdefault(key, []).append(call)
+
+    ordered_keys = sorted(
+        buckets.keys(),
+        key=lambda k: (0 if bucket_dates[k] is not None else 1, k),
+    )
+
+    ls_equity = 1.0
+    ls_peak = 1.0
+    ls_max_dd = 0.0
+    ls_points: list[dict[str, Any]] = [{"date": None, "equity": 1.0}]
+    ls_bucket_returns: list[float] = []
+
+    lo_equity = 1.0
+    lo_peak = 1.0
+    lo_max_dd = 0.0
+    lo_points: list[dict[str, Any]] = [{"date": None, "equity": 1.0}]
+    lo_bucket_returns: list[float] = []
+
+    trades = 0
+    trade_net_returns: list[float] = []
+    trade_costs_bps: list[float] = []
+    dated_buckets: list[date] = []
+
+    for key in ordered_keys:
+        bucket = buckets[key]
+        ls_rets: list[float] = []
+        lo_rets: list[float] = []
+        for call in bucket:
+            change = float(call["change_pct"])
+            direction = str(call.get("direction") or "").strip().upper()
+            signed = strategy_return(direction, change)
+            if signed is None or not _is_finite_real(signed):
+                continue
+            mkt = call.get("market") or market_of(str(call.get("ticker") or ""))
+            cost_bps = round_trip_cost_bps(mkt)
+            cost_dec = cost_bps / 10_000.0
+
+            if is_directional(direction):
+                ls_ret = signed / 100.0 - cost_dec
+                trades += 1
+                trade_costs_bps.append(cost_bps)
+                trade_net_returns.append(ls_ret)
+            else:
+                ls_ret = 0.0
+            ls_rets.append(ls_ret)
+
+            if direction in _UP:
+                lo_ret = change / 100.0 - cost_dec
+            else:
+                lo_ret = 0.0
+            lo_rets.append(lo_ret)
+
+        if not ls_rets:
+            continue
+
+        if bucket_dates[key] is not None:
+            dated_buckets.append(bucket_dates[key])
+
+        ls_period_ret = sum(ls_rets) / len(ls_rets)
+        ls_bucket_returns.append(ls_period_ret)
+        ls_equity = max(0.0, ls_equity * (1.0 + ls_period_ret))
+        ls_peak = max(ls_peak, ls_equity)
+        if ls_peak > 0:
+            ls_max_dd = max(ls_max_dd, (ls_peak - ls_equity) / ls_peak)
+        ls_points.append({"date": bucket_labels[key], "equity": round(ls_equity, 4)})
+
+        lo_period_ret = sum(lo_rets) / len(lo_rets)
+        lo_bucket_returns.append(lo_period_ret)
+        lo_equity = max(0.0, lo_equity * (1.0 + lo_period_ret))
+        lo_peak = max(lo_peak, lo_equity)
+        if lo_peak > 0:
+            lo_max_dd = max(lo_max_dd, (lo_peak - lo_equity) / lo_peak)
+        lo_points.append({"date": bucket_labels[key], "equity": round(lo_equity, 4)})
+
+    periods_per_year: float | None = None
+    if len(ls_bucket_returns) >= 2:
+        if len(dated_buckets) >= 2:
+            span_days = (dated_buckets[-1] - dated_buckets[0]).days
+            if span_days >= 7:
+                periods_per_year = min(
+                    52.0,
+                    max(1.0, (len(dated_buckets) - 1) * 365.25 / span_days),
+                )
+            else:
+                periods_per_year = min(52.0, float(len(dated_buckets)))
+        else:
+            periods_per_year = min(52.0, float(len(ls_bucket_returns)))
+
+    ls_sharpe = _calc_sharpe(ls_bucket_returns, periods_per_year)
+    lo_sharpe = _calc_sharpe(lo_bucket_returns, periods_per_year)
+
+    wins = [r for r in trade_net_returns if r > 0]
+    losses = [r for r in trade_net_returns if r < 0]
+    gross_win = sum(wins)
+    gross_loss = abs(sum(losses))
+    profit_factor = (
+        round(gross_win / gross_loss, 4)
+        if gross_loss > 0 and math.isfinite(gross_win / gross_loss)
+        else None
+    )
+    payoff_ratio: float | None = None
+    if wins and losses:
+        avg_win = gross_win / len(wins)
+        avg_loss = gross_loss / len(losses)
+        if avg_loss > 0 and math.isfinite(avg_win / avg_loss):
+            payoff_ratio = round(avg_win / avg_loss, 4)
+    avg_cost_bps = (
+        round(sum(trade_costs_bps) / len(trade_costs_bps), 2)
+        if trade_costs_bps
+        else None
+    )
+
     return {
-        "points": points,
-        "max_drawdown_pct": round(max_dd * 100, 2),
-        "sharpe": sharpe,
+        "points": ls_points,
+        "max_drawdown_pct": round(ls_max_dd * 100, 2),
+        "sharpe": ls_sharpe,
         "trades": trades,
+        "long_only_points": lo_points,
+        "long_only_sharpe": lo_sharpe,
+        "long_only_max_drawdown_pct": round(lo_max_dd * 100, 2),
+        "profit_factor": profit_factor,
+        "payoff_ratio": payoff_ratio,
+        "avg_cost_bps": avg_cost_bps,
     }
 
 
@@ -512,13 +688,24 @@ async def build_performance(
         pred_q = pred_q.where(
             (predictions.c.user_email == user_email) | (predictions.c.user_email.is_(None))
         )
+    prior_change_by_ticker_date: dict[tuple[str, str], float] = {}
+    prior_ts_by_ticker_date: dict[tuple[str, str], str] = {}
     for row in (await db.execute(pred_q)).mappings().all():
         prompt_tokens, completion_tokens, model = _tokens(row["raw_pipeline_state"])
         created = _iso(row["created_at"])
+        ticker_upper = str(row["ticker"] or "").upper()
+        raw_prior = row["change_1w_at_report"]
+        if ticker_upper and _is_finite_real(raw_prior):
+            day_key = (created or "")[:10]
+            ts_key = created or ""
+            prev_ts = prior_ts_by_ticker_date.get((ticker_upper, day_key))
+            if prev_ts is None or ts_key >= prev_ts:
+                prior_ts_by_ticker_date[(ticker_upper, day_key)] = ts_key
+                prior_change_by_ticker_date[(ticker_upper, day_key)] = float(raw_prior)
         calls.append({
             "id": int(row["id"]),
             "source": "analyst",
-            "ticker": str(row["ticker"] or "").upper(),
+            "ticker": ticker_upper,
             "agent_id": row["agent_id"],
             "agent_name": names.get(int(row["agent_id"]), "Analyst") if row["agent_id"] is not None else "Analyst",
             "direction": row["ai_direction"],
@@ -536,7 +723,7 @@ async def build_performance(
             "validation_status": row["validation_score"],
             "confidence": row["confidence"],
             "change_at_report": row["change_1w_at_report"],
-            "market": market_of(str(row["ticker"] or "")),
+            "market": market_of(ticker_upper),
             "model": row["model"] or model,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
@@ -550,6 +737,12 @@ async def build_performance(
         )
     for row in (await db.execute(verdict_q)).mappings().all():
         action = str(row["action"] or "").upper()
+        verdict_ticker = str(row["ticker"] or "").upper()
+        verdict_created = _iso(row["created_at"])
+        verdict_day = (verdict_created or "")[:10]
+        prior_change = prior_change_by_ticker_date.get((verdict_ticker, verdict_day))
+        if prior_change is None and verdict_day:
+            prior_change = prior_change_by_ticker_date.get((verdict_ticker, ""))
         house_horizons = _loads_json(row.get("horizons"))
         scored_days = int(row.get("horizon_days") or 5)
         if isinstance(house_horizons, dict) and any(house_horizons.get(key) for key in ("short", "medium", "long")):
@@ -561,7 +754,7 @@ async def build_performance(
                     "id": int(row["id"]),
                     "verdict_id": int(row["id"]),
                     "source": "house",
-                    "ticker": str(row["ticker"] or "").upper(),
+                    "ticker": verdict_ticker,
                     "agent_id": None,
                     "agent_name": "House",
                     "direction": stance,
@@ -572,13 +765,13 @@ async def build_performance(
                     "benchmark_return": row.get("benchmark_return_5d") if scored else None,
                     "excess_return": row.get("excess_return_5d") if scored else None,
                     "correct": (None if stance == "NO_EDGE" else _truthy(row["verdict_correct"])) if scored else None,
-                    "created_at": _iso(row["created_at"]),
+                    "created_at": verdict_created,
                     "signal_card_id": None,
                     "signal_type": "house",
                     "validation_status": None,
                     "confidence": None,
-                    "change_at_report": None,
-                    "market": market_of(str(row["ticker"] or "")),
+                    "change_at_report": prior_change if scored else None,
+                    "market": market_of(verdict_ticker),
                     "model": "",
                     "prompt_tokens": 0,
                     "completion_tokens": 0,
@@ -589,7 +782,7 @@ async def build_performance(
             "id": int(row["id"]),
             "verdict_id": int(row["id"]),
             "source": "house",
-            "ticker": str(row["ticker"] or "").upper(),
+            "ticker": verdict_ticker,
             "agent_id": None,
             "agent_name": "House",
             "direction": action,
@@ -600,13 +793,13 @@ async def build_performance(
             "benchmark_return": row.get("benchmark_return_5d"),
             "excess_return": row.get("excess_return_5d"),
             "correct": None if action == "NO_EDGE" else _truthy(row["verdict_correct"]),
-            "created_at": _iso(row["created_at"]),
+            "created_at": verdict_created,
             "signal_card_id": None,
             "signal_type": "house",
             "validation_status": None,
             "confidence": None,
-            "change_at_report": None,
-            "market": market_of(str(row["ticker"] or "")),
+            "change_at_report": prior_change,
+            "market": market_of(verdict_ticker),
             "model": "",
             "prompt_tokens": 0,
             "completion_tokens": 0,

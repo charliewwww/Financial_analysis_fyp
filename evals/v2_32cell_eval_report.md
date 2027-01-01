@@ -1,3 +1,6 @@
+> **[DEPRECATED / UNVERIFIED — DO NOT CITE]**
+> This report was generated prior to the P0 point-in-time (PIT) lookahead fixes, `T+1` open execution, short-side excess-return sign correction, realistic US (`15 bps`) / HKEX (`40 bps`) transaction frictions, and effective-N statistical power checks. Do not cite these numbers as verified out-of-sample performance.
+
 # MarketPulse v2 — 32-Cell Multi-Market (US + HKEX) Institutional Evaluation Report
 
 > **Evaluation Scope:** STATISTICALLY MEANINGFUL SAMPLE (`n = 32 >= 30`) | **8 Equities** (`NVDA`, `MSFT`, `LLY`, `TSLA` vs `SPY`; `0700.HK`, `9988.HK`, `1299.HK`, `3690.HK` vs `^HSI` with bilingual English + Traditional Chinese CJK news & HKEX filings) × **4 Consecutive Weekly Cutoffs** (`2026-05-21`, `2026-05-28`, `2026-06-04`, `2026-06-11`).

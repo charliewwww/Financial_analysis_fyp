@@ -11,7 +11,13 @@ import re
 from typing import Any
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
-_SIGNALS = {"BULLISH", "BEARISH", "NEUTRAL"}
+_SIGNALS = {"BULLISH", "BEARISH", "NEUTRAL", "NO_EDGE"}
+_SIGNAL_ALIASES = {
+    "ABSTAIN": "NO_EDGE",
+    "INSUFFICIENT": "NO_EDGE",
+    "NO EDGE": "NO_EDGE",
+    "NO-EDGE": "NO_EDGE",
+}
 
 
 def _object_from_text(text: str) -> dict[str, Any]:
@@ -61,6 +67,7 @@ def extract_structured_call(text: str) -> dict[str, Any]:
     if not raw:
         return {}
     signal = str(raw.get("signal") or raw.get("direction") or "").strip().upper()
+    signal = _SIGNAL_ALIASES.get(signal, signal)
     if signal not in _SIGNALS:
         signal = ""
     conviction = raw.get("conviction")

@@ -5,6 +5,7 @@ Uses the `yfinance` library (free, no API key needed).
 Provides: current price, price history, key financial metrics, and basic info.
 """
 
+import contextvars
 import yfinance as yf
 import pandas as pd
 from datetime import datetime, timedelta
@@ -12,6 +13,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import time as _time
 
 import logging
+
+from data_sources.shared_fetch import get_pit_as_of_date
+
 logger = logging.getLogger(__name__)
 
 # Retry parameters for transient yfinance failures
@@ -28,18 +32,23 @@ def get_stock_snapshot(ticker: str, as_of_date: str | None = None) -> dict:
     data on/before that date and current fundamentals are dropped, so the
     result contains no lookahead (used by the point-in-time backtest).
     """
+    effective_as_of = (as_of_date or "").strip() or get_pit_as_of_date().strip() or None
     last_err = None
     for attempt in range(_YFINANCE_RETRIES + 1):
         try:
             stock = yf.Ticker(ticker)
 
-            if as_of_date:
+            if effective_as_of:
                 # Point-in-time: only data up to and including the cutoff.
-                end = pd.Timestamp(as_of_date) + pd.Timedelta(days=1)
-                start = pd.Timestamp(as_of_date) - pd.Timedelta(days=120)
-                hist = stock.history(start=start.date().isoformat(), end=end.date().isoformat())
+                end = pd.Timestamp(effective_as_of) + pd.Timedelta(days=1)
+                start = pd.Timestamp(effective_as_of) - pd.Timedelta(days=120)
+                hist = stock.history(
+                    start=start.date().isoformat(),
+                    end=end.date().isoformat(),
+                    auto_adjust=True,
+                )
                 if not hist.empty:
-                    hist = hist[hist.index.date <= pd.Timestamp(as_of_date).date()]
+                    hist = hist[hist.index.date <= pd.Timestamp(effective_as_of).date()]
                 info = {}  # drop current fundamentals to avoid lookahead
             else:
                 info = stock.info
@@ -56,9 +65,9 @@ def get_stock_snapshot(ticker: str, as_of_date: str | None = None) -> dict:
 
             return {
                 "ticker": ticker,
-                "price": round(current_price, 2),
-                "change_1w_pct": round(change_1w, 2) if change_1w else None,
-                "change_1m_pct": round(change_1m, 2) if change_1m else None,
+                "price": round(float(current_price), 2),
+                "change_1w_pct": round(float(change_1w), 2) if change_1w is not None else None,
+                "change_1m_pct": round(float(change_1m), 2) if change_1m is not None else None,
                 "volume": int(hist["Volume"].iloc[-1]) if not pd.isna(hist["Volume"].iloc[-1]) else None,
                 "avg_volume": info.get("averageVolume"),
                 "market_cap": info.get("marketCap"),
@@ -193,7 +202,8 @@ def get_sector_prices(tickers: list[str]) -> list[dict]:
 
     with ThreadPoolExecutor(max_workers=min(len(tickers), 6)) as pool:
         future_to_ticker = {
-            pool.submit(get_stock_snapshot, t): t for t in tickers
+            pool.submit(contextvars.copy_context().run, get_stock_snapshot, t): t
+            for t in tickers
         }
         for future in as_completed(future_to_ticker):
             ticker = future_to_ticker[future]
@@ -218,6 +228,9 @@ def get_price_history(ticker: str, period: str = "6mo") -> pd.DataFrame:
     Returns:
         DataFrame with Date, Open, High, Low, Close, Volume columns
     """
+    pit = get_pit_as_of_date().strip()
+    if pit:
+        return get_price_history_as_of(ticker, pit, lookback_days=400)
     try:
         stock = yf.Ticker(ticker)
         hist = stock.history(period=period)
@@ -237,7 +250,11 @@ def get_price_history_as_of(ticker: str, as_of_date: str, lookback_days: int = 4
     try:
         end = pd.Timestamp(as_of_date) + pd.Timedelta(days=1)
         start = pd.Timestamp(as_of_date) - pd.Timedelta(days=lookback_days)
-        hist = yf.Ticker(ticker).history(start=start.date().isoformat(), end=end.date().isoformat())
+        hist = yf.Ticker(ticker).history(
+            start=start.date().isoformat(),
+            end=end.date().isoformat(),
+            auto_adjust=True,
+        )
         if not hist.empty:
             hist = hist[hist.index.date <= pd.Timestamp(as_of_date).date()]
         return hist

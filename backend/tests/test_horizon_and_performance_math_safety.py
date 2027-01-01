@@ -272,8 +272,9 @@ def test_summarize_skips_non_finite_metrics_without_emitting_nan_or_inf() -> Non
     assert report["counts"]["correct"] == 3
     # Followed returns: +4.0, +2.0 (SELL on -2%), +1.0 -> avg = 7/3 = 2.3333
     assert report["avg_followed_return_pct"] == round(7.0 / 3.0, 4)
-    # Only the 2 calls with finite benchmark_return contribute: (4-1)=3.0 and (2-0.5)=1.5 -> avg 2.25
-    assert report["avg_excess_followed_pct"] == 2.25
+    # Only the 2 calls with finite benchmark_return contribute: BUY (+4.0 - 1.0) = +3.0
+    # and SELL -(-2.0 - 0.5) = +2.5 (corrected short-side excess alpha sign) -> avg 2.75
+    assert report["avg_excess_followed_pct"] == 2.75
     assert report["baselines"]["benchmark_avg_pct"] == 0.75
     # Brier score uses only the 2 finite probability_up entries: ((0.75-1)^2 + (0.3-0)^2) / 2 = 0.07625
     assert report["brier_score"] == round(((0.75 - 1.0) ** 2 + (0.3 - 0.0) ** 2) / 2.0, 4)

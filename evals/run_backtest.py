@@ -1,15 +1,25 @@
 """
-Point-in-time model backtest — DeepSeek V4 Pro vs V4 Flash vs Gemma-4-31B.
+Point-in-time model backtest — unified scoring, zero-lookahead execution,
+multi-mode evaluation (full-desk, single-analyst, single-llm), blinding,
+and full statistical rigor.
 
 For each (model x ticker x cutoff) it runs the REAL analysis pipeline frozen to
 the cutoff date (no lookahead: as-of prices/technicals + dated vector-store
-news, no filings/macro, no RAG, no DB writes), then grades:
+news, no filings/macro, no RAG, no DB writes, use_lessons=False), then grades:
 
-  * Prediction accuracy : predicted direction vs the ACTUAL move the following
-                          week (forward_return).
-  * Reasoning depth     : existing LLM-as-judge rubric (1-5).
-  * Speed               : wall-clock + summed node LLM time.
-  * Cost                : tokens x published per-token price.
+  * Prediction accuracy : graded via backend/app/services/horizon.py:is_correct
+                          against the realized forward_return (defaulting to
+                          next_open execution to avoid T_close lookahead).
+  * Intent-to-treat     : attempted, completed, failed, unparsed, completion_rate,
+                          intent_to_treat_hit_rate (zero silent error censoring).
+  * Statistical rigor   : effective_n, Wilson CIs, p vs coin & always-up,
+                          Brier & Brier Skill Score, Spearman IC, and net excess
+                          return after 15 bps (US) / 40 bps (HKEX) frictions.
+  * Modes               : full-desk (all 4 built-in specialists + House verdict),
+                          single-analyst (legacy single graph), single-llm
+                          (zero-debate PIT ablation).
+  * Blinding (--anonymize): deterministic ticker/company/date scrubbing + price
+                          rescaling for pre-cutoff contamination ablation.
 
 Part B is a controlled head-to-head: the SAME fixed prompt through each model
 (removes pipeline variance) for a clean speed/tokens/cost/depth comparison.
@@ -17,24 +27,36 @@ Part B is a controlled head-to-head: the SAME fixed prompt through each model
 Outputs a full-provenance Markdown report + a raw JSON sidecar.
 
 Usage:
-    python -m evals.run_backtest --smoke      # 1 cell, validates the machinery
-    python -m evals.run_backtest              # full 3 x 3 x 3 = 27 cells + Part B
+    python -m evals.run_backtest --smoke --provider ollama --judge-provider none
+    python -m evals.run_backtest --mode full-desk --execution next_open --temperature 0.0
+    python -m evals.run_backtest --mode single-llm --anonymize --provider ollama
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
+import hashlib
+import inspect
 import json
+import math
 import os
+import re
+import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
-# ── Repo-root importable + load env, but DISABLE Langfuse for clean timing ──
+# ── Repo-root & backend importable + load env, DISABLE Langfuse for clean timing ──
 ROOT = Path(__file__).resolve().parents[1]
+BACKEND_DIR = ROOT / "backend"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
 from dotenv import load_dotenv  # noqa: E402
 load_dotenv(ROOT / ".env")
@@ -42,14 +64,71 @@ load_dotenv(ROOT / ".env")
 os.environ.pop("LANGFUSE_PUBLIC_KEY", None)
 os.environ.pop("LANGFUSE_SECRET_KEY", None)
 
+import agents.llm_client as _llm_client_mod  # noqa: E402
 from agents.llm_client import (  # noqa: E402
-    llm_credentials_override, call_llm,
-    set_call_extra_body, reset_token_meter, get_token_meter,
+    llm_credentials_override,
+    call_llm,
+    set_call_extra_body,
+    reset_token_meter,
+    get_token_meter,
+)
+
+
+@contextmanager
+def _fallback_temperature_override(_temperature: float | None):
+    yield
+
+
+temperature_override = getattr(
+    _llm_client_mod, "temperature_override", _fallback_temperature_override
+)
+
+
+@contextmanager
+def _apply_temperature_override(temperature: float | None):
+    """Apply `agents.llm_client.temperature_override` when available (or patched)."""
+    ctx_fn = (
+        temperature_override
+        if temperature_override is not _fallback_temperature_override
+        else getattr(
+            _llm_client_mod, "temperature_override", _fallback_temperature_override
+        )
+    )
+    with ctx_fn(temperature):
+        yield
+from app.services.horizon import (  # noqa: E402
+    DEFAULT_NEUTRAL_BAND_PCT,
+    HKEX_ROUND_TRIP_COST_BPS,
+    MIN_MEANINGFUL_SAMPLES,
+    US_ROUND_TRIP_COST_BPS,
+    _is_finite_real,
+    benchmark_for,
+    binomial_p_value,
+    brier_score,
+    brier_skill_score,
+    combine_horizon_stances,
+    compute_prompt_hash,
+    directional_breakdown,
+    effective_sample_size,
+    excess_strategy_return,
+    information_coefficient,
+    is_correct,
+    is_directional,
+    market_of,
+    median,
+    round_trip_cost_bps,
+    strategy_return,
+    wilson_interval,
 )
 from workflows.weekly_analysis import _run_sector_graph  # noqa: E402
 from evals.llm_judge import run_llm_judge  # noqa: E402
-from evals.point_in_time import forward_return  # noqa: E402
+from evals.point_in_time import fetch_point_in_time, forward_return  # noqa: E402
 from models.state import PipelineState  # noqa: E402
+from utils.structured_call import (  # noqa: E402
+    extract_horizons,
+    extract_structured_call,
+    midpoint_pct,
+)
 
 DEEPSEEK_BASE = "https://api.deepseek.com"
 OPENROUTER_BASE = "https://openrouter.ai/api/v1"
@@ -124,8 +203,441 @@ CUTOFFS = ["2026-06-11", "2026-06-18", "2026-06-25"]
 
 OUT_DIR = ROOT / "evals" / "backtest_results"
 
+SINGLE_LLM_SYSTEM = (
+    "You are a disciplined equity analyst performing a single-pass point-in-time "
+    "evaluation with no multi-agent debate. Rely ONLY on the frozen snapshot provided. "
+    "Do not invent external facts or dates. End with a fenced JSON block containing: "
+    '{"signal": "BULLISH"|"BEARISH"|"NEUTRAL"|"NO_EDGE", "conviction": 1-5, '
+    '"probability_up": 0.0-1.0, "expected_move_pct": float, "horizon_days": 5, '
+    '"catalyst": "...", "risk": "..."}.'
+)
+
+SINGLE_LLM_PROMPT_TEMPLATE = (
+    "Analyze {asset_label} as of {as_of_label} for the next 5 trading days using ONLY "
+    "the frozen point-in-time snapshot below.\n\n"
+    "FROZEN POINT-IN-TIME SNAPSHOT:\n{snapshot_json}\n\n"
+    "Provide a concise 3-4 sentence thesis citing only the provided snapshot, then end "
+    "with the required fenced JSON block."
+)
+
+# ── Anonymization constants (pure blinded pre-cutoff ablation) ─────
+
+_COMPANY_STOPWORDS = frozenset({
+    "inc", "corp", "corporation", "ltd", "limited", "plc", "holdings", "holding",
+    "group", "company", "co", "the", "and", "for", "international", "global",
+    "technologies", "technology", "pharmaceuticals", "semiconductors", "automotive",
+    "energy", "bank", "financial", "services", "systems", "sa", "ag", "nv", "adr",
+})
+
+_PRICE_LEVEL_KEYS = frozenset({
+    "price", "current_price", "open", "high", "low", "close",
+    "prev_close", "previous_close", "day_high", "day_low",
+    "week_52_high", "week_52_low", "fifty_two_week_high", "fifty_two_week_low",
+    "52w_high", "52w_low",
+    "ma_20", "ma_50", "ma_200", "sma_20", "sma_50", "sma_200",
+    "sma20", "sma50", "sma200", "ema_12", "ema_26", "ema12", "ema26",
+    "vwap", "support", "resistance", "support_level", "resistance_level",
+    "pivot", "atr", "atr_14",
+    "bb_upper", "bb_middle", "bb_lower",
+    "bollinger_upper", "bollinger_middle", "bollinger_lower",
+    "macd", "macd_line", "macd_signal", "macd_hist", "macd_histogram",
+    "target_price", "stop_price", "invalidation_price",
+})
+
+_PERCENT_OR_RATIO_SUBSTRINGS = (
+    "pct", "percent", "ratio", "rsi", "yield", "beta", "margin",
+    "growth", "score", "rank", "position", "stoch", "adx", "vol_",
+    "realized_vol", "volatility", "change_1", "change_3", "change_5",
+    "change_10", "change_20", "change_ytd", "up_week_rate", "excess_",
+    "zscore",
+)
+
+_BENCHMARK_TEXT_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])\^(?:HSI|GSPC|IXIC|DJI)(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])2800\.HK(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])(?:SPY|QQQ|HSI|HSCEI|HSTECH)(?![A-Za-z0-9])"
+    r"|\bHang\s+Seng(?:\s+(?:Tech\s+)?Index)?\b"
+    r"|\bS&P\s*500\b"
+    r"|恒生科技指數|恆生科技指數|恒生指數|恆生指數|恒指|恆指|國企指數|科指|標普500|納斯達克|納指)",
+    re.IGNORECASE,
+)
+_CURRENCY_CODE_RE = re.compile(r"(?<![A-Za-z])(?:HKD|USD|CNY|RMB|EUR|GBP|JPY)(?![A-Za-z])")
+_CJK_CURRENCY_RE = re.compile(r"(?:港元|港幣|美元|美金|人民幣)")
+_CURRENCY_PREFIX_LEAK_RE = re.compile(r"(?<![A-Za-z])(?:HK|US)\$", re.IGNORECASE)
+_EXCHANGE_CODE_RE = re.compile(
+    r"(?:(?<![A-Za-z])(?:HKEXnews|HKEX|SEHK|NYSE|NASDAQ|SSE|SZSE)(?![A-Za-z])"
+    r"|香港交易所|港交所|聯交所|披露易|港股|美股|華爾街|香港)",
+    re.IGNORECASE,
+)
+_REGIONAL_OUTLET_RE = re.compile(
+    r"(?:(?<![A-Za-z])(?:AAStocks|ETNet|HKEXnews|Eastmoney|Caixin|SCMP|Yahoo\s+Finance\s+HK)(?![A-Za-z])"
+    r"|阿思達克|經濟通|信報|明報|東方日報)",
+    re.IGNORECASE,
+)
+
+_ISO_DATE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})-(\d{2})-(\d{2})(?!\d)")
+_DATE_OR_YEAR_RE = re.compile(
+    r"(?<!\d)((?:19|20)\d{2})-(\d{2})-(\d{2})(?!\d)"
+    r"|(?<!\d)((?:19|20)\d{2})(?!\d|\.\d|\.HK\b)"
+)
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_CURRENCY_PRICE_RE = re.compile(
+    r"(?P<prefix>HK\$|US\$|\$)\s*(?P<num>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?!\s*(?:[BMKT]\b|billion|million|trillion|thousand))",
+    re.IGNORECASE,
+)
+_CODE_PRICE_RE = re.compile(
+    r"(?<![A-Za-z])(?:HKD|USD|CNY|RMB|EUR|GBP|JPY)\s*(?P<num>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?!\s*(?:[BMKT]\b|billion|million|trillion|thousand))",
+    re.IGNORECASE,
+)
+_CJK_PRICE_RE = re.compile(
+    r"(?P<num>\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:港元|港幣|美元|美金|人民幣)"
+    r"(?!\s*(?:億|萬|兆))"
+)
+_PROPER_NOUN_SPAN_RE = re.compile(r"\b([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})+)\b")
+_SAFE_TITLE_WORDS = frozenset({
+    "The", "This", "That", "These", "Those", "New", "High", "Low", "Strong",
+    "Weak", "Higher", "Lower", "Gross", "Operating", "Net", "Free", "Cash",
+    "Flow", "Price", "Target", "Market", "Cap", "Moving", "Average", "Technical",
+    "Analysis", "Relative", "Strength", "Volume", "Revenue", "Earnings",
+    "Guidance", "Quarter", "Annual", "Fiscal", "Weekly", "Monthly", "Daily",
+    "Bullish", "Bearish", "Neutral", "Buy", "Sell", "Hold", "Expected", "Move",
+    "Key", "Risk", "Catalyst", "Supply", "Chain", "Demand", "Growth", "Margin",
+    "Margins", "Profit", "Sales", "Shares", "Stock", "Index", "Sector", "Data",
+    "Report", "Update", "Consensus", "Estimate", "Estimates", "Valuation",
+    "Multiple", "Yield", "Balance", "Sheet", "January", "February", "March",
+    "April", "May", "June", "July", "August", "September", "October",
+    "November", "December", "Monday", "Tuesday", "Wednesday", "Thursday",
+    "Friday", "Saturday", "Sunday",
+})
+
+
+def _is_leap_year(year: int) -> bool:
+    return (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
+
+
+def _shift_iso_dates_and_years(text: str, *, cutoff_year: int | None, years: int = 10) -> str:
+    """Shift ISO YYYY-MM-DD dates (incl. ISO-8601 timestamps) and nearby 4-digit
+    years (incl. FY2026 / 2026Q2 / 2026年) forward by `years` in one pass."""
+    if not text:
+        return text
+
+    def _repl(match: re.Match[str]) -> str:
+        if match.group(1) is not None:
+            yr = int(match.group(1)) + years
+            mo = int(match.group(2))
+            dy = int(match.group(3))
+            if mo == 2 and dy == 29 and not _is_leap_year(yr):
+                dy = 28
+            return f"{yr:04d}-{mo:02d}-{dy:02d}"
+        yr_str = match.group(4)
+        if yr_str is not None and cutoff_year is not None:
+            yr = int(yr_str)
+            if (cutoff_year - 4) <= yr <= (cutoff_year + 2):
+                return str(yr + years)
+        return match.group(0)
+
+    return _DATE_OR_YEAR_RE.sub(_repl, text)
+
+
+def _deterministic_price_scale(ticker: str, cutoff: str) -> float:
+    """Return a deterministic non-trivial price multiplier in [1.35, 3.80]."""
+    digest = hashlib.sha256(f"{ticker.strip().upper()}|{cutoff.strip()}".encode("utf-8")).hexdigest()
+    frac = int(digest[:8], 16) / float(0xFFFFFFFF)
+    scale = round(1.35 + frac * 2.45, 4)
+    return scale if abs(scale - 1.0) >= 0.1 else 1.7321
+
+
+def _should_scale_price_key(key: str) -> bool:
+    low = key.strip().lower()
+    if low in _PRICE_LEVEL_KEYS:
+        return True
+    if any(token in low for token in _PERCENT_OR_RATIO_SUBSTRINGS):
+        return False
+    return False
+
+
+def _canonicalize_ticker(ticker: str) -> str:
+    """Normalize ticker symbols (e.g. `700.HK` -> `0700.HK`) for registry lookups."""
+    clean = str(ticker or "").strip().upper()
+    if clean.endswith(".HK"):
+        stem = clean[:-3]
+        if stem.isdigit() and len(stem) < 4:
+            return f"{stem.zfill(4)}.HK"
+    return clean
+
+
+def _known_company_names(ticker: str) -> list[str]:
+    """Return known English and CJK company names for `ticker` via numerical_validator."""
+    canonical = _canonicalize_ticker(ticker)
+    try:
+        from utils.numerical_validator import company_names_for
+        names = company_names_for(canonical) or company_names_for(ticker) or []
+        return [str(n).strip() for n in names if str(n).strip()]
+    except Exception:
+        return []
+
+
+def _resolve_company_name(ticker: str) -> str:
+    """Resolve human-readable company name for CLI `--tickers` when known."""
+    clean = _canonicalize_ticker(ticker)
+    if not clean:
+        return ""
+    for tk, comp, _sec in TICKERS:
+        if _canonicalize_ticker(tk) == clean and comp:
+            return comp
+    names = _known_company_names(clean)
+    if names:
+        return names[0]
+    return clean
+
+
+def _anonymized_identity(
+    cutoff: str,
+    *,
+    asset_index: int = 1,
+    date_shift_years: int = 10,
+) -> tuple[str, str]:
+    """Deterministic `(alias, shifted_cutoff)` pair shared by all anonymized modes."""
+    alias = f"ASSET_{max(1, int(asset_index)):02d}"
+    cutoff_year: int | None = None
+    m_yr = re.match(r"^\s*(\d{4})", str(cutoff or ""))
+    if m_yr:
+        cutoff_year = int(m_yr.group(1))
+    shifted_cutoff = _shift_iso_dates_and_years(
+        str(cutoff or ""), cutoff_year=cutoff_year, years=date_shift_years
+    )
+    return alias, shifted_cutoff
+
+
+def _strip_anonymization_metadata(obj: Any) -> Any:
+    """Recursively drop internal `_anonymization` keys before prompt serialization."""
+    if isinstance(obj, dict):
+        return {
+            k: _strip_anonymization_metadata(v)
+            for k, v in obj.items()
+            if k != "_anonymization"
+        }
+    if isinstance(obj, list):
+        return [_strip_anonymization_metadata(item) for item in obj]
+    return obj
+
+
+def anonymize_pit_snapshot(
+    snapshot: dict[str, Any],
+    ticker: str,
+    company: str,
+    cutoff: str,
+    *,
+    asset_index: int = 1,
+    date_shift_years: int = 10,
+) -> dict[str, Any]:
+    """Deterministically blind a point-in-time snapshot for pre-cutoff ablation.
+
+    - Pure function: deep-copies `snapshot` and never mutates the input.
+    - Maps `ticker` (and HKEX unpadded variants) + `company` + known English/CJK
+      aliases from `utils.numerical_validator.company_names_for` to `ASSET_01`.
+    - Replaces benchmark (`^HSI`, `SPY`, ...) with `BENCH_01` and currency
+      (`HKD`, `USD`, ...) with `CCY`.
+    - Strips URLs and shifts ISO dates + cutoff-era years by +10 years.
+    - Rescales absolute price-level fields (and inline `$NNN.NN` prices) by a
+      deterministic non-trivial factor while preserving all `%` changes,
+      ratios, and dimensionless oscillators (RSI, volume_ratio, etc.) untouched.
+    - Does NOT store the original ticker, company, or cutoff inside the output.
+    """
+    alias, shifted_cutoff = _anonymized_identity(
+        cutoff, asset_index=asset_index, date_shift_years=date_shift_years
+    )
+    canonical_ticker = _canonicalize_ticker(ticker)
+    scale = _deterministic_price_scale(canonical_ticker or ticker, cutoff)
+    cutoff_year: int | None = None
+    m_yr = re.match(r"^\s*(\d{4})", str(cutoff or ""))
+    if m_yr:
+        cutoff_year = int(m_yr.group(1))
+
+    # Build ordered case-insensitive scrub patterns (longest first)
+    raw_terms: list[str] = []
+    clean_ticker = str(ticker or "").strip()
+    if clean_ticker:
+        raw_terms.append(clean_ticker)
+    if canonical_ticker and canonical_ticker.lower() != clean_ticker.lower():
+        raw_terms.append(canonical_ticker)
+    hk_ref = canonical_ticker or clean_ticker.upper()
+    if hk_ref.endswith(".HK"):
+        stem = hk_ref[:-3]
+        unpadded = stem.lstrip("0") or stem
+        if unpadded != stem:
+            raw_terms.append(f"{unpadded}.HK")
+        if len(stem) >= 4:
+            raw_terms.append(stem)
+
+    name_sources: list[str] = []
+    clean_company = str(company or "").strip()
+    if clean_company:
+        name_sources.append(clean_company)
+    name_sources.extend(_known_company_names(canonical_ticker or clean_ticker))
+
+    for name in name_sources:
+        raw_terms.append(name)
+        for token in re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]+", name):
+            is_cjk = any(ord(ch) > 127 for ch in token)
+            if is_cjk:
+                if len(token) >= 2:
+                    raw_terms.append(token)
+            elif len(token) >= 3 and token.lower() not in _COMPANY_STOPWORDS:
+                raw_terms.append(token)
+
+    # Deduplicate longest-first so full names match before shorter tokens
+    seen_low: set[str] = set()
+    ordered_terms: list[str] = []
+    for term in sorted(raw_terms, key=len, reverse=True):
+        low = term.lower()
+        if low and low not in seen_low:
+            seen_low.add(low)
+            ordered_terms.append(term)
+
+    term_patterns = [
+        re.compile(re.escape(t), re.IGNORECASE)
+        if any(ord(ch) > 127 for ch in t)
+        else re.compile(rf"(?<![A-Za-z0-9]){re.escape(t)}(?![A-Za-z0-9])", re.IGNORECASE)
+        for t in ordered_terms
+    ]
+
+    def _scrub_text(text: str) -> str:
+        if not text:
+            return text
+        out = _URL_RE.sub("[REDACTED_URL]", text)
+        for pat in term_patterns:
+            out = pat.sub(alias, out)
+        out = _BENCHMARK_TEXT_RE.sub("BENCH_01", out)
+
+        def _scale_inline_price(match: re.Match[str]) -> str:
+            raw_num = match.group("num").replace(",", "")
+            try:
+                val = float(raw_num)
+            except ValueError:
+                return match.group(0)
+            scaled = val * scale
+            return f"${scaled:.2f}"
+
+        def _scale_code_price(match: re.Match[str]) -> str:
+            raw_num = match.group("num").replace(",", "")
+            try:
+                val = float(raw_num)
+            except ValueError:
+                return match.group(0)
+            scaled = val * scale
+            return f"CCY {scaled:.2f}"
+
+        def _scale_cjk_price(match: re.Match[str]) -> str:
+            raw_num = match.group("num").replace(",", "")
+            try:
+                val = float(raw_num)
+            except ValueError:
+                return match.group(0)
+            scaled = val * scale
+            return f"{scaled:.2f} CCY"
+
+        out = _CURRENCY_PRICE_RE.sub(_scale_inline_price, out)
+        out = _CODE_PRICE_RE.sub(_scale_code_price, out)
+        out = _CJK_PRICE_RE.sub(_scale_cjk_price, out)
+        out = _CURRENCY_PREFIX_LEAK_RE.sub("$", out)
+        out = _CURRENCY_CODE_RE.sub("CCY", out)
+        out = _CJK_CURRENCY_RE.sub("CCY", out)
+        out = _EXCHANGE_CODE_RE.sub("[EXCHANGE]", out)
+        out = _REGIONAL_OUTLET_RE.sub("[SOURCE]", out)
+
+        def _mask_proper_noun(match: re.Match[str]) -> str:
+            span = match.group(1)
+            words = span.split()
+            if any(w in _SAFE_TITLE_WORDS for w in words):
+                return span
+            return "[ENTITY]"
+
+        out = _PROPER_NOUN_SPAN_RE.sub(_mask_proper_noun, out)
+        out = _shift_iso_dates_and_years(out, cutoff_year=cutoff_year, years=date_shift_years)
+        return out
+
+    def _transform(obj: Any, parent_key: str = "") -> Any:
+        if isinstance(obj, dict):
+            new_dict: dict[str, Any] = {}
+            for k, v in obj.items():
+                k_low = str(k).strip().lower()
+                if k_low in {"ticker", "symbol"} and isinstance(v, str):
+                    new_dict[k] = alias
+                elif k_low in {"name", "company", "shortname", "longname", "company_name"} and isinstance(v, str):
+                    new_dict[k] = alias
+                elif k_low in {"benchmark", "benchmark_ticker"} and isinstance(v, str) and v.strip():
+                    new_dict[k] = "BENCH_01"
+                elif k_low == "currency" and isinstance(v, str) and v.strip():
+                    new_dict[k] = "CCY"
+                elif k_low == "source" and isinstance(v, str) and v.strip():
+                    new_dict[k] = "SOURCE_ARCHIVE"
+                elif k_low in {"link", "url", "source_url", "publisher_url"} and isinstance(v, str):
+                    new_dict[k] = ""
+                elif _should_scale_price_key(k_low) and _is_finite_real(v):
+                    new_dict[k] = round(float(v) * scale, 4)
+                else:
+                    new_dict[k] = _transform(v, parent_key=k_low)
+            return new_dict
+        if isinstance(obj, list):
+            return [_transform(item, parent_key=parent_key) for item in obj]
+        if isinstance(obj, str):
+            return _scrub_text(obj)
+        return obj
+
+    cloned = copy.deepcopy(snapshot)
+    blinded = _transform(cloned)
+    if isinstance(blinded, dict):
+        blinded["_anonymization"] = {
+            "alias": alias,
+            "price_scale": scale,
+            "date_shift_years": date_shift_years,
+            "shifted_cutoff": shifted_cutoff,
+        }
+    return blinded
+
 
 # ── Helpers ────────────────────────────────────────────────────────
+
+def get_git_sha() -> str:
+    """Return short git commit SHA for run provenance, or 'unknown'."""
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short=12", "HEAD"],
+            cwd=str(ROOT),
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        sha = out.decode("utf-8", errors="ignore").strip()
+        return sha or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def resolve_prompt_hash(mode: str) -> str:
+    """Deterministic 16-hex SHA-256 hash over prompt templates used by `mode`."""
+    parts: list[str] = [f"mode={mode}"]
+    if mode == "single-llm":
+        parts.extend([SINGLE_LLM_SYSTEM, SINGLE_LLM_PROMPT_TEMPLATE])
+    else:
+        try:
+            from app.core.builtin_agents import (
+                BUILTIN_AGENTS,
+                CHIEF_STRATEGIST_PROMPT,
+            )
+            if mode == "full-desk":
+                for agent in BUILTIN_AGENTS:
+                    parts.append(f"{agent.name}:{agent.identity_layer}")
+                parts.append(CHIEF_STRATEGIST_PROMPT)
+            else:
+                parts.append(BUILTIN_AGENTS[0].identity_layer)
+        except Exception:
+            parts.append("default_analyst_prompt")
+    parts.extend([PART_B_SYSTEM, PART_B_PROMPT])
+    return compute_prompt_hash(parts)
+
 
 def make_sector(ticker: str, company: str, sector_name: str) -> dict:
     return {
@@ -163,25 +675,307 @@ def node_path(state) -> list[dict]:
     return out
 
 
-# ── Part A: one point-in-time pipeline cell ────────────────────────
+def grade_prediction(predicted_direction: str | None, actual: dict | None) -> bool | None:
+    """Unified grading via backend/app/services/horizon.py:is_correct.
 
-def run_cell(model: dict, ticker: str, company: str, sector_name: str, cutoff: str) -> dict:
-    sector = make_sector(ticker, company, sector_name)
+    Eliminates the P1 contradiction where forward_return's fixed/banded
+    actual_direction marked a +0.8% BULLISH call as a miss inside a 2% band.
+    """
+    if not actual or not predicted_direction:
+        return None
+    change_pct = actual.get("change_pct")
+    if not _is_finite_real(change_pct):
+        return None
+    band = actual.get("neutral_band_pct")
+    resolved_band = float(band) if _is_finite_real(band) and float(band) > 0 else DEFAULT_NEUTRAL_BAND_PCT
+    return is_correct(predicted_direction, float(change_pct), band=resolved_band)
+
+
+_BENCH_FWD_CACHE: dict[tuple[str, str, str, int], dict | None] = {}
+
+
+def _call_forward_return(
+    ticker: str,
+    cutoff: str,
+    *,
+    days: int = 7,
+    execution: str = "next_open",
+) -> dict | None:
+    """Invoke evals.point_in_time.forward_return with execution= when supported."""
+    try:
+        sig = inspect.signature(forward_return)
+        accepts_exec = "execution" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        accepts_exec = False
+
+    if accepts_exec:
+        return forward_return(ticker, cutoff, days=days, execution=execution)
+    return forward_return(ticker, cutoff, days=days)
+
+
+def _fetch_realized_outcome(
+    ticker: str,
+    cutoff: str,
+    *,
+    days: int = 7,
+    execution: str = "next_open",
+) -> dict | None:
+    """Fetch realized forward_return for ticker plus date-aligned market benchmark."""
+    fwd = _call_forward_return(ticker, cutoff, days=days, execution=execution)
+    if not isinstance(fwd, dict):
+        return fwd
+
+    bench_tk = benchmark_for(ticker)
+    if fwd.get("benchmark_return_pct") is None and bench_tk != ticker:
+        cache_key = (bench_tk, cutoff, execution, days)
+        if cache_key not in _BENCH_FWD_CACHE:
+            _BENCH_FWD_CACHE[cache_key] = _call_forward_return(
+                bench_tk, cutoff, days=days, execution=execution
+            )
+        bench_fwd = _BENCH_FWD_CACHE[cache_key]
+        dates_aligned = (
+            isinstance(bench_fwd, dict)
+            and bool(fwd.get("entry_date"))
+            and bool(fwd.get("settled_on"))
+            and bench_fwd.get("entry_date") == fwd.get("entry_date")
+            and bench_fwd.get("settled_on") == fwd.get("settled_on")
+        )
+        if (
+            dates_aligned
+            and _is_finite_real(bench_fwd.get("change_pct"))
+            and _is_finite_real(fwd.get("change_pct"))
+        ):
+            bench_ret = round(float(bench_fwd["change_pct"]), 4)
+            fwd = dict(fwd)
+            fwd["benchmark_ticker"] = bench_tk
+            fwd["benchmark_return_pct"] = bench_ret
+            fwd["excess_return_pct"] = round(float(fwd["change_pct"]) - bench_ret, 4)
+        else:
+            fwd = dict(fwd)
+            fwd["benchmark_return_pct"] = None
+            fwd["excess_return_pct"] = None
+    return fwd
+
+
+def _invoke_sector_graph_safe(
+    sector_id: str,
+    sector: dict,
+    *,
+    agent_name: str,
+    agent_identity: str = "",
+    as_of_date: str = "",
+    temperature: float = 0.0,
+    use_lessons: bool = False,
+    run_evals: bool = False,
+) -> PipelineState:
+    """Call _run_sector_graph forwarding optional kwargs only when supported."""
+    kwargs: dict[str, Any] = {
+        "agent_name": agent_name,
+        "agent_identity": agent_identity,
+        "max_fetch_retries": 0,
+        "max_validation_retries": 0,
+        "as_of_date": as_of_date,
+    }
+    try:
+        params = inspect.signature(_run_sector_graph).parameters
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        if has_var_kw or "temperature" in params:
+            kwargs["temperature"] = temperature
+        if has_var_kw or "use_lessons" in params:
+            kwargs["use_lessons"] = use_lessons
+        if has_var_kw or "run_evals" in params:
+            kwargs["run_evals"] = run_evals
+    except (TypeError, ValueError):
+        pass
+    return _run_sector_graph(sector_id, sector, **kwargs)
+
+
+_VALID_BACKTEST_SIGNALS = frozenset({
+    "BULLISH", "BEARISH", "NEUTRAL",
+    "BUY", "SELL", "HOLD", "AVOID",
+    "NO_EDGE", "ABSTAIN",
+})
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+
+
+def _extract_raw_json_block(text: str) -> dict[str, Any]:
+    """Extract the last fenced JSON dict (or fallback balanced `{...}` dict) from text."""
+    if not text:
+        return {}
+    matches = list(_FENCED_JSON_RE.finditer(text))
+    for match in reversed(matches):
+        try:
+            parsed = json.loads(match.group(1))
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    # Balanced-brace fallback scanning from the end so nested dicts work without fences.
+    candidates: list[dict[str, Any]] = []
+    depth = 0
+    start = -1
+    in_str = False
+    esc = False
+    for idx, ch in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = idx
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    try:
+                        parsed = json.loads(text[start : idx + 1])
+                        if isinstance(parsed, dict):
+                            candidates.append(parsed)
+                    except json.JSONDecodeError:
+                        pass
+                    start = -1
+    return candidates[-1] if candidates else {}
+
+
+def _extract_json_signal(text: str) -> str | None:
+    """Parse explicit JSON `signal` (including NO_EDGE/ABSTAIN) before prose fallbacks."""
+    raw = _extract_raw_json_block(text)
+    if not raw:
+        return None
+    for key in ("signal", "direction", "action"):
+        raw_val = str(raw.get(key) or "").strip().upper()
+        if not raw_val:
+            continue
+        if raw_val in {"NO EDGE", "NO-EDGE", "ABSTAIN", "INSUFFICIENT"}:
+            return "NO_EDGE"
+        if raw_val in _VALID_BACKTEST_SIGNALS:
+            return raw_val
+    return None
+
+
+def _extract_direction_from_text(text: str) -> str | None:
+    """Fallback directional extractor when fenced JSON is missing."""
+    json_sig = _extract_json_signal(text or "")
+    if json_sig:
+        return json_sig
+    structured = extract_structured_call(text or "")
+    if structured.get("signal"):
+        return str(structured["signal"]).upper()
+    m = re.search(r"\b(NO_EDGE|ABSTAIN|BULLISH|BEARISH|NEUTRAL|BUY|SELL|HOLD|AVOID)\b", text or "", re.IGNORECASE)
+    return m.group(1).upper() if m else None
+
+
+# ── Part A: point-in-time runners (single-analyst / full-desk / single-llm) ──
+
+@contextmanager
+def _anonymized_pit_context(
+    ticker: str,
+    company: str,
+    cutoff: str,
+    *,
+    sector_name: str = "",
+    enabled: bool,
+):
+    """When enabled, intercept point-in-time fetches using the REAL cutoff/ticker
+    and return a blinded snapshot (shifted dates <= shifted_cutoff, metadata stripped)."""
+    if not enabled:
+        yield
+        return
+    import evals.point_in_time as pit_mod
+    import workflows.nodes as nodes_mod
+
+    orig_pit = pit_mod.fetch_point_in_time
+    orig_nodes = getattr(nodes_mod, "fetch_point_in_time", None)
+
+    def _blinded_fetch(_tickers: list[str], _sector_dict: dict, _as_of_date: str) -> dict:
+        real_sector = make_sector(
+            ticker,
+            company,
+            sector_name or _sector_dict.get("description", ""),
+        )
+        raw = orig_pit([ticker], real_sector, cutoff)
+        blinded = anonymize_pit_snapshot(raw, ticker, company, cutoff)
+        return _strip_anonymization_metadata(blinded)
+
+    pit_mod.fetch_point_in_time = _blinded_fetch
+    if orig_nodes is not None:
+        nodes_mod.fetch_point_in_time = _blinded_fetch
+    try:
+        yield
+    finally:
+        pit_mod.fetch_point_in_time = orig_pit
+        if orig_nodes is not None:
+            nodes_mod.fetch_point_in_time = orig_nodes
+
+
+def run_single_analyst_cell(
+    model: dict,
+    ticker: str,
+    company: str,
+    sector_name: str,
+    cutoff: str,
+    *,
+    execution: str = "next_open",
+    temperature: float = 0.0,
+    anonymize: bool = False,
+) -> dict:
+    """Legacy single-analyst LangGraph pipeline cell with unified grading."""
+    alias, shifted_cutoff = _anonymized_identity(cutoff)
+    effective_ticker = alias if anonymize else ticker
+    effective_as_of = shifted_cutoff if anonymize else cutoff
+    sector = (
+        make_sector(alias, alias, "Blinded Equity")
+        if anonymize
+        else make_sector(ticker, company, sector_name)
+    )
+    sector_id = f"{alias.lower()}_bt" if anonymize else f"{ticker.lower()}_bt"
     key = os.getenv(model["key_env"], "") or ("ollama" if "11434" in model["base"] else "")
-    rec: dict = {
-        "model": model["id"], "model_label": model["label"],
-        "ticker": ticker, "company": company, "sector": sector_name, "cutoff": cutoff,
+    rec: dict[str, Any] = {
+        "model": model["id"],
+        "model_label": model["label"],
+        "ticker": ticker,
+        "company": company,
+        "sector": sector_name,
+        "market": market_of(ticker),
+        "cutoff": cutoff,
+        "mode": "single-analyst",
+        "execution": execution,
+        "temperature": temperature,
+        "anonymize": bool(anonymize),
+        "use_lessons": False,
+        "prompt_sha256": resolve_prompt_hash("single-analyst"),
     }
     t0 = time.time()
     try:
-        with llm_credentials_override(api_key=key, base_url=model["base"], model=model["id"]):
+        with (
+            _anonymized_pit_context(
+                ticker, company, cutoff, sector_name=sector_name, enabled=anonymize
+            ),
+            llm_credentials_override(api_key=key, base_url=model["base"], model=model["id"]),
+            _apply_temperature_override(temperature),
+        ):
             set_call_extra_body(model.get("extra_body"))
             reset_token_meter()
-            state = _run_sector_graph(
-                f"{ticker.lower()}_bt", sector,
+            state = _invoke_sector_graph_safe(
+                sector_id,
+                sector,
                 agent_name="Backtest",
-                max_fetch_retries=0, max_validation_retries=0,
-                as_of_date=cutoff,
+                as_of_date=effective_as_of,
+                temperature=temperature,
+                use_lessons=False,
+                run_evals=False,
             )
             pin, pout = get_token_meter()
             set_call_extra_body(None)
@@ -193,13 +987,23 @@ def run_cell(model: dict, ticker: str, company: str, sector_name: str, cutoff: s
     rec["wall_seconds"] = round(time.time() - t0, 2)
 
     preds = getattr(state, "ai_predictions", None) or []
-    pred = next((p for p in preds if p.get("ticker") == ticker), preds[0] if preds else None)
-    rec["predicted_direction"] = (pred or {}).get("direction")
+    pred = next(
+        (p for p in preds if p.get("ticker") in {effective_ticker, ticker}),
+        preds[0] if preds else None,
+    )
+    analysis_full = getattr(state, "analysis_text", "") or ""
+    json_signal = _extract_json_signal(analysis_full)
+    structured = extract_structured_call(analysis_full)
+    rec["predicted_direction"] = (
+        (pred or {}).get("direction") or json_signal or structured.get("signal")
+    )
     rec["predicted_change"] = (pred or {}).get("predicted_change", "")
+    rec["probability_up"] = structured.get("probability_up")
+    rec["expected_move_pct"] = structured.get("expected_move_pct")
     rec["reasoning"] = (pred or {}).get("reasoning", "")
     rec["key_risk"] = (pred or {}).get("key_risk", "")
-    rec["analysis_excerpt"] = (getattr(state, "analysis_text", "") or "")[:1400]
-    rec["analysis_full"] = getattr(state, "analysis_text", "") or ""
+    rec["analysis_excerpt"] = analysis_full[:1400]
+    rec["analysis_full"] = analysis_full
     rec["validation_status"] = getattr(state, "validation_status", "")
     rec["validation_issues"] = getattr(state, "validation_issues", []) or []
     rec["confidence_score"] = getattr(state, "confidence_score", None)
@@ -217,23 +1021,517 @@ def run_cell(model: dict, ticker: str, company: str, sector_name: str, cutoff: s
     if JUDGE is not None:
         try:
             judge_key = os.getenv(JUDGE["key_env"], "") or ("ollama" if "11434" in JUDGE["base"] else "")
-            with llm_credentials_override(api_key=judge_key, base_url=JUDGE["base"], model=JUDGE["id"]):
+            with (
+                llm_credentials_override(api_key=judge_key, base_url=JUDGE["base"], model=JUDGE["id"]),
+                _apply_temperature_override(temperature),
+            ):
                 set_call_extra_body(JUDGE.get("extra_body"))
-                judge = run_llm_judge(state)
-                set_call_extra_body(None)
+                try:
+                    judge = run_llm_judge(state)
+                finally:
+                    set_call_extra_body(None)
             rec["judge"] = judge
             rec["reasoning_depth_1to5"] = judge_depth_1to5(judge)
         except Exception as e:
             rec["judge_error"] = str(e)
 
-    # Actual outcome the following week
-    fwd = forward_return(ticker, cutoff, days=7)
+    # Actual outcome the following week — graded strictly via horizon.is_correct
+    fwd = _fetch_realized_outcome(ticker, cutoff, days=7, execution=execution)
     rec["actual"] = fwd
-    if fwd and rec.get("predicted_direction"):
-        rec["hit"] = rec["predicted_direction"] == fwd["actual_direction"]
-    else:
-        rec["hit"] = None
+    rec["hit"] = grade_prediction(rec.get("predicted_direction"), fwd)
     return rec
+
+
+def run_full_desk_cell(
+    model: dict,
+    ticker: str,
+    company: str,
+    sector_name: str,
+    cutoff: str,
+    *,
+    execution: str = "next_open",
+    temperature: float = 0.0,
+    anonymize: bool = False,
+    use_chief_llm: bool = False,
+    chief_llm: bool | None = None,
+) -> dict:
+    """Run all 4 built-in specialist analysts frozen at `cutoff` (use_lessons=False)
+    and aggregate their House verdict via combine_horizon_stances / _rule_based_verdict
+    (+ optional Chief Strategist LLM synthesis). Logs every analyst vote AND the House call.
+    """
+    from app.core.builtin_agents import BUILTIN_AGENTS, CHIEF_STRATEGIST_PROMPT
+    from app.schemas.analysis import ChiefVerdictAnalystView
+    from app.services.chief_strategist import (
+        _extract_json_object,
+        _normalize_action,
+        _rule_based_verdict,
+    )
+
+    effective_chief_llm = use_chief_llm if chief_llm is None else bool(chief_llm)
+    alias, shifted_cutoff = _anonymized_identity(cutoff)
+    effective_ticker = alias if anonymize else ticker
+    effective_as_of = shifted_cutoff if anonymize else cutoff
+    sector = (
+        make_sector(alias, alias, "Blinded Equity")
+        if anonymize
+        else make_sector(ticker, company, sector_name)
+    )
+    key = os.getenv(model["key_env"], "") or ("ollama" if "11434" in model["base"] else "")
+    rec: dict[str, Any] = {
+        "model": model["id"],
+        "model_label": model["label"],
+        "ticker": ticker,
+        "company": company,
+        "sector": sector_name,
+        "market": market_of(ticker),
+        "cutoff": cutoff,
+        "mode": "full-desk",
+        "execution": execution,
+        "temperature": temperature,
+        "anonymize": bool(anonymize),
+        "use_lessons": False,
+        "prompt_sha256": resolve_prompt_hash("full-desk"),
+    }
+
+    t0 = time.time()
+    analyst_votes: list[dict[str, Any]] = []
+    analyst_views: list[ChiefVerdictAnalystView] = []
+    horizon_inputs: list[dict[str, Any]] = []
+    total_pin = 0
+    total_pout = 0
+    total_llm_s = 0.0
+    articles_used = 0
+    unparsed_analyst_votes = 0
+    probs: list[float] = []
+    exp_moves: list[float] = []
+    val_statuses: list[str] = []
+
+    try:
+        with (
+            _anonymized_pit_context(
+                ticker, company, cutoff, sector_name=sector_name, enabled=anonymize
+            ),
+            llm_credentials_override(api_key=key, base_url=model["base"], model=model["id"]),
+            _apply_temperature_override(temperature),
+        ):
+            set_call_extra_body(model.get("extra_body"))
+            for idx, specialist in enumerate(BUILTIN_AGENTS, start=1):
+                reset_token_meter()
+                desk_sector_id = (
+                    f"{alias.lower()}_desk_{idx}"
+                    if anonymize
+                    else f"{ticker.lower()}_desk_{idx}"
+                )
+                state = _invoke_sector_graph_safe(
+                    desk_sector_id,
+                    sector,
+                    agent_name=specialist.name,
+                    agent_identity=specialist.identity_layer,
+                    as_of_date=effective_as_of,
+                    temperature=temperature,
+                    use_lessons=False,
+                    run_evals=False,
+                )
+                pin, pout = get_token_meter()
+                total_pin += pin
+                total_pout += pout
+                total_llm_s += sum(
+                    n.duration_seconds
+                    for n in (getattr(state, "node_executions", []) or [])
+                    if (n.llm_prompt_tokens or n.llm_completion_tokens)
+                )
+                articles_used = max(articles_used, len(getattr(state, "articles", []) or []))
+
+                analysis_text = getattr(state, "analysis_text", "") or ""
+                json_signal = _extract_json_signal(analysis_text)
+                structured = extract_structured_call(analysis_text)
+                horizons = structured.get("horizons") or extract_horizons(analysis_text)
+                preds = getattr(state, "ai_predictions", None) or []
+                pred = next(
+                    (p for p in preds if p.get("ticker") in {effective_ticker, ticker}),
+                    preds[0] if preds else None,
+                )
+
+                raw_sig = (
+                    (pred or {}).get("direction")
+                    or json_signal
+                    or structured.get("signal")
+                )
+                sig_norm = str(raw_sig or "").strip().upper()
+                vote_dir: str | None
+                if sig_norm in {"BULLISH", "BUY", "LONG"}:
+                    vote_dir = "BULLISH"
+                elif sig_norm in {"BEARISH", "SELL", "SHORT", "AVOID"}:
+                    vote_dir = "BEARISH"
+                elif sig_norm in {"NEUTRAL", "HOLD"}:
+                    vote_dir = "NEUTRAL"
+                elif sig_norm in {"NO_EDGE", "ABSTAIN"}:
+                    vote_dir = "NO_EDGE"
+                else:
+                    vote_dir = None
+                    unparsed_analyst_votes += 1
+
+                conv = int(structured.get("conviction") or 3)
+                conv = max(1, min(5, conv))
+                prob = structured.get("probability_up")
+                exp = structured.get("expected_move_pct")
+                if exp is None:
+                    exp = midpoint_pct((pred or {}).get("predicted_change"))
+                if _is_finite_real(prob):
+                    probs.append(float(prob))
+                if _is_finite_real(exp):
+                    exp_moves.append(float(exp))
+
+                v_status = str(getattr(state, "validation_status", "") or "")
+                val_statuses.append(v_status)
+                one_line = str((pred or {}).get("reasoning") or analysis_text[:280]).strip()
+
+                analyst_votes.append({
+                    "agent_name": specialist.name,
+                    "direction": vote_dir,
+                    "unparsed": vote_dir is None,
+                    "conviction": conv,
+                    "probability_up": prob,
+                    "expected_move_pct": exp,
+                    "horizons": horizons,
+                    "validation_status": v_status,
+                    "prompt_tokens": pin,
+                    "completion_tokens": pout,
+                    "one_line": one_line[:320],
+                })
+                if vote_dir in {"BULLISH", "BEARISH", "NEUTRAL"}:
+                    analyst_views.append(
+                        ChiefVerdictAnalystView(
+                            agent_id=idx,
+                            agent_name=specialist.name,
+                            signal=vote_dir,  # type: ignore[arg-type]
+                            conviction=conv,
+                            one_line=one_line[:400],
+                        )
+                    )
+                horizon_inputs.append({
+                    "name": specialist.name,
+                    "horizons": horizons,
+                    "hit_rate": None,
+                    "hit_rates": {},
+                })
+
+            house_horizons = combine_horizon_stances(horizon_inputs)
+            rule_verdict = _rule_based_verdict(
+                ticker,
+                analyst_views,
+                generated_at=f"{cutoff}T00:00:00+00:00",
+            )
+            house_action = rule_verdict.action
+            house_conviction = rule_verdict.conviction
+            house_summary = rule_verdict.summary
+            house_deciding_reason = rule_verdict.deciding_reason
+            house_prob = round(sum(probs) / len(probs), 4) if probs else None
+            house_exp = round(sum(exp_moves) / len(exp_moves), 4) if exp_moves else None
+            synthesizer = "rule_based"
+
+            # Optional Chief Strategist LLM synthesis (strictly use_lessons=False, zero DB)
+            if effective_chief_llm and analyst_views:
+                chief_ticker_label = alias if anonymize else ticker
+                chief_cutoff_label = shifted_cutoff if anonymize else cutoff
+                parsed_votes = [v for v in analyst_votes if v.get("direction") is not None]
+                bench_lines = [
+                    f"- {v['agent_name']}: {v['direction']} (conviction {v['conviction']}/5, "
+                    f"P(up)={v['probability_up']}, exp={v['expected_move_pct']}%, "
+                    f"validation={v['validation_status'] or 'unknown'}) — {v['one_line']}"
+                    for v in parsed_votes
+                ]
+                chief_user = (
+                    f"Ticker: {chief_ticker_label} (as of {chief_cutoff_label}; point-in-time desk synthesis, no lessons).\n"
+                    f"Specialist bench ({len(bench_lines)} analysts):\n"
+                    + "\n".join(bench_lines)
+                )
+                reset_token_meter()
+                try:
+                    raw_chief = call_llm(
+                        prompt=chief_user,
+                        system_prompt=CHIEF_STRATEGIST_PROMPT,
+                        temperature=temperature,
+                        max_tokens=1000,
+                    )
+                    cpin, cpout = get_token_meter()
+                    total_pin += cpin
+                    total_pout += cpout
+                    parsed_chief = _extract_json_object(raw_chief)
+                    if parsed_chief:
+                        house_action = _normalize_action(parsed_chief.get("action"))
+                        if _is_finite_real(parsed_chief.get("conviction")):
+                            house_conviction = max(1, min(5, int(round(float(parsed_chief["conviction"])))))
+                        if _is_finite_real(parsed_chief.get("probability_up")):
+                            house_prob = round(max(0.0, min(1.0, float(parsed_chief["probability_up"]))), 4)
+                        if _is_finite_real(parsed_chief.get("expected_move_pct")):
+                            house_exp = round(float(parsed_chief["expected_move_pct"]), 4)
+                        house_summary = str(parsed_chief.get("summary") or house_summary)
+                        house_deciding_reason = str(parsed_chief.get("deciding_reason") or house_deciding_reason)
+                        synthesizer = "chief_strategist_llm"
+                except Exception as chief_exc:
+                    rec["chief_llm_fallback_reason"] = str(chief_exc)
+
+            set_call_extra_body(None)
+    except Exception as e:
+        set_call_extra_body(None)
+        rec["error"] = f"full-desk: {e}"
+        rec["wall_seconds"] = round(time.time() - t0, 2)
+        return rec
+
+    rec["wall_seconds"] = round(time.time() - t0, 2)
+    rec["predicted_direction"] = house_action
+    rec["predicted_change"] = f"{house_exp:+.2f}%" if _is_finite_real(house_exp) else ""
+    rec["probability_up"] = house_prob
+    rec["expected_move_pct"] = house_exp
+    rec["reasoning"] = house_deciding_reason
+    rec["analysis_excerpt"] = house_summary[:1400]
+    rec["analysis_full"] = house_summary
+    rec["validation_status"] = (
+        "PASSED"
+        if val_statuses and all(s.upper() == "PASSED" for s in val_statuses)
+        else (val_statuses[0] if val_statuses else "")
+    )
+    rec["validation_issues"] = []
+    rec["confidence_score"] = house_conviction * 2
+    rec["prompt_tokens"] = total_pin
+    rec["completion_tokens"] = total_pout
+    rec["llm_seconds"] = round(total_llm_s, 2)
+    rec["articles_used"] = articles_used
+    rec["unparsed_analyst_votes"] = unparsed_analyst_votes
+    rec["cost_usd"] = cost_usd(model, total_pin, total_pout)
+    rec["house_verdict"] = {
+        "action": house_action,
+        "conviction": house_conviction,
+        "agreement": rule_verdict.agreement,
+        "deciding_reason": house_deciding_reason,
+        "summary": house_summary,
+        "synthesizer": synthesizer,
+        "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
+    }
+    rec["house_horizons"] = house_horizons
+
+    fwd = _fetch_realized_outcome(ticker, cutoff, days=7, execution=execution)
+    rec["actual"] = fwd
+    rec["hit"] = grade_prediction(rec.get("predicted_direction"), fwd)
+    for vote in analyst_votes:
+        vote["hit"] = grade_prediction(vote.get("direction"), fwd)
+    rec["analyst_votes"] = analyst_votes
+    return rec
+
+
+def _serialize_single_llm_snapshot(
+    snapshot: dict[str, Any], *, max_chars: int = 12000
+) -> str:
+    """Serialize PIT snapshot for `single-llm` with `prices` and `technicals`
+    guaranteed intact (never truncated by verbose `news` items)."""
+    if not isinstance(snapshot, dict):
+        return json.dumps(snapshot, indent=2, default=str)[:max_chars]
+
+    # Put core market data FIRST so news can never push prices/technicals out.
+    ordered: dict[str, Any] = {}
+    for key in ("prices", "technicals", "macro", "context", "filings"):
+        if key in snapshot:
+            ordered[key] = snapshot[key]
+    for key, val in snapshot.items():
+        if key not in ordered and key != "news":
+            ordered[key] = val
+
+    raw_news = snapshot.get("news") if isinstance(snapshot.get("news"), list) else []
+    compact_news: list[dict[str, Any]] = []
+    for item in raw_news:
+        if not isinstance(item, dict):
+            continue
+        entry: dict[str, Any] = {}
+        for nk in ("title", "source", "published", "summary"):
+            val = item.get(nk)
+            if val is None or val == "":
+                continue
+            if nk == "summary" and isinstance(val, str) and len(val) > 320:
+                val = val[:317] + "..."
+            entry[nk] = val
+        if entry:
+            compact_news.append(entry)
+
+    # Greedily add compact news items while staying strictly inside `max_chars`
+    # and producing syntactically valid JSON.
+    included_news: list[dict[str, Any]] = []
+    ordered["news"] = included_news
+    candidate_json = json.dumps(ordered, indent=2, default=str)
+    for article in compact_news:
+        trial = included_news + [article]
+        ordered["news"] = trial
+        trial_json = json.dumps(ordered, indent=2, default=str)
+        if len(trial_json) <= max_chars:
+            included_news = trial
+            candidate_json = trial_json
+        else:
+            break
+    ordered["news"] = included_news
+
+    # If even non-news sections (e.g. huge filings) exceed max_chars, retry with
+    # compact separators while preserving prices & technicals in full.
+    if len(candidate_json) > max_chars:
+        ordered["news"] = included_news[:5]
+        candidate_json = json.dumps(ordered, separators=(",", ":"), default=str)
+    if len(candidate_json) > max_chars and isinstance(ordered.get("filings"), list):
+        ordered["filings"] = ordered["filings"][:3]
+        candidate_json = json.dumps(ordered, separators=(",", ":"), default=str)
+    return candidate_json
+
+
+def run_single_llm_cell(
+    model: dict,
+    ticker: str,
+    company: str,
+    sector_name: str,
+    cutoff: str,
+    *,
+    execution: str = "next_open",
+    temperature: float = 0.0,
+    anonymize: bool = False,
+) -> dict:
+    """Single zero-debate LLM call on the exact same frozen PIT snapshot for
+    controlled multi-agent ablation."""
+    sector = make_sector(ticker, company, sector_name)
+    key = os.getenv(model["key_env"], "") or ("ollama" if "11434" in model["base"] else "")
+    rec: dict[str, Any] = {
+        "model": model["id"],
+        "model_label": model["label"],
+        "ticker": ticker,
+        "company": company,
+        "sector": sector_name,
+        "market": market_of(ticker),
+        "cutoff": cutoff,
+        "mode": "single-llm",
+        "execution": execution,
+        "temperature": temperature,
+        "anonymize": bool(anonymize),
+        "prompt_sha256": resolve_prompt_hash("single-llm"),
+    }
+    t0 = time.time()
+    try:
+        snapshot = fetch_point_in_time([ticker], sector, cutoff)
+        if anonymize:
+            prompt_snapshot = anonymize_pit_snapshot(snapshot, ticker, company, cutoff)
+            meta = prompt_snapshot.get("_anonymization") or {}
+            asset_label = meta.get("alias", "ASSET_01")
+            as_of_label = meta.get("shifted_cutoff", cutoff)
+            sanitized_for_prompt = _strip_anonymization_metadata(prompt_snapshot)
+        else:
+            sanitized_for_prompt = snapshot
+            asset_label = f"{ticker} ({company})"
+            as_of_label = cutoff
+
+        snapshot_json = _serialize_single_llm_snapshot(sanitized_for_prompt, max_chars=12000)
+        if anonymize:
+            assert "_anonymization" not in snapshot_json, "Anonymization metadata leaked into single-llm prompt"
+            assert "price_scale" not in snapshot_json, "price_scale leaked into single-llm prompt"
+            assert "date_shift_years" not in snapshot_json, "date_shift_years leaked into single-llm prompt"
+
+        prompt = SINGLE_LLM_PROMPT_TEMPLATE.format(
+            asset_label=asset_label,
+            as_of_label=as_of_label,
+            snapshot_json=snapshot_json,
+        )
+
+        with (
+            llm_credentials_override(api_key=key, base_url=model["base"], model=model["id"]),
+            _apply_temperature_override(temperature),
+        ):
+            set_call_extra_body(model.get("extra_body"))
+            reset_token_meter()
+            content = call_llm(
+                prompt=prompt,
+                system_prompt=SINGLE_LLM_SYSTEM,
+                temperature=temperature,
+                max_tokens=1500,
+            )
+            pin, pout = get_token_meter()
+            set_call_extra_body(None)
+    except Exception as e:
+        set_call_extra_body(None)
+        rec["error"] = f"single-llm: {e}"
+        rec["wall_seconds"] = round(time.time() - t0, 2)
+        return rec
+
+    rec["wall_seconds"] = round(time.time() - t0, 2)
+    text = content or ""
+    json_signal = _extract_json_signal(text)
+    structured = extract_structured_call(text)
+    direction = json_signal or structured.get("signal") or _extract_direction_from_text(text)
+    rec["predicted_direction"] = direction
+    exp = structured.get("expected_move_pct")
+    rec["predicted_change"] = f"{exp:+.2f}%" if _is_finite_real(exp) else ""
+    rec["probability_up"] = structured.get("probability_up")
+    rec["expected_move_pct"] = exp
+    rec["reasoning"] = structured.get("catalyst") or text[:400]
+    rec["key_risk"] = structured.get("risk") or ""
+    rec["analysis_excerpt"] = text[:1400]
+    rec["analysis_full"] = text
+    rec["validation_status"] = "UNVALIDATED_SINGLE_LLM"
+    rec["validation_issues"] = []
+    rec["confidence_score"] = (structured.get("conviction") or 3) * 2
+    rec["prompt_tokens"] = pin
+    rec["completion_tokens"] = pout
+    rec["llm_seconds"] = rec["wall_seconds"]
+    rec["articles_used"] = len((snapshot or {}).get("news") or [])
+    rec["node_path"] = [{"node": "single_llm", "status": "completed", "seconds": rec["wall_seconds"]}]
+    rec["cost_usd"] = cost_usd(model, pin, pout)
+
+    fwd = _fetch_realized_outcome(ticker, cutoff, days=7, execution=execution)
+    rec["actual"] = fwd
+    rec["hit"] = grade_prediction(rec.get("predicted_direction"), fwd)
+    return rec
+
+
+def run_cell(
+    model: dict,
+    ticker: str,
+    company: str,
+    sector_name: str,
+    cutoff: str,
+    *,
+    mode: str = "single-analyst",
+    execution: str = "next_open",
+    temperature: float = 0.0,
+    anonymize: bool = False,
+    use_chief_llm: bool = False,
+) -> dict:
+    """Dispatch a single point-in-time evaluation cell by mode."""
+    if mode == "full-desk":
+        return run_full_desk_cell(
+            model,
+            ticker,
+            company,
+            sector_name,
+            cutoff,
+            execution=execution,
+            temperature=temperature,
+            anonymize=anonymize,
+            use_chief_llm=use_chief_llm,
+        )
+    if mode == "single-llm":
+        return run_single_llm_cell(
+            model,
+            ticker,
+            company,
+            sector_name,
+            cutoff,
+            execution=execution,
+            temperature=temperature,
+            anonymize=anonymize,
+        )
+    return run_single_analyst_cell(
+        model,
+        ticker,
+        company,
+        sector_name,
+        cutoff,
+        execution=execution,
+        temperature=temperature,
+        anonymize=anonymize,
+    )
 
 
 # ── Part B: identical fixed prompt through each model ──────────────
@@ -256,16 +1554,23 @@ PART_B_PROMPT = (
 )
 
 
-def run_part_b(model: dict) -> dict:
+def run_part_b(model: dict, *, temperature: float = 0.0) -> dict:
     key = os.getenv(model["key_env"], "") or ("ollama" if "11434" in model["base"] else "")
-    rec = {"model": model["id"], "model_label": model["label"]}
+    rec: dict[str, Any] = {"model": model["id"], "model_label": model["label"], "temperature": temperature}
     t0 = time.time()
     try:
-        with llm_credentials_override(api_key=key, base_url=model["base"], model=model["id"]):
+        with (
+            llm_credentials_override(api_key=key, base_url=model["base"], model=model["id"]),
+            _apply_temperature_override(temperature),
+        ):
             set_call_extra_body(model.get("extra_body"))
             reset_token_meter()
-            content = call_llm(prompt=PART_B_PROMPT, system_prompt=PART_B_SYSTEM,
-                               temperature=0.3, max_tokens=1200)
+            content = call_llm(
+                prompt=PART_B_PROMPT,
+                system_prompt=PART_B_SYSTEM,
+                temperature=temperature,
+                max_tokens=1200,
+            )
             pin, pout = get_token_meter()
             set_call_extra_body(None)
         rec["seconds"] = round(time.time() - t0, 2)
@@ -278,10 +1583,15 @@ def run_part_b(model: dict) -> dict:
             st = PipelineState(sector_name="NVDA fixed-prompt", sector_tickers=["NVDA"])
             st.analysis_text = content or ""
             judge_key = os.getenv(JUDGE["key_env"], "") or ("ollama" if "11434" in JUDGE["base"] else "")
-            with llm_credentials_override(api_key=judge_key, base_url=JUDGE["base"], model=JUDGE["id"]):
+            with (
+                llm_credentials_override(api_key=judge_key, base_url=JUDGE["base"], model=JUDGE["id"]),
+                _apply_temperature_override(temperature),
+            ):
                 set_call_extra_body(JUDGE.get("extra_body"))
-                judge = run_part_b_judge(st)
-                set_call_extra_body(None)
+                try:
+                    judge = run_part_b_judge(st)
+                finally:
+                    set_call_extra_body(None)
             rec["reasoning_depth_1to5"] = judge_depth_1to5(judge)
             rec["judge"] = judge
     except Exception as e:
@@ -301,90 +1611,146 @@ def run_part_b_judge(state) -> dict:
 # ── Aggregation + Markdown ─────────────────────────────────────────
 
 def _avg(nums: list) -> float | None:
-    nums = [n for n in nums if isinstance(n, (int, float))]
+    nums = [n for n in nums if isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n)]
     return round(sum(nums) / len(nums), 2) if nums else None
 
 
 def summarize_statistical_rigor(results_a: list[dict], models: list[dict] | None = None) -> dict:
-    """Compute Wilson CIs, binomial p-values, Brier/IC, and naive baselines
-    using the same statistical engine as ``backend/app/services/horizon.py``.
+    """Compute intent-to-treat completion metrics, Wilson CIs, binomial p-values,
+    effective sample size, Brier & BSS, IC, and friction-adjusted net excess
+    returns using the same statistical engine as ``backend/app/services/horizon.py``.
     """
-    backend_dir = str(ROOT / "backend")
-    if backend_dir not in sys.path:
-        sys.path.insert(0, backend_dir)
-    from app.services.horizon import (
-        MIN_MEANINGFUL_SAMPLES,
-        binomial_p_value,
-        brier_score,
-        directional_breakdown,
-        information_coefficient,
-        is_directional,
-        median,
-        strategy_return,
-        wilson_interval,
-    )
-    from utils.structured_call import extract_structured_call, midpoint_pct
 
     def _stats_for(cells: list[dict]) -> dict:
-        valid = [r for r in cells if "error" not in r]
-        graded = [
-            r for r in valid
-            if r.get("hit") is not None and isinstance((r.get("actual") or {}).get("change_pct"), (int, float))
-        ]
-        n = len(graded)
-        hits = sum(1 for r in graded if r["hit"])
+        attempted = len(cells)
+        valid = [r for r in cells if not r.get("error")]
+        completed = len(valid)
+        failed = attempted - completed
+        unparsed = sum(
+            1 for r in valid if not str(r.get("predicted_direction") or "").strip()
+        )
+        completion_rate = round(completed / attempted, 4) if attempted else None
+
+        graded_pairs: list[tuple[dict, bool]] = []
+        dir_calls: list[dict[str, Any]] = []
+        eff_calls: list[dict[str, Any]] = []
+
+        for r in valid:
+            actual = r.get("actual") or {}
+            raw_change = actual.get("change_pct")
+            direction = str(r.get("predicted_direction") or "").strip().upper()
+            if not _is_finite_real(raw_change):
+                continue
+            change = float(raw_change)
+            computed_hit = grade_prediction(direction, actual) if direction else None
+            if direction:
+                dir_calls.append({
+                    "ticker": r.get("ticker"),
+                    "created_at": r.get("cutoff") or r.get("created_at") or "",
+                    "direction": direction,
+                    "change_pct": change,
+                    "correct": computed_hit,
+                })
+            if computed_hit is not None:
+                graded_pairs.append((r, computed_hit))
+                eff_calls.append({
+                    "ticker": r.get("ticker"),
+                    "created_at": r.get("cutoff") or r.get("created_at") or "",
+                    "direction": direction,
+                    "change_pct": change,
+                    "correct": computed_hit,
+                })
+
+        n = len(graded_pairs)
+        hits = sum(1 for _, h in graded_pairs if h)
         hit_rate = round(hits / n, 4) if n else None
+        intent_to_treat_hit_rate = round(hits / attempted, 4) if attempted else None
         w_low, w_high = wilson_interval(hits, n) if n else (None, None)
         p_val = binomial_p_value(hits, n) if n else None
 
-        # Separate active directional calls (BULLISH/BEARISH) from NEUTRAL/NO_EDGE
-        dir_calls = [
-            {
-                "direction": r.get("predicted_direction"),
-                "change_pct": float(r["actual"]["change_pct"]),
-                "correct": (
-                    (str(r.get("predicted_direction") or "").upper() in {"BULLISH", "BUY"} and float(r["actual"]["change_pct"]) > 0)
-                    or (str(r.get("predicted_direction") or "").upper() in {"BEARISH", "SELL"} and float(r["actual"]["change_pct"]) < 0)
-                ) if is_directional(r.get("predicted_direction")) else r.get("hit"),
-            }
-            for r in graded
-        ]
         dir_bd = directional_breakdown(dir_calls)
+        eff = effective_sample_size(eff_calls)
 
         followed: list[float] = []
+        net_followed: list[float] = []
+        net_excess: list[float] = []
         brier_pairs: list[tuple[float, int]] = []
         ic_pred: list[float] = []
         ic_actual: list[float] = []
         always_up_hits = 0
         always_up_n = 0
-        clean_pass = sum(1 for r in valid if (r.get("validation_status") or "").upper() == "PASSED")
+        clean_pass = sum(
+            1 for r in valid if (r.get("validation_status") or "").upper() == "PASSED"
+        )
 
-        for r in graded:
-            change = float(r["actual"]["change_pct"])
-            direction = str(r.get("predicted_direction") or "").upper()
-            if direction in {"BULLISH", "BEARISH", "BUY", "SELL"}:
+        for r, _hit in graded_pairs:
+            actual = r["actual"]
+            change = float(actual["change_pct"])
+            direction = str(r.get("predicted_direction") or "").strip().upper()
+            mkt = r.get("market") or market_of(str(r.get("ticker") or ""))
+            cost_pct = round_trip_cost_bps(mkt) / 100.0
+
+            if is_directional(direction):
                 always_up_n += 1
                 if change > 0:
                     always_up_hits += 1
+
             signed = strategy_return(direction, change)
             if signed is not None:
                 followed.append(signed)
+                net_followed.append(signed - cost_pct if is_directional(direction) else signed)
+
+            bench = actual.get("benchmark_return_pct")
+            if bench is None:
+                bench = actual.get("benchmark_return")
+            if bench is None:
+                bench = r.get("benchmark_return_pct")
+            if bench is None:
+                bench = r.get("benchmark_return")
+            if _is_finite_real(bench):
+                ex = excess_strategy_return(direction, change, float(bench))
+                if ex is not None:
+                    net_excess.append(ex - cost_pct)
+
             structured = extract_structured_call(r.get("analysis_full") or "")
-            prob = structured.get("probability_up")
-            if isinstance(prob, (int, float)):
+            prob = r.get("probability_up")
+            if not _is_finite_real(prob):
+                prob = structured.get("probability_up")
+            if _is_finite_real(prob):
                 brier_pairs.append((float(prob), 1 if change > 0 else 0))
-            expected = structured.get("expected_move_pct")
-            if expected is None:
+
+            expected = r.get("expected_move_pct")
+            if not _is_finite_real(expected):
+                expected = structured.get("expected_move_pct")
+            if not _is_finite_real(expected):
                 expected = midpoint_pct(r.get("predicted_change"))
-            if isinstance(expected, (int, float)):
+            if _is_finite_real(expected):
                 ic_pred.append(float(expected))
                 ic_actual.append(change)
 
+        always_up_raw = (always_up_hits / always_up_n) if always_up_n else None
+        dir_n = dir_bd["directional_scored"]
+        dir_hits = dir_bd["directional_correct"]
+        p_vs_always_up = (
+            binomial_p_value(dir_hits, dir_n, p0=always_up_raw)
+            if dir_n > 0 and always_up_raw is not None and 0.0 < always_up_raw < 1.0
+            else None
+        )
+
         return {
-            "runs": len(valid),
+            "attempted": attempted,
+            "completed": completed,
+            "failed": failed,
+            "unparsed": unparsed,
+            "completion_rate": completion_rate,
+            "runs": completed,
             "graded": n,
             "hits": hits,
             "hit_rate": hit_rate,
+            "intent_to_treat_hit_rate": intent_to_treat_hit_rate,
+            "effective_n": eff["effective_n"],
+            "distinct_dates": eff["distinct_dates"],
+            "pooled_sources_warning": eff["pooled_sources_warning"],
             "directional_graded": dir_bd["directional_scored"],
             "directional_hits": dir_bd["directional_correct"],
             "directional_hit_rate": dir_bd["directional_hit_rate"],
@@ -392,18 +1758,34 @@ def summarize_statistical_rigor(results_a: list[dict], models: list[dict] | None
             "wilson_low": None if w_low is None else round(w_low, 4),
             "wilson_high": None if w_high is None else round(w_high, 4),
             "p_value_vs_coin": None if p_val is None else round(p_val, 4),
+            "p_value_vs_always_up": None if p_vs_always_up is None else round(p_vs_always_up, 4),
             "meaningful_min": MIN_MEANINGFUL_SAMPLES,
             "meaningful": n >= MIN_MEANINGFUL_SAMPLES,
-            "significant": bool(p_val is not None and p_val < 0.05 and n >= MIN_MEANINGFUL_SAMPLES),
-            "always_up_baseline": round(always_up_hits / always_up_n, 4) if always_up_n else None,
+            "significant": bool(
+                p_val is not None
+                and p_val < 0.05
+                and not eff["pooled_sources_warning"]
+                and eff["effective_n"] >= MIN_MEANINGFUL_SAMPLES
+            ),
+            "always_up_baseline": round(always_up_raw, 4) if always_up_raw is not None else None,
             "avg_followed_return_pct": round(sum(followed) / len(followed), 4) if followed else None,
+            "net_avg_followed_return_pct": round(sum(net_followed) / len(net_followed), 4) if net_followed else None,
+            "net_avg_excess_return_pct": round(sum(net_excess) / len(net_excess), 4) if net_excess else None,
             "median_followed_return_pct": median(followed),
             "brier_score": brier_score(brier_pairs),
+            "brier_skill_score": brier_skill_score(brier_pairs),
             "information_coefficient": information_coefficient(ic_pred, ic_actual),
-            "clean_validation_pass_rate": round(clean_pass / len(valid), 4) if valid else None,
+            "clean_validation_pass_rate": round(clean_pass / completed, 4) if completed else None,
         }
 
-    active_models = models or MODELS
+    active_models = list(models) if models else list(MODELS)
+    known_ids = {m["id"] for m in active_models}
+    for r in results_a:
+        mid = r.get("model")
+        if mid and mid not in known_ids:
+            known_ids.add(mid)
+            active_models.append({"id": mid, "label": r.get("model_label") or mid})
+
     by_model = {}
     for m in active_models:
         m_cells = [r for r in results_a if r.get("model") == m["id"]]
@@ -418,15 +1800,19 @@ def summarize_statistical_rigor(results_a: list[dict], models: list[dict] | None
 def summarise(results_a: list[dict], models: list[dict] | None = None) -> dict:
     by_model: dict[str, dict] = {}
     for m in (models or MODELS):
-        cells = [r for r in results_a if r["model"] == m["id"] and "error" not in r]
+        attempted = [r for r in results_a if r["model"] == m["id"]]
+        cells = [r for r in attempted if not r.get("error")]
         graded = [r for r in cells if r.get("hit") is not None]
         hits = [r for r in graded if r["hit"]]
         by_model[m["id"]] = {
             "label": m["label"],
+            "attempted": len(attempted),
             "runs": len(cells),
+            "failed": len(attempted) - len(cells),
             "graded": len(graded),
             "hits": len(hits),
             "hit_rate": round(len(hits) / len(graded) * 100, 1) if graded else None,
+            "itt_hit_rate": round(len(hits) / len(attempted) * 100, 1) if attempted else None,
             "avg_depth": _avg([r.get("reasoning_depth_1to5") for r in cells]),
             "avg_wall": _avg([r.get("wall_seconds") for r in cells]),
             "avg_tok": _avg([(r.get("prompt_tokens", 0) + r.get("completion_tokens", 0)) for r in cells]),
@@ -441,72 +1827,112 @@ def write_report(
     results_b: list[dict],
     stamp: str,
     models: list[dict] | None = None,
+    provenance: dict[str, Any] | None = None,
 ) -> Path:
     active_models = models or MODELS
     summ = summarise(results_a, active_models)
     rigor = summarize_statistical_rigor(results_a, active_models)
+    prov = provenance or {
+        "git_sha": get_git_sha(),
+        "prompt_sha256": resolve_prompt_hash("single-analyst"),
+        "temperature": 0.0,
+        "mode": "single-analyst",
+        "execution": "next_open",
+        "anonymize": False,
+    }
     md: list[str] = []
     A = md.append
 
     A(f"# Model Backtest — {' vs '.join(m['label'] for m in active_models)}\n")
+    A("> **LLM Pretraining Knowledge-Cutoff Caveat:** Historical backtest cutoffs "
+      "that precede a model's pretraining knowledge cutoff may be contaminated by "
+      "parametric memory of subsequent earnings, news, or price action. Unless run "
+      "with `--anonymize` (blinded ablation) or evaluated strictly prospectively "
+      "after the model's cutoff date, treat historical hit rates as pipeline "
+      "regression diagnostics — **NOT** verified out-of-sample alpha.\n")
+
     A(f"> Generated: {datetime.now().isoformat(timespec='seconds')}  ")
-    A(f"> Point-in-time backtest · {len(active_models)} model(s) × {len(TICKERS)} tickers × {len(CUTOFFS)} cutoffs = "
-      f"{len(active_models) * len(TICKERS) * len(CUTOFFS)} runs, plus a controlled Part B.\n")
+    A(f"> Provenance: `git_sha={prov.get('git_sha', 'unknown')}` · "
+      f"`prompt_sha256={prov.get('prompt_sha256', 'unknown')}` · "
+      f"`mode={prov.get('mode', 'single-analyst')}` · "
+      f"`execution={prov.get('execution', 'next_open')}` · "
+      f"`temperature={prov.get('temperature', 0.0)}` · "
+      f"`anonymize={bool(prov.get('anonymize', False))}`\n")
 
     A("## Methodology\n")
     A("For each **(model, ticker, cutoff)** the REAL analysis pipeline was run frozen to the "
-      "cutoff date — **no lookahead**:\n")
-    A("- **Prices & technicals**: Yahoo Finance history truncated to on/before the cutoff.\n")
-    A("- **News**: only vector-store articles *published ≤ cutoff* (RSS is live-only and cannot be time-travelled).\n")
+      "cutoff date (`use_lessons=False`, zero DB writes):\n")
+    A("- **Prices & technicals**: Yahoo Finance history truncated strictly to `<= cutoff`.\n")
+    A("- **News**: only vector-store articles *published <= cutoff* (RSS is live-only and cannot be time-travelled).\n")
     A("- **Excluded** (cannot be cleanly reconstructed as-of): SEC filings, FRED macro, and RAG historical context.\n")
-    A("- **No DB writes** — backtest runs never touch the live database or vector store.\n")
-    A("- The model's **predicted direction** is graded against the **actual close ~7 calendar days later** "
-      "(BULLISH >+1%, BEARISH <−1%, else NEUTRAL).\n")
-    A("- **Reasoning depth** scored 1–5 by a fixed independent LLM judge (when enabled).\n")
-    A("- **Cost** = tokens × published price.\n")
+    A(f"- **Execution timing**: `{prov.get('execution', 'next_open')}` (`next_open` enters at `T+1` open to avoid `T_close` lookahead).\n")
+    A("- **Unified grading**: graded via `backend/app/services/horizon.py:is_correct` "
+      "(active directional calls judged by realized return sign; `NEUTRAL`/`HOLD` judged inside "
+      "the volatility-adjusted neutral band; `NO_EDGE` excluded from hit rate and tracked in Coverage %).\n")
+    A(f"- **Transaction frictions**: net excess returns deduct `{US_ROUND_TRIP_COST_BPS:.0f} bps` (US) / "
+      f"`{HKEX_ROUND_TRIP_COST_BPS:.0f} bps` (HKEX, covering statutory stamp duty + levies + spread).\n")
+    A("- **Zero silent error censoring**: failed and unparsed cells are counted explicitly in `Completion %` "
+      "and `Intent-to-Treat Hit` (`hits / attempted`).\n")
 
     A("\n## Executive summary\n")
-    A("| Model | Runs | Dir. accuracy | Avg reasoning depth (1–5) | Avg speed (s) | Avg tokens/run | Total cost | Avg cost/run |")
-    A("|---|---|---|---|---|---|---|---|")
+    A("| Model | Attempted | Completed | Dir. accuracy | ITT accuracy | Avg reasoning depth (1–5) | Avg speed (s) | Avg tokens/run | Total cost | Avg cost/run |")
+    A("|---|---|---|---|---|---|---|---|---|---|")
     for m in active_models:
         s = summ[m["id"]]
         acc = f"{s['hit_rate']}% ({s['hits']}/{s['graded']})" if s["hit_rate"] is not None else "n/a"
-        A(f"| {s['label']} | {s['runs']} | {acc} | {s['avg_depth']} | {s['avg_wall']} | "
+        itt = f"{s['itt_hit_rate']}% ({s['hits']}/{s['attempted']})" if s["itt_hit_rate"] is not None else "n/a"
+        A(f"| {s['label']} | {s['attempted']} | {s['runs']} | {acc} | {itt} | {s['avg_depth']} | {s['avg_wall']} | "
           f"{int(s['avg_tok']) if s['avg_tok'] else 'n/a'} | ${s['total_cost']} | ${s['avg_cost']} |")
 
     A("\n## Statistical Rigor & Baseline Comparison\n")
     overall = rigor["overall"]
-    A(f"> Sample-size threshold: `n >= {overall['meaningful_min']}` for statistical significance. "
-      f"Current total graded runs: `n = {overall['graded']}` "
-      f"({'meaningful' if overall['meaningful'] else 'low-N — directional only'}).\n")
-    A("| Cohort | Graded | Active Dir. Hit | Coverage | Overall Hit | 95% Wilson CI | p vs Coin | Always-Up | Strategy Ret | Brier | Clean Pass |")
-    A("|---|---|---|---|---|---|---|---|---|---|---|")
+    A(f"> Sample-size threshold: `effective_n >= {overall['meaningful_min']}` with no pooled-source duplicates. "
+      f"Attempted: `{overall['attempted']}` | Completed: `{overall['completed']}` | Failed: `{overall['failed']}` | "
+      f"Unparsed: `{overall['unparsed']}` | Graded: `{overall['graded']}` | Effective N: `{overall['effective_n']}`.\n")
+    A("| Cohort | Attempted | Compl % | Graded | Eff N | Active Dir. Hit | ITT Hit | Coverage | 95% Wilson CI | p vs Coin | p vs Up | Always-Up | Net Excess | Brier | BSS | Clean Pass |")
+    A("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for cohort_label, st in [("Overall", overall)] + [(v["label"], v) for v in rigor["by_model"].values()]:
+        compl = f"{st['completion_rate']:.0%}" if st["completion_rate"] is not None else "n/a"
         dhr = f"{st['directional_hit_rate']:.1%} ({st['directional_hits']}/{st['directional_graded']})" if st["directional_hit_rate"] is not None else "n/a"
+        itt = f"{st['intent_to_treat_hit_rate']:.1%}" if st["intent_to_treat_hit_rate"] is not None else "n/a"
         cov = f"{st['coverage_rate']:.0%}" if st["coverage_rate"] is not None else "n/a"
-        hr = f"{st['hit_rate']:.1%}" if st["hit_rate"] is not None else "n/a"
         ci = f"[{st['wilson_low']:.1%}, {st['wilson_high']:.1%}]" if st["wilson_low"] is not None else "n/a"
         pv = f"{st['p_value_vs_coin']:.3f}" if st["p_value_vs_coin"] is not None else "n/a"
+        pvu = f"{st['p_value_vs_always_up']:.3f}" if st["p_value_vs_always_up"] is not None else "n/a"
         au = f"{st['always_up_baseline']:.1%}" if st["always_up_baseline"] is not None else "n/a"
-        sr = f"{st['avg_followed_return_pct']:+.2f}%" if st["avg_followed_return_pct"] is not None else "n/a"
+        nex = f"{st['net_avg_excess_return_pct']:+.2f}%" if st["net_avg_excess_return_pct"] is not None else "n/a"
         br = f"{st['brier_score']:.3f}" if st["brier_score"] is not None else "n/a"
+        bss = f"{st['brier_skill_score']:+.3f}" if st["brier_skill_score"] is not None else "n/a"
         cp = f"{st['clean_validation_pass_rate']:.0%}" if st["clean_validation_pass_rate"] is not None else "n/a"
-        A(f"| {cohort_label} | {st['graded']} | {dhr} | {cov} | {hr} | {ci} | {pv} | {au} | {sr} | {br} | {cp} |")
+        A(f"| {cohort_label} | {st['attempted']} | {compl} | {st['graded']} | {st['effective_n']} | {dhr} | {itt} | {cov} | {ci} | {pv} | {pvu} | {au} | {nex} | {br} | {bss} | {cp} |")
+
+    # Discover tickers/cutoffs present in results_a (or fall back to defaults)
+    report_tickers: list[tuple[str, str, str]] = []
+    seen_tk: set[str] = set()
+    for r in results_a:
+        tk = str(r.get("ticker") or "")
+        if tk and tk not in seen_tk:
+            seen_tk.add(tk)
+            report_tickers.append((tk, str(r.get("company") or tk), str(r.get("sector") or "")))
+    if not report_tickers:
+        report_tickers = list(TICKERS)
+
+    report_cutoffs = sorted({str(r.get("cutoff") or "") for r in results_a if r.get("cutoff")}) or list(CUTOFFS)
 
     # Per-ticker directional tables
     A("\n## Part A — prediction accuracy by ticker\n")
-    for tk, company, sec in TICKERS:
+    for tk, company, sec in report_tickers:
         A(f"\n### {tk} — {company} ({sec})\n")
         A("| Cutoff | Actual next-wk | " + " | ".join(m["label"] for m in active_models) + " |")
         A("|---|---|" + "|".join(["---"] * len(active_models)) + "|")
-        for cut in CUTOFFS:
+        for cut in report_cutoffs:
             fwd = next((r.get("actual") for r in results_a
                         if r["ticker"] == tk and r["cutoff"] == cut and r.get("actual")), None)
             actual_txt = f"{fwd['actual_direction']} ({fwd['change_pct']:+.1f}%)" if fwd else "n/a"
             cells_txt = []
             for m in active_models:
                 r = next((x for x in results_a if x["model"] == m["id"] and x["ticker"] == tk and x["cutoff"] == cut), None)
-                if not r or "error" in r:
+                if not r or r.get("error"):
                     cells_txt.append("error")
                     continue
                 d = r.get("predicted_direction") or "—"
@@ -514,6 +1940,12 @@ def write_report(
                 mark = "✅" if hit else ("❌" if hit is False else "•")
                 cells_txt.append(f"{d} {mark}")
             A(f"| {cut} | {actual_txt} | " + " | ".join(cells_txt) + " |")
+    A(
+        "\n*Grading legend: `BULLISH`/`BUY` and `BEARISH`/`SELL`/`AVOID` grade on realized "
+        "return sign (`> 0` / `< 0`) per `horizon.is_correct`, while `Actual next-wk` displays "
+        "the volatility-band label (`NEUTRAL` inside ±band); `NEUTRAL`/`HOLD` grade inside ±band "
+        "and `NO_EDGE` (`•`) abstains.*\n"
+    )
 
     # Part B
     A("\n## Part B — controlled identical-prompt comparison\n")
@@ -521,7 +1953,7 @@ def write_report(
     A("| Model | Speed (s) | Prompt tok | Completion tok | Cost | Reasoning depth (1–5) |")
     A("|---|---|---|---|---|---|")
     for r in results_b:
-        if "error" in r:
+        if r.get("error"):
             A(f"| {r['model_label']} | {r.get('seconds')} | — | — | — | error: {r['error'][:40]} |")
         else:
             A(f"| {r['model_label']} | {r['seconds']} | {r['prompt_tokens']} | {r['completion_tokens']} | "
@@ -529,17 +1961,17 @@ def write_report(
 
     # Full provenance ("the path it took")
     A("\n## Part A — full path (provenance) per run\n")
-    A("Each run lists its pipeline node timeline (the exact path taken), the prediction, the "
+    A("Each run lists its pipeline node timeline (or desk analyst votes), the prediction, the "
       "graded outcome, and the model's reasoning. Full prompts/responses are in the JSON sidecar.\n")
-    for tk, company, sec in TICKERS:
-        for cut in CUTOFFS:
+    for tk, company, sec in report_tickers:
+        for cut in report_cutoffs:
             A(f"\n### {tk} @ {cut}\n")
             for m in active_models:
                 r = next((x for x in results_a if x["model"] == m["id"] and x["ticker"] == tk and x["cutoff"] == cut), None)
                 if not r:
                     continue
                 A(f"\n**{m['label']}**  ")
-                if "error" in r:
+                if r.get("error"):
                     A(f"\n> ⚠️ error: {r['error']}\n")
                     continue
                 fwd = r.get("actual") or {}
@@ -547,28 +1979,36 @@ def write_report(
                 mark = "HIT ✅" if hit else ("MISS ❌" if hit is False else "n/a")
                 A(f"\n- Prediction: **{r.get('predicted_direction')}** "
                   f"(expected {r.get('predicted_change') or 'n/a'}) → actual "
-                  f"{fwd.get('actual_direction','n/a')} ({fwd.get('change_pct','n/a')}%) — **{mark}**  ")
+                  f"{fwd.get('actual_direction', 'n/a')} ({fwd.get('change_pct', 'n/a')}%) — **{mark}**  ")
                 A(f"- Validation: {r.get('validation_status')} · "
                   f"{len(r.get('validation_issues', []))} numeric issue(s) · "
                   f"confidence {r.get('confidence_score')}/10 · depth {r.get('reasoning_depth_1to5')}/5  ")
                 A(f"- Speed {r.get('wall_seconds')}s · tokens {r.get('prompt_tokens')}→{r.get('completion_tokens')} · "
                   f"cost ${r.get('cost_usd')} · {r.get('articles_used')} archived articles  ")
-                # node timeline
-                path = " → ".join(
-                    f"{n['node']}({n['seconds']}s)" for n in r.get("node_path", [])
-                )
-                A(f"- Path: {path}  ")
+                if r.get("analyst_votes"):
+                    votes_txt = ", ".join(
+                        f"{v['agent_name']}={v['direction'] or 'UNPARSED'}(c={v['conviction']})"
+                        for v in r["analyst_votes"]
+                    )
+                    A(f"- Desk votes: {votes_txt}  ")
+                else:
+                    path = " → ".join(
+                        f"{n['node']}({n['seconds']}s)" for n in r.get("node_path", [])
+                    )
+                    A(f"- Path: {path}  ")
                 excerpt = (r.get("reasoning") or r.get("analysis_excerpt") or "").strip().replace("\n", " ")
                 if excerpt:
                     A(f"- Reasoning: {excerpt[:500]}  ")
 
     A("\n## Caveats\n")
+    A("- **LLM Pretraining Knowledge Cutoff**: Any cutoff earlier than the model's pretraining cutoff "
+      "cannot be treated as pure out-of-sample alpha without prospective live tracking or `--anonymize` blinding.\n")
     A("- **News coverage varies by ticker**: the vector store is AI/semiconductor-heavy, so NVDA has "
-      "the richest point-in-time news; TSLA/LLY lean more on technicals. Coverage counts are shown per run.\n")
-    A("- **Small-sample statistics**: 95% Wilson CIs and p-values vs 50% coin flip are reported above; "
-      "treat any cohort with `n < 30` as directional rather than statistically significant.\n")
+      "the richest point-in-time news; other tickers lean more on technicals. Coverage counts are shown per run.\n")
+    A("- **Small-sample statistics**: 95% Wilson CIs, effective N, and p-values vs 50% coin flip & always-up "
+      "are reported above; treat any cohort with `effective_n < 30` as directional only.\n")
     A("- **No filings/macro as-of**: excluded to avoid lookahead; analyses are news+price+technical driven.\n")
-    A(f"\n---\n*Raw data (full prompts, responses, tokens): `{OUT_DIR.name}/backtest_raw_{stamp}.json`*\n")
+    A(f"\n---\n*Raw data (full prompts, responses, tokens, provenance): `{OUT_DIR.name}/backtest_raw_{stamp}.json`*\n")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     md_path = OUT_DIR / f"backtest_report_{stamp}.md"
@@ -610,6 +2050,34 @@ def main() -> None:
     ap.add_argument("--to", dest="date_to", default="", help="Last cutoff YYYY-MM-DD")
     ap.add_argument("--every", default="7d", help="Step between cutoffs, e.g. 7d")
     ap.add_argument(
+        "--mode",
+        choices=("single-analyst", "full-desk", "single-llm"),
+        default="full-desk",
+        help="Evaluation mode: full-desk (4 specialists + House verdict), single-analyst, or single-llm ablation.",
+    )
+    ap.add_argument(
+        "--execution",
+        choices=("next_open", "close"),
+        default="next_open",
+        help="Return execution price: next_open (default, zero T_close lookahead) or close.",
+    )
+    ap.add_argument(
+        "--temperature",
+        type=float,
+        default=0.0,
+        help="Sampling temperature (default 0.0 for deterministic reproducibility).",
+    )
+    ap.add_argument(
+        "--anonymize",
+        action="store_true",
+        help="Blind PIT snapshots (ASSET_01 alias, +10y date shift, deterministic price rescaling).",
+    )
+    ap.add_argument(
+        "--chief-llm",
+        action="store_true",
+        help="In full-desk mode, run optional Chief Strategist LLM synthesis (still use_lessons=False).",
+    )
+    ap.add_argument(
         "--provider",
         choices=("default", "deepseek", "ollama", "gemini"),
         default="default",
@@ -646,9 +2114,23 @@ def main() -> None:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     raw_path = OUT_DIR / f"backtest_raw_{stamp}.json"
 
+    provenance = {
+        "git_sha": get_git_sha(),
+        "prompt_sha256": resolve_prompt_hash(args.mode),
+        "temperature": args.temperature,
+        "mode": args.mode,
+        "execution": args.execution,
+        "anonymize": bool(args.anonymize),
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
     models = selected_models[:1] if args.smoke else selected_models
     if args.tickers.strip():
-        tickers = [(item.strip().upper(), item.strip().upper(), "custom") for item in args.tickers.split(",") if item.strip()]
+        tickers = [
+            (tk, _resolve_company_name(tk), "custom")
+            for item in args.tickers.split(",")
+            if (tk := item.strip().upper())
+        ]
     else:
         tickers = TICKERS[:1] if args.smoke else TICKERS
     if args.date_from and args.date_to:
@@ -663,26 +2145,55 @@ def main() -> None:
         for tk, company, sec in tickers:
             for cut in cutoffs:
                 i += 1
-                print(f"[{i}/{total}] {m['id']} · {tk} @ {cut} ...", flush=True)
-                rec = run_cell(m, tk, company, sec, cut)
+                print(f"[{i}/{total}] [{args.mode}] {m['id']} · {tk} @ {cut} ...", flush=True)
+                rec = run_cell(
+                    m,
+                    tk,
+                    company,
+                    sec,
+                    cut,
+                    mode=args.mode,
+                    execution=args.execution,
+                    temperature=args.temperature,
+                    anonymize=args.anonymize,
+                    use_chief_llm=args.chief_llm,
+                )
                 results_a.append(rec)
-                status = rec.get("error") or f"{rec.get('predicted_direction')} vs {(rec.get('actual') or {}).get('actual_direction')} ({rec.get('wall_seconds')}s, ${rec.get('cost_usd')})"
+                status = rec.get("error") or (
+                    f"{rec.get('predicted_direction')} vs {(rec.get('actual') or {}).get('actual_direction')} "
+                    f"(hit={rec.get('hit')}, {rec.get('wall_seconds')}s, ${rec.get('cost_usd')})"
+                )
                 print(f"       -> {status}", flush=True)
-                raw_path.write_text(json.dumps({"part_a": results_a}, indent=2, default=str), encoding="utf-8")
+                raw_path.write_text(
+                    json.dumps({"provenance": provenance, "part_a": results_a}, indent=2, default=str),
+                    encoding="utf-8",
+                )
 
     results_b: list[dict] = []
     if not args.skip_b:
         for m in models:
             print(f"[Part B] {m['id']} ...", flush=True)
-            results_b.append(run_part_b(m))
-            raw_path.write_text(json.dumps({"part_a": results_a, "part_b": results_b}, indent=2, default=str), encoding="utf-8")
+            results_b.append(run_part_b(m, temperature=args.temperature))
+            raw_path.write_text(
+                json.dumps({"provenance": provenance, "part_a": results_a, "part_b": results_b}, indent=2, default=str),
+                encoding="utf-8",
+            )
 
     rigor = summarize_statistical_rigor(results_a, models)
     raw_path.write_text(
-        json.dumps({"part_a": results_a, "part_b": results_b, "statistical_rigor": rigor}, indent=2, default=str),
+        json.dumps(
+            {
+                "provenance": provenance,
+                "part_a": results_a,
+                "part_b": results_b,
+                "statistical_rigor": rigor,
+            },
+            indent=2,
+            default=str,
+        ),
         encoding="utf-8",
     )
-    md_path = write_report(results_a, results_b, stamp, models=models)
+    md_path = write_report(results_a, results_b, stamp, models=models, provenance=provenance)
     print(f"\nReport:  {md_path}")
     print(f"Raw:     {raw_path}")
 
