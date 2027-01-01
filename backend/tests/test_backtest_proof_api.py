@@ -166,11 +166,11 @@ def _reset_proof_cache():
 
 
 class TestBacktestProofEndpoint:
-    def test_live_endpoint_returns_compact_audited_40ticker_summary(self) -> None:
+    def test_live_endpoint_returns_compact_audited_50ticker_summary(self) -> None:
         client = TestClient(app)
         resp = client.get("/api/v1/performance/backtest-proof")
         assert resp.status_code == 200
-        assert len(resp.content) < 8192  # compact (~1.3 KB), never streams 21 MB JSON
+        assert len(resp.content) < 8192  # compact (~1.4 KB), never streams 24 MB JSON
 
         # Zero host filesystem paths leaked anywhere on the wire
         raw_text = resp.text
@@ -183,31 +183,31 @@ class TestBacktestProofEndpoint:
         json.dumps(data, allow_nan=False)
 
         assert data["available"] is True
-        assert data["source_file"] == "grand_40_ticker_4year_master_results.json"
+        assert data["source_file"] == "grand_50_ticker_5year_master_results.json"
         assert data["model_id"] == "gemini-helium-medium"
-        assert data["universe_stocks"] == 40
-        assert data["years_covered"] == 4
-        assert data["total_evaluations"] == 1172
+        assert data["universe_stocks"] == 50
+        assert data["years_covered"] == 5
+        assert data["total_evaluations"] == 1312
         assert data["judgement_completion_pct"] == pytest.approx(100.0)
         assert data["validator_real_hallucinations"] == 0
 
         ov = data["overlay_20d"]
-        assert ov["hit_rate"] == pytest.approx(0.5311, abs=1e-4)
-        assert ov["net_excess_1x_pct"] == pytest.approx(0.4156, abs=1e-4)
-        assert ov["net_excess_2x_pct"] == pytest.approx(0.1591, abs=1e-4)
-        assert ov["lo_sharpe"] == pytest.approx(1.086, abs=1e-3)
-        assert ov["ls_return_pct"] == pytest.approx(19.1736, abs=1e-4)
-        assert ov["ls_sharpe"] == pytest.approx(0.659, abs=1e-3)
+        assert ov["hit_rate"] == pytest.approx(0.5268, abs=1e-4)
+        assert ov["net_excess_1x_pct"] == pytest.approx(0.4287, abs=1e-4)
+        assert ov["net_excess_2x_pct"] == pytest.approx(0.176, abs=1e-4)
+        assert ov["lo_sharpe"] == pytest.approx(0.99, abs=1e-3)
+        assert ov["ls_return_pct"] == pytest.approx(23.4298, abs=1e-4)
+        assert ov["ls_sharpe"] == pytest.approx(0.671, abs=1e-3)
         assert ov["loto_passes"] is True
         assert ov["blinding_verdict"] == "NO_MEMORIZATION_ADVANTAGE_DETECTED"
         assert ov["blinding_unblinded_hit"] == pytest.approx(0.5, abs=1e-4)
-        assert ov["blinding_blinded_hit"] == pytest.approx(0.5238, abs=1e-4)
+        assert ov["blinding_blinded_hit"] == pytest.approx(0.5227, abs=1e-4)
 
         pre = data["pre_registered_20d"]
-        assert pre["n"] == 220
-        assert pre["hit_rate"] == pytest.approx(0.5672, abs=1e-4)
-        assert pre["net_excess_1x_pct"] == pytest.approx(0.85, abs=1e-4)
-        assert pre["ls_return_pct"] == pytest.approx(11.1988, abs=1e-4)
+        assert pre["n"] == 320
+        assert pre["hit_rate"] == pytest.approx(0.5488, abs=1e-4)
+        assert pre["net_excess_1x_pct"] == pytest.approx(0.8063, abs=1e-4)
+        assert pre["ls_return_pct"] == pytest.approx(15.1702, abs=1e-4)
         assert pre["loto_passes"] is True
 
         assert "5d" in data["short_5d_note"] and "20d" in data["short_5d_note"]
