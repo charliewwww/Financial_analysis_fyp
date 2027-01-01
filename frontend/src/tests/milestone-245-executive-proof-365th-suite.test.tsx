@@ -134,6 +134,11 @@ const SELF_SUITE_PATH = path.join(
   "milestone-245-executive-proof-365th-suite.test.tsx",
 );
 const README_PATH = path.join(REPO_ROOT, "README.md");
+const CHANGELOG_ARCHIVE_PATH = path.join(
+  REPO_ROOT,
+  "docs",
+  "CHANGELOG_ARCHIVE.md",
+);
 
 // Layers 1–12 Patterns
 const AL_GLASS_RE = new RegExp(`\\b${["al", "glass"].join("-")}\\b`);
@@ -523,9 +528,11 @@ describe("Block 1 — Permanent 13-Layer Repo-Wide CI Fortress, Export Safety & 
 
   // 5
   it("5. verifies README.md Milestone Cycle 245 Quadruple Landmark sync (Tests badge, ordering 245 -> 240 -> 235 -> 230 -> 225, 8,915 / 7,861 / 365 / 633 / 421 / 1,054 / 230+ / 13-Layer / 160 Files / Blueprint Section 41) & zero stale Cycle 240 active headline metrics", () => {
-    const readmeSrc = fs.readFileSync(README_PATH, "utf8");
+    const liveReadmeSrc = fs.readFileSync(README_PATH, "utf8");
+    const archiveSrc = fs.readFileSync(CHANGELOG_ARCHIVE_PATH, "utf8");
 
-    expect(readmeSrc).toContain(
+    expect(liveReadmeSrc).toContain("docs/CHANGELOG_ARCHIVE.md");
+    expect(archiveSrc).toContain(
       "![Tests](https://img.shields.io/badge/Tests-9%2C268%20%7C%20421%20Core%20%7C%20683%20API%20%7C%208%2C164%20UI-2EA043)",
     );
     const h250 =
@@ -541,17 +548,17 @@ describe("Block 1 — Permanent 13-Layer Repo-Wide CI Fortress, Export Safety & 
     const h225 =
       "## Historic Milestone Cycle 225 (Cycles 221–225 — Triple Landmark: `306` Suites · `513` API · `7,603` Automated Tests · `210+` Green CI & 8-Layer Repo-Wide CI Hygiene Fortress Across `122/122` Files)";
 
-    expect(readmeSrc).toContain(h250);
-    expect(readmeSrc).toContain(h245);
-    expect(readmeSrc).toContain(h240);
-    expect(readmeSrc).toContain(h235);
-    expect(readmeSrc).toContain(h230);
-    expect(readmeSrc).toContain(h225);
-    expect(readmeSrc.indexOf(h250)).toBeLessThan(readmeSrc.indexOf(h245));
-    expect(readmeSrc.indexOf(h245)).toBeLessThan(readmeSrc.indexOf(h240));
-    expect(readmeSrc.indexOf(h240)).toBeLessThan(readmeSrc.indexOf(h235));
-    expect(readmeSrc.indexOf(h235)).toBeLessThan(readmeSrc.indexOf(h230));
-    expect(readmeSrc.indexOf(h230)).toBeLessThan(readmeSrc.indexOf(h225));
+    expect(archiveSrc).toContain(h250);
+    expect(archiveSrc).toContain(h245);
+    expect(archiveSrc).toContain(h240);
+    expect(archiveSrc).toContain(h235);
+    expect(archiveSrc).toContain(h230);
+    expect(archiveSrc).toContain(h225);
+    expect(archiveSrc.indexOf(h250)).toBeLessThan(archiveSrc.indexOf(h245));
+    expect(archiveSrc.indexOf(h245)).toBeLessThan(archiveSrc.indexOf(h240));
+    expect(archiveSrc.indexOf(h240)).toBeLessThan(archiveSrc.indexOf(h235));
+    expect(archiveSrc.indexOf(h235)).toBeLessThan(archiveSrc.indexOf(h230));
+    expect(archiveSrc.indexOf(h230)).toBeLessThan(archiveSrc.indexOf(h225));
 
     for (const token of [
       "9,268 passing automated tests",
@@ -570,10 +577,10 @@ describe("Block 1 — Permanent 13-Layer Repo-Wide CI Fortress, Export Safety & 
       "Blueprint Section 41",
       "milestone-245-executive-proof-365th-suite.test.tsx",
     ]) {
-      expect(readmeSrc).toContain(token);
+      expect(archiveSrc).toContain(token);
     }
 
-    // Zero stale Cycle 240 active headline metrics
+    // Zero stale Cycle 240 active headline metrics across both README.md and docs/CHANGELOG_ARCHIVE.md
     for (const stale of [
       "Tests-8%2C567",
       "8,567 passing automated tests",
@@ -584,7 +591,8 @@ describe("Block 1 — Permanent 13-Layer Repo-Wide CI Fortress, Export Safety & 
       "588 pytest tests",
       "(588 tests)",
     ]) {
-      expect(readmeSrc).not.toContain(stale);
+      expect(archiveSrc).not.toContain(stale);
+      expect(liveReadmeSrc).not.toContain(stale);
     }
   });
 
@@ -596,6 +604,7 @@ describe("Block 1 — Permanent 13-Layer Repo-Wide CI Fortress, Export Safety & 
     for (const filePath of [
       PLANS_PAGE_PATH,
       README_PATH,
+      CHANGELOG_ARCHIVE_PATH,
       PLANS_TEST_PATH,
       SELF_SUITE_PATH,
     ]) {

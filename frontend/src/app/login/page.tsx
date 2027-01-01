@@ -131,6 +131,13 @@ function LoginInner() {
               $0 Local Ollama
             </span>
           </div>
+          <p
+            data-testid="auth-audited-proof"
+            className="max-w-full break-words text-[11px] leading-4 tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            60 US &amp; HKEX stocks · 5Y (2022–2026) · 1,538 evals · 5/5 yrs
+            positive · 0 hallucinations · 0 memorization
+          </p>
           {authMode && (
             <span
               data-testid="login-auth-mode-pill"
@@ -211,7 +218,14 @@ function LoginInner() {
           </Link>
         </div>
 
-        <div className="border-t border-[var(--al-outline)] pt-4">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-center gap-2 border-t border-[var(--al-outline)] pt-4">
+          <Link
+            href="/showcase"
+            data-testid="auth-showcase-link"
+            className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a]"
+          >
+            Explore 60-stock showcase →
+          </Link>
           <Link
             href="/plans"
             data-testid="auth-plans-link"

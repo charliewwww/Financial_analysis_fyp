@@ -9,6 +9,7 @@ import path from "node:path";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -24,6 +25,18 @@ import type {
   ChiefVerdictRiskOverlay,
   PerformanceReport,
 } from "@/lib/api";
+import * as proofCardPng from "@/lib/proof-card-png";
+import {
+  auditedProofCardFilename,
+  buildAuditedProofShareText,
+  downloadAuditedProofCardPng,
+  PROOF_CARD_COMPLIANCE_FOOTER,
+  PROOF_CARD_HEIGHT,
+  PROOF_CARD_RETINA_SCALE,
+  PROOF_CARD_WIDTH,
+  renderAuditedProofCardCanvas,
+  type AuditedProofPayload,
+} from "@/lib/proof-card-png";
 import {
   BacktestProofStrip,
   RiskOverlayGatePill,
@@ -474,5 +487,334 @@ describe("API helper & mounted integration", () => {
     expect(
       container.querySelectorAll("a button, button a, a a, button button"),
     ).toHaveLength(0);
+  });
+});
+
+const AUDITED_60_TICKER_PROOF: AuditedProofPayload = {
+  available: true,
+  source_file: "grand_60_ticker_5year_master_results.json",
+  model_id: "gemini-helium-medium",
+  universe_stocks: 60,
+  years_covered: 5,
+  total_evaluations: 1538,
+  judgement_completion_pct: 100.0,
+  validator_real_hallucinations: 0,
+  overlay_20d: {
+    hit_rate: 0.5217,
+    net_excess_1x_pct: 0.71,
+    net_excess_2x_pct: 0.4543,
+    lo_sharpe: 0.97,
+    ls_return_pct: 33.2447,
+    ls_sharpe: 0.712,
+    loto_passes: true,
+    blinding_verdict: "NO_MEMORIZATION_ADVANTAGE_DETECTED",
+    blinding_unblinded_hit: 0.5,
+    blinding_blinded_hit: 0.5192,
+  },
+  pre_registered_20d: {
+    n: 440,
+    hit_rate: 0.5315,
+    net_excess_1x_pct: 1.3489,
+    ls_return_pct: 26.4552,
+    loto_passes: true,
+  },
+  short_5d_note:
+    "5d horizon is noise after frictions (overlay abstains on 94.9% of setups); 20d is the primary horizon.",
+  prospective_ledger: {
+    ok: true,
+    predictions_checked: 16,
+    settlements_checked: 0,
+    ledger_head_hash_short: "52d4a4b7156e",
+  },
+  caveats: [
+    "Backtest (2022–2026) is not statistically significant at p < 0.05 (20d net excess L1 p=0.16); research proof, not guaranteed alpha.",
+    "US equities (15 bps) drive consistent 20d edge; HKEX (40 bps) shows +0.94% pooled 20d net excess driven by 0992.HK concentration (-0.26% ex-0992.HK).",
+    "Live SHA-256 prospective ledger has 0/16 settled calls; sign-off requires >= 30 settled 20d cohorts.",
+  ],
+  yearly_ls_20d: [
+    { year: "2022", ls_return_pct: 3.5714, ls_sharpe: 0.791 },
+    { year: "2023", ls_return_pct: 0.5116, ls_sharpe: 0.18 },
+    { year: "2024", ls_return_pct: 10.3558, ls_sharpe: 1.326 },
+    { year: "2025", ls_return_pct: 10.6923, ls_sharpe: 1.896 },
+    { year: "2026", ls_return_pct: 4.7807, ls_sharpe: 0.394 },
+  ],
+};
+
+function createMockCanvas2dContext() {
+  const fillTexts: string[] = [];
+  const gradientMock = { addColorStop: vi.fn() };
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    scale: vi.fn(),
+    fillRect: vi.fn(),
+    beginPath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    quadraticCurveTo: vi.fn(),
+    closePath: vi.fn(),
+    fill: vi.fn(),
+    stroke: vi.fn(),
+    fillText: vi.fn((text: string) => {
+      fillTexts.push(String(text));
+    }),
+    measureText: vi.fn((text: string) => ({ width: String(text).length * 7 })),
+    createLinearGradient: vi.fn(() => gradientMock),
+    createRadialGradient: vi.fn(() => gradientMock),
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    font: "",
+    textAlign: "left" as CanvasTextAlign,
+    textBaseline: "alphabetic" as CanvasTextBaseline,
+    globalAlpha: 1,
+  };
+  return { ctx, fillTexts };
+}
+
+describe("Viral Proof-Card Sharing (proof-card-png & BacktestProofStrip actions)", () => {
+  it("buildAuditedProofShareText formats exact live metrics, honest p-value, and research-only caveat without inventing numbers", () => {
+    const text60 = buildAuditedProofShareText(AUDITED_60_TICKER_PROOF);
+    expect(text60).toContain("60 Stocks · 5Y (2022–2026) · 1,538 Evals");
+    expect(text60).toContain("+0.71%");
+    expect(text60).toContain("+0.45%");
+    expect(text60).toContain("52.2% hit");
+    expect(text60).toContain("L/S +33.2%");
+    expect(text60).toContain("L/S Sharpe 0.71");
+    expect(text60).toContain("L/O Sharpe 0.97");
+    expect(text60).toContain("5/5 positive L/S years");
+    expect(text60).toContain("2022 +3.6%");
+    expect(text60).toContain("2026 +4.8%");
+    expect(text60).toContain("0 Memorization");
+    expect(text60).toContain("0 real hallucinations (Validator audited)");
+    expect(text60).not.toContain("validator hard flags");
+    expect(text60).toContain("SHA-256 Verified");
+    expect(text60).toContain("#52d4a4b7156e");
+    expect(text60).toContain("p=0.16");
+    expect(text60).toContain(PROOF_CARD_COMPLIANCE_FOOTER);
+
+    // Non-60 payload without yearly_ls_20d must NEVER invent hardcoded 5/5 calendar years
+    const text40 = buildAuditedProofShareText(AUDITED_40_TICKER_PROOF);
+    expect(text40).toContain("40 Stocks · 4Y (2023–2026) · 1,172 Evals");
+    expect(text40).toContain("+0.42%");
+    expect(text40).toContain("L/S +19.2%");
+    expect(text40).toContain("p=0.22");
+    expect(text40).not.toContain("5/5 positive L/S years");
+    expect(text40).not.toContain("2022 +3.6%");
+    expect(text40).toContain(PROOF_CARD_COMPLIANCE_FOOTER);
+  });
+
+  it("renderAuditedProofCardCanvas & downloadAuditedProofCardPng render 2x Retina 2400x1260 canvas and download PNG cleanly", async () => {
+    expect(auditedProofCardFilename(AUDITED_60_TICKER_PROOF)).toBe(
+      "marketpulse-audited-proof-60stocks-5y.png",
+    );
+    expect(auditedProofCardFilename(AUDITED_40_TICKER_PROOF)).toBe(
+      "marketpulse-audited-proof-40stocks-4y.png",
+    );
+
+    const { ctx, fillTexts } = createMockCanvas2dContext();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:marketpulse-proof-png");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+
+    const origCreateElement = document.createElement.bind(document);
+    let createdCanvas: HTMLCanvasElement | null = null;
+    vi.spyOn(document, "createElement").mockImplementation(((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName.toLowerCase() === "canvas") {
+        createdCanvas = el as HTMLCanvasElement;
+        vi.spyOn(createdCanvas, "getContext").mockReturnValue(
+          ctx as unknown as CanvasRenderingContext2D,
+        );
+        vi.spyOn(createdCanvas, "toBlob").mockImplementation((cb) => {
+          cb(new Blob(["png-bytes"], { type: "image/png" }));
+        });
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    const result = await downloadAuditedProofCardPng(AUDITED_60_TICKER_PROOF);
+
+    expect(result).toEqual({
+      ok: true,
+      filename: "marketpulse-audited-proof-60stocks-5y.png",
+    });
+    expect(createdCanvas).not.toBeNull();
+    expect(createdCanvas!.width).toBe(
+      PROOF_CARD_WIDTH * PROOF_CARD_RETINA_SCALE,
+    );
+    expect(createdCanvas!.height).toBe(
+      PROOF_CARD_HEIGHT * PROOF_CARD_RETINA_SCALE,
+    );
+    expect(ctx.scale).toHaveBeenCalledWith(2, 2);
+
+    const renderedText = fillTexts.join(" | ");
+    expect(renderedText).toContain("MARKETPULSE");
+    expect(renderedText).toContain("AUDITED RESEARCH PROOF");
+    expect(renderedText).toContain("60 Stocks · 5Y (2022–2026) · 1,538 Evals");
+    expect(renderedText).toContain("+0.71%");
+    expect(renderedText).toContain("+33.2%");
+    expect(renderedText).toContain("5/5 Yrs");
+    expect(renderedText).toContain("0 Real");
+    expect(renderedText).toContain("0 real hallucinations");
+    expect(renderedText).not.toContain("0 Flags");
+    for (const yr of ["2022", "2023", "2024", "2025", "2026"]) {
+      expect(renderedText).toContain(yr);
+    }
+    expect(renderedText).toContain("SHA-256 Verified Ledger");
+    expect(renderedText).toContain(PROOF_CARD_COMPLIANCE_FOOTER);
+
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectUrlSpy).not.toHaveBeenCalled();
+  });
+
+  it("handles missing annual array and unavailable Canvas 2D context gracefully without throwing", async () => {
+    // 1. Missing yearly_ls_20d on 40-ticker payload renders fallback strip cleanly
+    const { ctx, fillTexts } = createMockCanvas2dContext();
+    const origCreateElement = document.createElement.bind(document);
+    const createSpy = vi
+      .spyOn(document, "createElement")
+      .mockImplementation(((tagName: string) => {
+        const el = origCreateElement(tagName);
+        if (tagName.toLowerCase() === "canvas") {
+          vi.spyOn(el as HTMLCanvasElement, "getContext").mockReturnValue(
+            ctx as unknown as CanvasRenderingContext2D,
+          );
+        }
+        return el;
+      }) as typeof document.createElement);
+
+    const fallbackCanvas = renderAuditedProofCardCanvas(AUDITED_40_TICKER_PROOF);
+    expect(fallbackCanvas).not.toBeNull();
+    expect(fillTexts.join(" | ")).toContain(
+      "PRE-REGISTERED & FRICTION STRESS AUDIT BREAKDOWN",
+    );
+    expect(fillTexts.join(" | ")).not.toContain("5/5 Yrs");
+
+    // 2. Unavailable Canvas 2D context (null) returns { ok: false } without throwing
+    createSpy.mockRestore();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const failedResult = await downloadAuditedProofCardPng(
+      AUDITED_60_TICKER_PROOF,
+    );
+    expect(failedResult.ok).toBe(false);
+    expect(failedResult.filename).toBe(
+      "marketpulse-audited-proof-60stocks-5y.png",
+    );
+    expect(failedResult.error).toBeTruthy();
+  });
+
+  it("Copy proof button writes live share text to clipboard, shows Copied, and reverts cleanly while keeping collapsed strip under 60 words", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    renderWithQuery(<BacktestProofStrip proof={AUDITED_60_TICKER_PROOF} />);
+
+    const strip = screen.getByTestId("backtest-proof-strip");
+    const collapsedWords = (strip.textContent ?? "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    expect(collapsedWords.length).toBeLessThan(60);
+
+    const copyBtn = screen.getByRole("button", {
+      name: "Copy audited proof summary",
+    });
+    expect(copyBtn).toHaveTextContent("Copy proof");
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledWith(
+        buildAuditedProofShareText(AUDITED_60_TICKER_PROOF),
+      );
+      expect(copyBtn).toHaveTextContent("Copied");
+
+      act(() => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(copyBtn).toHaveTextContent("Copy proof");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("PNG card button invokes canvas exporter, shows Saved on success, and degrades gracefully when canvas is unavailable", async () => {
+    const downloadSpy = vi
+      .spyOn(proofCardPng, "downloadAuditedProofCardPng")
+      .mockResolvedValueOnce({
+        ok: true,
+        filename: "marketpulse-audited-proof-60stocks-5y.png",
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        filename: "marketpulse-audited-proof-60stocks-5y.png",
+        error: "HTML5 Canvas 2D context unavailable.",
+      });
+
+    renderWithQuery(<BacktestProofStrip proof={AUDITED_60_TICKER_PROOF} />);
+
+    const pngBtn = screen.getByRole("button", {
+      name: "Download audited proof PNG card",
+    });
+    expect(pngBtn).toHaveTextContent("PNG card");
+
+    await act(async () => {
+      fireEvent.click(pngBtn);
+      await Promise.resolve();
+    });
+
+    expect(downloadSpy).toHaveBeenCalledTimes(1);
+    expect(downloadSpy).toHaveBeenCalledWith(AUDITED_60_TICKER_PROOF);
+    expect(pngBtn).toHaveTextContent("Saved");
+
+    // Second click simulates headless/JSDOM fallback without throwing
+    await act(async () => {
+      fireEvent.click(pngBtn);
+      await Promise.resolve();
+    });
+    expect(downloadSpy).toHaveBeenCalledTimes(2);
+    expect(pngBtn).toHaveTextContent("PNG failed");
+    expect(pngBtn).toHaveAttribute(
+      "title",
+      "HTML5 Canvas 2D context unavailable.",
+    );
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, zero rgba/hsla, and zero unsafe sinks across proof-card-png.ts and BacktestProofStrip.tsx", () => {
+    const filesToAudit = [
+      path.resolve(__dirname, "..", "lib", "proof-card-png.ts"),
+      path.resolve(__dirname, "..", "components", "BacktestProofStrip.tsx"),
+    ];
+
+    for (const filePath of filesToAudit) {
+      const src = fs.readFileSync(filePath, "utf8");
+      expect(src).not.toMatch(/color-mix\s*\(/i);
+      expect(src).not.toMatch(/\bal-glass\b/);
+      expect(src).not.toMatch(/\bbackdrop-blur/);
+      expect(src).not.toMatch(/\b(?:rgba|hsla)\s*\(/i);
+      expect(src).not.toMatch(/\.innerHTML\s*=|\bdangerouslySetInnerHTML\b/);
+      expect(src).not.toMatch(
+        /http:\/\/(?!localhost|127\.0\.0\.1|0\.0\.0\.0|www\.w3\.org|example\.)[a-z0-9.-]+/i,
+      );
+      expect(src).not.toContain(["C:", "Users"].join("\\"));
+      expect(src).not.toContain(["", "Users", ""].join("/"));
+      expect(src).not.toContain(["", "home", ""].join("/"));
+    }
   });
 });

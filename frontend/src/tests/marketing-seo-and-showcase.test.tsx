@@ -1,0 +1,509 @@
+/**
+ * SEO, OpenGraph/Twitter social preview cards, crawl metadata routes (robots.ts
+ * & sitemap.ts), and public /showcase product & audited proof page verification
+ * + full CI Fortress hygiene audit across all 6 owned production files.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as api from "@/lib/api";
+import type { BacktestProofResponse } from "@/lib/api";
+
+vi.mock("next/font/google", () => ({
+  Manrope: () => ({ variable: "--font-manrope" }),
+  Inter: () => ({ variable: "--font-inter" }),
+}));
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/showcase",
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+vi.mock("next/link", () => ({
+  default: ({
+    href,
+    onClick,
+    children,
+    ...rest
+  }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (
+    <a
+      href={href}
+      onClick={(event) => {
+        event.preventDefault();
+        onClick?.(event);
+      }}
+      {...rest}
+    >
+      {children}
+    </a>
+  ),
+}));
+
+import * as LayoutModule from "@/app/layout";
+import * as OpenGraphImageModule from "@/app/opengraph-image";
+import * as TwitterImageModule from "@/app/twitter-image";
+import robots from "@/app/robots";
+import sitemap from "@/app/sitemap";
+import * as ShowcasePageModule from "@/app/showcase/page";
+import ShowcasePage from "@/app/showcase/page";
+
+const SRC_ROOT = path.resolve(__dirname, "..");
+const APP_ROOT = path.join(SRC_ROOT, "app");
+
+const OWNED_PRODUCTION_FILES = [
+  path.join(APP_ROOT, "layout.tsx"),
+  path.join(APP_ROOT, "opengraph-image.tsx"),
+  path.join(APP_ROOT, "twitter-image.tsx"),
+  path.join(APP_ROOT, "robots.ts"),
+  path.join(APP_ROOT, "sitemap.ts"),
+  path.join(APP_ROOT, "showcase", "page.tsx"),
+] as const;
+
+const AL_GLASS_RE = new RegExp(`\\b${["al", "glass"].join("-")}\\b`);
+const BACKDROP_BLUR_RE = new RegExp(
+  `\\b${["backdrop", "blur"].join("-")}(?:-[a-z0-9[\\]().]+)?`,
+  "i",
+);
+const BACKDROP_FILTER_RE = new RegExp(
+  `\\b${["backdrop", "filter"].join("-")}\\b`,
+  "i",
+);
+const COLOR_MIX_RE = new RegExp(`${["color", "mix"].join("-")}\\s*\\(`, "i");
+const RGBA_HSLA_RE = /\b(?:rgba|hsla)\s*\(/i;
+const HEX_ALPHA_RE =
+  /(?<![0-9a-zA-Z_-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{4})\b(?![_-])/;
+const SLASH_ALPHA_RE = /\b(?:rgb|hsl|oklch|oklab)\s*\([^)]*\/[^)]*\)/i;
+const ANY_ALPHA_UTILITY_RE =
+  /(?:^|[\s"'`])(?:[a-z0-9[\]():-]+:)*(?:bg|border|ring|divide|text|shadow|outline|from|via|to)-(?:\[[^\]]+\]|[a-z0-9#-]+)\/[0-9]{1,3}\b/;
+const CLEARTEXT_HTTP_RE =
+  /http:\/\/(?!localhost|127\.0\.0\.1|0\.0\.0\.0|www\.w3\.org|example\.)[a-z0-9.-]+/i;
+
+const LIVE_60_STOCK_PROOF: BacktestProofResponse = {
+  available: true,
+  source_file: "grand_60_ticker_5year_master_results.json",
+  model_id: "gemini-helium-medium",
+  universe_stocks: 60,
+  years_covered: 5,
+  total_evaluations: 1538,
+  judgement_completion_pct: 100.0,
+  validator_real_hallucinations: 0,
+  overlay_20d: {
+    hit_rate: 0.5217,
+    net_excess_1x_pct: 0.71,
+    net_excess_2x_pct: 0.4543,
+    lo_sharpe: 0.97,
+    ls_return_pct: 33.2447,
+    ls_sharpe: 0.712,
+    loto_passes: true,
+    blinding_verdict: "NO_MEMORIZATION_ADVANTAGE_DETECTED",
+    blinding_unblinded_hit: 0.5,
+    blinding_blinded_hit: 0.5192,
+  },
+  pre_registered_20d: {
+    n: 440,
+    hit_rate: 0.5315,
+    net_excess_1x_pct: 1.3489,
+    ls_return_pct: 26.4552,
+    loto_passes: true,
+  },
+  short_5d_note:
+    "5d horizon is noise after frictions (overlay abstains on 94.9% of setups); 20d is the primary horizon.",
+  prospective_ledger: {
+    ok: true,
+    predictions_checked: 16,
+    settlements_checked: 0,
+    ledger_head_hash_short: "52d4a4b7156e",
+  },
+  caveats: [
+    "Backtest (2022–2026) is not statistically significant at p < 0.05 (20d net excess L1 p=0.16); research proof, not guaranteed alpha.",
+  ],
+};
+
+let activeClients: QueryClient[] = [];
+const originalSiteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+
+function renderShowcase() {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+      mutations: { retry: false },
+    },
+  });
+  activeClients.push(client);
+  return render(
+    <QueryClientProvider client={client}>
+      <ShowcasePage />
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  delete process.env.NEXT_PUBLIC_SITE_URL;
+});
+
+afterEach(() => {
+  cleanup();
+  for (const client of activeClients) {
+    client.clear();
+  }
+  activeClients = [];
+  if (originalSiteUrl === undefined) {
+    delete process.env.NEXT_PUBLIC_SITE_URL;
+  } else {
+    process.env.NEXT_PUBLIC_SITE_URL = originalSiteUrl;
+  }
+  vi.restoreAllMocks();
+});
+
+describe("Root layout SEO & social metadata", () => {
+  it("exports complete Next.js Metadata with metadataBase, title template, OpenGraph, and Twitter card", () => {
+    const meta = LayoutModule.metadata;
+    expect(meta).toBeDefined();
+    expect(meta.metadataBase).toBeInstanceOf(URL);
+    expect(
+      meta.metadataBase instanceof URL ? meta.metadataBase.origin : "",
+    ).toBe("https://marketpulse.finance");
+    expect(meta.applicationName).toBe("MarketPulse");
+    expect(meta.category).toBe("finance");
+    expect(meta.title).toEqual({
+      default:
+        "MarketPulse — Audited US & HKEX AI Research & Risk Intelligence",
+      template: "%s · MarketPulse",
+    });
+    expect(meta.description).toContain("60 US & HKEX stocks");
+    expect(meta.description).toContain("not investment advice");
+    expect(Array.isArray(meta.keywords)).toBe(true);
+    expect((meta.keywords as string[]).length).toBeGreaterThanOrEqual(5);
+
+    const og = meta.openGraph as Record<string, unknown>;
+    expect(og.type).toBe("website");
+    expect(og.siteName).toBe("MarketPulse");
+    expect(og.title).toBe(
+      "MarketPulse — Audited US & HKEX AI Research & Risk Intelligence",
+    );
+    expect(String(og.description)).toContain("1,538 real evals");
+
+    const twitter = meta.twitter as Record<string, unknown>;
+    expect(twitter.card).toBe("summary_large_image");
+    expect(twitter.title).toBe(
+      "MarketPulse — Audited US & HKEX AI Research & Risk Intelligence",
+    );
+    expect(String(twitter.description)).toContain("0 memorization (p=1.0)");
+    expect(typeof LayoutModule.default).toBe("function");
+  });
+
+  it("honors NEXT_PUBLIC_SITE_URL when resolving metadataBase", async () => {
+    process.env.NEXT_PUBLIC_SITE_URL = "https://research.marketpulse.example";
+    vi.resetModules();
+    const freshLayout = await import("@/app/layout");
+    const freshBase = freshLayout.metadata.metadataBase;
+    expect(freshBase).toBeInstanceOf(URL);
+    expect(freshBase instanceof URL ? freshBase.origin : "").toBe(
+      "https://research.marketpulse.example",
+    );
+  });
+});
+
+describe("robots.ts and sitemap.ts metadata routes", () => {
+  it("robots() advertises public crawl routes and disallows private API & admin paths", () => {
+    const config = robots();
+    const rules = Array.isArray(config.rules) ? config.rules : [config.rules];
+    expect(rules.length).toBeGreaterThanOrEqual(1);
+
+    const rule = rules[0];
+    expect(rule?.userAgent).toBe("*");
+    expect(rule?.allow).toEqual(
+      expect.arrayContaining(["/showcase", "/login", "/signup"]),
+    );
+    expect(rule?.disallow).toEqual(
+      expect.arrayContaining(["/api/", "/admin/"]),
+    );
+    expect(config.sitemap).toBe("https://marketpulse.finance/sitemap.xml");
+  });
+
+  it("robots() and sitemap() respect NEXT_PUBLIC_SITE_URL with https:// safety", () => {
+    process.env.NEXT_PUBLIC_SITE_URL = "https://desk.marketpulse.finance/";
+    expect(robots().sitemap).toBe(
+      "https://desk.marketpulse.finance/sitemap.xml",
+    );
+
+    const entries = sitemap();
+    const urls = entries.map((entry) => entry.url);
+    expect(urls).toEqual(
+      expect.arrayContaining([
+        "https://desk.marketpulse.finance/showcase",
+        "https://desk.marketpulse.finance/login",
+        "https://desk.marketpulse.finance/signup",
+      ]),
+    );
+    for (const url of urls) {
+      expect(url.startsWith("https://")).toBe(true);
+      expect(url).not.toContain("/api/");
+      expect(url).not.toContain("/admin/");
+    }
+
+    const showcaseEntry = entries.find((e) => e.url.endsWith("/showcase"));
+    expect(showcaseEntry?.priority).toBe(1.0);
+  });
+});
+
+describe("opengraph-image.tsx and twitter-image.tsx social preview cards", () => {
+  it("exports required 1200x630 PNG metadata and renders valid ImageResponse instances", () => {
+    for (const mod of [OpenGraphImageModule, TwitterImageModule]) {
+      expect(mod.alt).toBe(
+        "MarketPulse — Audited US & HKEX AI Research & Risk Intelligence",
+      );
+      expect(mod.size).toEqual({ width: 1200, height: 630 });
+      expect(mod.contentType).toBe("image/png");
+      expect(typeof mod.default).toBe("function");
+
+      const response = mod.default();
+      expect(response).toBeInstanceOf(Response);
+    }
+  });
+
+  it("uses Satori-safe inline flexbox styling with dark obsidian canvas and all 4 audited proof pills", () => {
+    for (const fileName of ["opengraph-image.tsx", "twitter-image.tsx"]) {
+      const src = fs.readFileSync(path.join(APP_ROOT, fileName), "utf8");
+      expect(src).toContain("#0E1116");
+      expect(src).toContain("MarketPulse");
+      expect(src).toContain("Audited US &amp; HKEX AI Research &amp; Risk Intelligence");
+      expect(src).toContain("60 Stocks · 5Y (2022–2026)");
+      expect(src).toContain("1,538 Real Evals · 5/5 Yrs Positive");
+      expect(src).toContain("0 Memorization (p=1.0)");
+      expect(src).toContain("0 Hallucinated Claims · 9,978 Tests");
+      expect(src).toContain("Research &amp; Risk Intelligence · Not Investment Advice");
+
+      // Satori constraints: zero CSS Grid, zero Tailwind className attributes
+      expect(src).not.toMatch(/display\s*:\s*["']grid["']/i);
+      expect(src).not.toMatch(/\bclassName\s*=/);
+    }
+  });
+});
+
+describe("Public /showcase Product & Audited Proof Page", () => {
+  it("renders concise above-the-fold hero (<45 words) with live workspace and 60-stock audit CTAs", async () => {
+    const fetchProofSpy = vi
+      .spyOn(api, "fetchBacktestProof")
+      .mockResolvedValueOnce(LIVE_60_STOCK_PROOF);
+    const fetchMeSpy = vi.spyOn(api, "fetchMe");
+
+    renderShowcase();
+
+    const hero = screen.getByTestId("showcase-hero");
+    expect(hero).toHaveTextContent("US & HKEX Multi-Agent Research Desk");
+    expect(hero).toHaveTextContent(
+      "Four AI Specialists. One Audited Risk Overlay. Zero Hallucinated Numbers.",
+    );
+
+    const heroWords = (hero.textContent ?? "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    expect(heroWords.length).toBeLessThan(45);
+
+    const workspaceCta = screen.getByTestId("showcase-cta-workspace");
+    expect(workspaceCta).toHaveAttribute("href", "/");
+    expect(workspaceCta).toHaveTextContent("Open Live Workspace");
+
+    const auditCta = screen.getByTestId("showcase-cta-audit");
+    expect(auditCta).toHaveAttribute("href", "/performance");
+    expect(auditCta).toHaveTextContent("Inspect 60-Stock Audit");
+
+    await waitFor(() => {
+      expect(fetchProofSpy).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByTestId("showcase-proof-source-badge"),
+      ).toHaveTextContent("Live API verified");
+    });
+    expect(screen.getByTestId("backtest-proof-strip")).toHaveTextContent(
+      "60 stocks · 5Y · 1,538 evals",
+    );
+    // Works logged-out without ever calling auth-gated fetchMe
+    expect(fetchMeSpy).not.toHaveBeenCalled();
+  });
+
+  it("handles offline/error API gracefully by keeping BacktestProofStrip visible with audited 60-stock fallback", async () => {
+    vi.spyOn(api, "fetchBacktestProof").mockRejectedValueOnce(
+      new api.ApiError(503, "Backend offline"),
+    );
+
+    renderShowcase();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("showcase-proof-source-badge"),
+      ).toHaveTextContent("Audited 60-stock snapshot");
+    });
+
+    const strip = screen.getByTestId("backtest-proof-strip");
+    expect(strip).toHaveTextContent("60 stocks · 5Y · 1,538 evals");
+    expect(strip).toHaveTextContent("0 Memorization");
+    expect(strip).toHaveTextContent("SHA-256 Verified");
+  });
+
+  it("renders the 5-Year Cycle Proof Table (2022–2026) with exact audited metrics and Quorum blinding failure flag", () => {
+    vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
+      LIVE_60_STOCK_PROOF,
+    );
+    renderShowcase();
+
+    const overlayRow = screen.getByTestId(
+      "showcase-cycle-row-alpha-risk-overlay",
+    );
+    expect(overlayRow).toHaveTextContent("Alpha-Risk-Overlay v2");
+    expect(overlayRow).toHaveTextContent("5/5 positive");
+    expect(overlayRow).toHaveTextContent("+3.57%");
+    expect(overlayRow).toHaveTextContent("+0.51%");
+    expect(overlayRow).toHaveTextContent("+10.36%");
+    expect(overlayRow).toHaveTextContent("+10.69%");
+    expect(overlayRow).toHaveTextContent("+4.78%");
+    expect(overlayRow).toHaveTextContent("+33.24%");
+    expect(overlayRow).toHaveTextContent("+0.71");
+    expect(overlayRow).toHaveTextContent("Pass (p=1.0)");
+
+    const singleLlmRow = screen.getByTestId("showcase-cycle-row-single-llm");
+    expect(singleLlmRow).toHaveTextContent("Single-LLM");
+    expect(singleLlmRow).toHaveTextContent("+14.66%");
+
+    const quorumRow = screen.getByTestId(
+      "showcase-cycle-row-calibrated-quorum",
+    );
+    expect(quorumRow).toHaveTextContent("Calibrated Quorum");
+    expect(quorumRow).toHaveTextContent("+27.64%");
+    expect(quorumRow).toHaveTextContent("Failed (p=0.0192)");
+  });
+
+  it("renders 3 compact empirical architecture cards (<25 words each), two-audience strip, and honest SFC Type 4 footer", () => {
+    vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
+      LIVE_60_STOCK_PROOF,
+    );
+    renderShowcase();
+
+    const decisionIds = [
+      "showcase-decision-horizon-20d",
+      "showcase-decision-structured-pit",
+      "showcase-decision-role-separated-gate",
+    ] as const;
+
+    for (const id of decisionIds) {
+      const card = screen.getByTestId(id);
+      const summary = card.querySelector("p");
+      expect(summary).not.toBeNull();
+      const summaryWords = (summary?.textContent ?? "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      expect(summaryWords.length).toBeLessThan(25);
+    }
+
+    expect(
+      screen.getByTestId("showcase-decision-structured-pit"),
+    ).toHaveTextContent("-1.04%");
+    expect(
+      screen.getByTestId("showcase-decision-role-separated-gate"),
+    ).toHaveTextContent("p=1.0");
+
+    const investorsCard = screen.getByTestId("showcase-audience-investors");
+    expect(investorsCard).toHaveTextContent("Busy US & HKEX Investors");
+    expect(investorsCard).toHaveTextContent("5-minute daily brief");
+    expect(investorsCard).toHaveTextContent("HKEX Rule 501 tick precision");
+    expect(investorsCard).toHaveTextContent("Verified source citations");
+
+    const institutionalCard = screen.getByTestId(
+      "showcase-audience-institutional",
+    );
+    expect(institutionalCard).toHaveTextContent(
+      "Institutional & On-Prem Teams",
+    );
+    expect(institutionalCard).toHaveTextContent(
+      "Air-gapped Ollama & BYO Gemini",
+    );
+    expect(institutionalCard).toHaveTextContent(
+      "local zero-egress execution or private cloud API keys",
+    );
+    expect(institutionalCard).toHaveTextContent("SHA-256 tamper-evident ledger");
+    expect(institutionalCard).toHaveTextContent("9,978 automated CI tests");
+
+    const footer = screen.getByTestId("showcase-honest-footer");
+    expect(footer).toHaveTextContent("SFC Type 4");
+    expect(footer).toHaveTextContent("p=0.16");
+    expect(footer).toHaveTextContent("Not Regulated Investment Advice");
+  });
+});
+
+describe("CI Fortress hygiene & Next.js 16 export discipline across all owned files", () => {
+  it("enforces zero backdrop-blur, zero al-glass, zero color-mix, zero non-scrim alpha, zero rgba/hsla/hex-alpha, and zero cleartext http://", () => {
+    for (const filePath of OWNED_PRODUCTION_FILES) {
+      const src = fs.readFileSync(filePath, "utf8");
+      const rel = path.relative(SRC_ROOT, filePath).replace(/\\/g, "/");
+
+      expect(src, `${rel} al-glass`).not.toMatch(AL_GLASS_RE);
+      expect(src, `${rel} backdrop-blur`).not.toMatch(BACKDROP_BLUR_RE);
+      expect(src, `${rel} backdrop-filter`).not.toMatch(BACKDROP_FILTER_RE);
+      expect(src, `${rel} color-mix`).not.toMatch(COLOR_MIX_RE);
+      expect(src, `${rel} rgba/hsla`).not.toMatch(RGBA_HSLA_RE);
+      expect(src, `${rel} hex-alpha`).not.toMatch(HEX_ALPHA_RE);
+      expect(src, `${rel} slash-alpha`).not.toMatch(SLASH_ALPHA_RE);
+      expect(src, `${rel} Tailwind /NN alpha`).not.toMatch(ANY_ALPHA_UTILITY_RE);
+      expect(src, `${rel} cleartext http://`).not.toMatch(CLEARTEXT_HTTP_RE);
+    }
+
+    // Strict Next.js 16 default-only export on client ShowcasePage
+    expect(Object.keys(ShowcasePageModule)).toEqual(["default"]);
+    expect(typeof ShowcasePageModule.default).toBe("function");
+  });
+
+  it("renders /showcase DOM with solid Light/Dark surfaces, zero nested interactives, and zero translucent classes", () => {
+    vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
+      LIVE_60_STOCK_PROOF,
+    );
+    const { container } = renderShowcase();
+
+    expect(
+      container.querySelectorAll("a button, button a, a a, button button"),
+    ).toHaveLength(0);
+
+    const nodes = [
+      container,
+      ...Array.from(container.querySelectorAll<HTMLElement>("*")),
+    ];
+    let hasLightSurface = false;
+    let hasDarkSurface = false;
+
+    for (const el of nodes) {
+      const cls = el.getAttribute("class") ?? "";
+      const style = el.getAttribute("style") ?? "";
+      if (/\bbg-white\b/.test(cls)) hasLightSurface = true;
+      if (/(?:^|\s)dark:bg-\[#(?:161e2e|0f172a)\](?=\s|$)/.test(cls)) {
+        hasDarkSurface = true;
+      }
+
+      expect(cls).not.toMatch(AL_GLASS_RE);
+      expect(cls).not.toMatch(BACKDROP_BLUR_RE);
+      expect(cls).not.toMatch(COLOR_MIX_RE);
+      expect(cls).not.toMatch(ANY_ALPHA_UTILITY_RE);
+      expect(style).not.toMatch(COLOR_MIX_RE);
+      expect(style).not.toMatch(RGBA_HSLA_RE);
+    }
+
+    expect(hasLightSurface).toBe(true);
+    expect(hasDarkSurface).toBe(true);
+
+    // Ensure every section landmark is accessible and non-empty
+    expect(within(container).getByRole("table")).toBeInTheDocument();
+  });
+});

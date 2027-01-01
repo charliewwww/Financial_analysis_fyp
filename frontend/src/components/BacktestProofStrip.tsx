@@ -2,13 +2,25 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, ShieldCheck, ShieldAlert } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  Copy,
+  ImageDown,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
 
 import * as api from "@/lib/api";
 import type {
   BacktestProofResponse,
   ChiefVerdictRiskOverlay,
 } from "@/lib/api";
+import {
+  buildAuditedProofShareText,
+  downloadAuditedProofCardPng,
+} from "@/lib/proof-card-png";
 import { cn } from "@/lib/utils";
 
 const RISK_GATE_LABELS: Record<string, string> = {
@@ -102,10 +114,32 @@ export function BacktestProofStrip({
   className,
 }: BacktestProofStripProps) {
   const [expanded, setExpanded] = React.useState(false);
+  const [copyStatus, setCopyStatus] = React.useState<"idle" | "copied" | "error">(
+    "idle",
+  );
+  const [pngStatus, setPngStatus] = React.useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [pngError, setPngError] = React.useState<string | null>(null);
+  const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pngTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const detailsId = React.useId();
   const hasInjected = injectedProof !== undefined;
   const fetcher = hasInjected ? null : getBacktestProofFetcher();
   const canFetch = fetcher !== null;
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (pngTimerRef.current !== null) {
+        clearTimeout(pngTimerRef.current);
+        pngTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const query = useQuery<BacktestProofResponse | null>({
     queryKey: ["performance-backtest-proof"],
@@ -125,6 +159,79 @@ export function BacktestProofStrip({
   if (!data || !data.available) {
     return null;
   }
+
+  const handleCopyProof = async () => {
+    const shareText = buildAuditedProofShareText(data);
+    let copied = false;
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(shareText);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied && typeof document !== "undefined") {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = shareText;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied =
+          typeof document.execCommand === "function"
+            ? document.execCommand("copy")
+            : false;
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    setCopyStatus(copied ? "copied" : "error");
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      setCopyStatus("idle");
+      copyTimerRef.current = null;
+    }, 2000);
+  };
+
+  const handleDownloadPng = async () => {
+    setPngStatus("saving");
+    setPngError(null);
+    const result = await downloadAuditedProofCardPng(data);
+    if (result.ok) {
+      setPngStatus("saved");
+      if (pngTimerRef.current !== null) {
+        clearTimeout(pngTimerRef.current);
+      }
+      pngTimerRef.current = setTimeout(() => {
+        setPngStatus("idle");
+        pngTimerRef.current = null;
+      }, 2200);
+      return;
+    }
+
+    setPngStatus("error");
+    setPngError(result.error ?? "PNG export unavailable.");
+    if (pngTimerRef.current !== null) {
+      clearTimeout(pngTimerRef.current);
+    }
+    pngTimerRef.current = setTimeout(() => {
+      setPngStatus("idle");
+      setPngError(null);
+      pngTimerRef.current = null;
+    }, 2600);
+  };
 
   const overlay = data.overlay_20d;
   const prereg = data.pre_registered_20d;
@@ -187,23 +294,87 @@ export function BacktestProofStrip({
           ) : null}
         </div>
 
-        <button
-          type="button"
-          data-testid="backtest-proof-toggle"
-          aria-expanded={expanded}
-          aria-controls={detailsId}
-          onClick={() => setExpanded((prev) => !prev)}
-          className="al-print-hide inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
-        >
-          <span>{expanded ? "Hide" : "Details"}</span>
-          <ChevronDown
+        <div className="al-print-hide flex shrink-0 flex-wrap items-center gap-1.5 print:hidden">
+          <button
+            type="button"
+            data-testid="backtest-proof-copy-btn"
+            aria-label="Copy audited proof summary"
+            onClick={() => void handleCopyProof()}
             className={cn(
-              "size-3.5 shrink-0 transition-transform duration-150",
-              expanded && "rotate-180",
+              "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+              copyStatus === "copied"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                : copyStatus === "error"
+                  ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#2a1f0b] dark:text-amber-200"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-2)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
             )}
-            aria-hidden="true"
-          />
-        </button>
+          >
+            {copyStatus === "copied" ? (
+              <Check className="size-3.5 shrink-0" aria-hidden="true" />
+            ) : copyStatus === "error" ? (
+              <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {copyStatus === "copied"
+                ? "Copied"
+                : copyStatus === "error"
+                  ? "Copy failed"
+                  : "Copy proof"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="backtest-proof-png-btn"
+            aria-label="Download audited proof PNG card"
+            disabled={pngStatus === "saving"}
+            title={pngError ?? undefined}
+            onClick={() => void handleDownloadPng()}
+            className={cn(
+              "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-not-allowed",
+              pngStatus === "saved"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                : pngStatus === "error"
+                  ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#2a1f0b] dark:text-amber-200"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-2)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+            )}
+          >
+            {pngStatus === "saved" ? (
+              <Check className="size-3.5 shrink-0" aria-hidden="true" />
+            ) : pngStatus === "error" ? (
+              <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <ImageDown className="size-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {pngStatus === "saved"
+                ? "Saved"
+                : pngStatus === "error"
+                  ? "PNG failed"
+                  : "PNG card"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="backtest-proof-toggle"
+            aria-expanded={expanded}
+            aria-controls={detailsId}
+            onClick={() => setExpanded((prev) => !prev)}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+          >
+            <span>{expanded ? "Hide" : "Details"}</span>
+            <ChevronDown
+              className={cn(
+                "size-3.5 shrink-0 transition-transform duration-150",
+                expanded && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
       </div>
 
       <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">

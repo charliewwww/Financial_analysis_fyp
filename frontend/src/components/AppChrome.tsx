@@ -20,16 +20,17 @@ import {
 import { playDeskSound } from "@/lib/desk-audio";
 
 /**
- * Routes that render WITHOUT the app chrome (nav, user menu, docks, footer).
- * The login screen must look signed-out — no header showing an account and no
- * floating run docks bleeding through.
+ * Routes that render WITHOUT the app chrome (nav, user menu, docks, footer)
+ * and without AuthGate. Auth screens (`/login`, `/signup`) must look signed-out
+ * and public showcase routes (`/showcase`) must stay guest-accessible with zero
+ * workspace chrome, floating docks, or double headers.
  */
-const BARE_ROUTES = ["/login", "/signup"] as const;
+const BARE_ROUTES = ["/login", "/signup", "/showcase"] as const;
 
 /**
- * Pure route classifier for bare authentication routes (`/login`, `/signup`,
- * and nested sub-paths such as `/login/callback` or `/signup/step-2`) with
- * trailing-slash normalization.
+ * Pure route classifier for bare public/auth routes (`/login`, `/signup`,
+ * `/showcase`, and nested sub-paths such as `/login/callback`,
+ * `/signup/step-2`, or `/showcase/audit`) with trailing-slash normalization.
  */
 export function isBareRoute(pathname: string | null): boolean {
   if (!pathname) return false;
@@ -124,6 +125,19 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
               data-testid="footer-quick-links"
               className="flex min-w-0 max-w-full flex-wrap items-center gap-3 text-[11px] font-medium print:hidden"
             >
+              <Link
+                href="/showcase"
+                data-testid="footer-showcase-link"
+                className="whitespace-nowrap text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+              >
+                Showcase
+              </Link>
+              <span
+                aria-hidden="true"
+                className="select-none text-[var(--al-outline)]"
+              >
+                ·
+              </span>
               <Link
                 href="/plans"
                 className="whitespace-nowrap text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"

@@ -30,6 +30,26 @@ import { MarketProvider } from "@/lib/market-context";
 import { normalizeSupplyChainRipple } from "@/lib/citations";
 import type { PerformanceReport } from "@/lib/api";
 
+const REPO_ROOT_DIR = path.resolve(__dirname, "../../..");
+const LIVE_README_PATH = path.join(REPO_ROOT_DIR, "README.md");
+const CHANGELOG_ARCHIVE_PATH = path.join(
+  REPO_ROOT_DIR,
+  "docs",
+  "CHANGELOG_ARCHIVE.md",
+);
+
+/**
+ * Reads both the concise front-door `README.md` and the verbatim historical
+ * `docs/CHANGELOG_ARCHIVE.md` together so Cycle 100–250 snapshot checks verify
+ * the archived history while stale-metric and public privacy hygiene assertions
+ * remain strictly enforced across BOTH files.
+ */
+function readReadmeWithArchive(): string {
+  const liveReadme = fs.readFileSync(LIVE_README_PATH, "utf8");
+  const changelogArchive = fs.readFileSync(CHANGELOG_ARCHIVE_PATH, "utf8");
+  return `${liveReadme}\n${changelogArchive}`;
+}
+
 const mockPush = vi.fn();
 
 vi.mock("next/navigation", () => ({
@@ -2771,10 +2791,7 @@ describe("Cycle 100C Milestone Cycle 100 Executive Proof Sync", () => {
   });
 
   it("verifies README.md preserves all Milestone Cycle 100 capabilities and advances cleanly past the 2,000+ test ledger (now 3,350+ tests, 2,540+ UI across 97 files, 135+ CI cycles)", () => {
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(readmeSource).toContain(
       "Tests-9%2C268%20%7C%20421%20Core%20%7C%20683%20API%20%7C%208%2C164%20UI",
@@ -2798,10 +2815,7 @@ describe("Cycle 100C Milestone Cycle 100 Executive Proof Sync", () => {
   });
 
   it("prevents stale Cycle 95 test-badge regressions in README.md and maintains strict public privacy hygiene across README.md and plans/page.tsx", () => {
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
     const plansSource = fs.readFileSync(
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
@@ -3123,10 +3137,7 @@ describe("Cycle 105C Milestone Cycle 105 Executive Proof Sync", () => {
   });
 
   it("verifies README.md preserves all Milestone Cycle 105 capabilities and advances cleanly past the 2,100+ test ledger (now 3,350+ tests, 2,540+ UI across 97 Vitest files, 135+ CI cycles), prevents stale Cycle 145/140/135/130/125/120/115/110/105/100/95 badge regressions, and enforces strict public privacy hygiene", () => {
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
     const plansSource = fs.readFileSync(
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
@@ -3379,10 +3390,7 @@ describe("Cycle 110C Milestone Cycle 110 Executive Proof Sync", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(plansSource).not.toMatch(/\bal-glass\b/);
 
@@ -3638,10 +3646,7 @@ describe("Cycle 115C Milestone Cycle 115 Centennial Proof Sync", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(plansSource).not.toMatch(/\bal-glass\b/);
 
@@ -3948,10 +3953,7 @@ describe("Milestone Cycle 120 Executive Proof Sync (Cycles 116–120)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(plansSource).not.toMatch(/\bal-glass\b/);
 
@@ -4273,10 +4275,7 @@ describe("Milestone Cycle 125 Executive Proof Sync (Cycles 121–125)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(plansSource).not.toMatch(/\bal-glass\b/);
 
@@ -4623,10 +4622,7 @@ describe("Milestone Cycle 130 Executive Proof Sync (Cycles 126–130)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(plansSource).not.toMatch(/\bal-glass\b/);
 
@@ -5063,10 +5059,7 @@ describe("Milestone Cycle 135 Executive Proof Sync (Cycles 131–135)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Synced README.md active Milestone Cycle 150 badge & headline proof metrics
     expect(readmeSource).toContain(
@@ -5466,10 +5459,7 @@ describe("Milestone Cycle 140 Executive Proof Sync (Cycles 136–140)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Synced README.md active Milestone Cycle 150 badge & headline proof metrics
     expect(readmeSource).toContain(
@@ -5831,10 +5821,7 @@ describe("Milestone Cycle 145 Executive Proof Sync (Cycles 141–145)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Synced README.md active Milestone Cycle 150 badge & headline proof metrics
     expect(readmeSource).toContain(
@@ -6197,10 +6184,7 @@ describe("Milestone Cycle 150 Executive Proof Sync (Cycles 146–150)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Synced README.md Milestone Cycle 150 badge & headline proof metrics
     expect(readmeSource).toContain(
@@ -6594,10 +6578,7 @@ describe("Milestone Cycle 155 Executive Proof Sync (Cycles 151–155)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Synced README.md Milestone Cycle 155 badge & headline proof metrics
     expect(readmeSource).toContain(
@@ -7007,10 +6988,7 @@ describe("Milestone Cycle 160 Executive Proof Sync (Cycles 156–160)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Synced README.md Milestone Cycle 160 badge & headline proof metrics
     expect(readmeSource).toContain(
@@ -7360,10 +7338,7 @@ describe("Milestone Cycle 165 Executive Proof Sync (Cycles 161–165)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(plansSource).not.toMatch(/\bal-glass\b/);
     expect(plansSource).not.toMatch(/\bbackdrop-blur\b/);
@@ -7763,10 +7738,7 @@ describe("Milestone Cycle 170 Executive Proof Sync (Cycles 166–170)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(plansSource).not.toMatch(/\bal-glass\b/);
     expect(plansSource).not.toMatch(/\bbackdrop-blur\b/);
@@ -8158,10 +8130,7 @@ describe("Milestone Cycle 175 Executive Proof Sync (Cycles 171–175)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(plansSource).not.toMatch(/\bal-glass\b/);
     expect(plansSource).not.toMatch(/\bbackdrop-blur\b/);
@@ -8554,10 +8523,7 @@ describe("Milestone Cycle 180 Executive Proof Sync (Cycles 176–180)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(plansSource).not.toMatch(/\bal-glass\b/);
     expect(plansSource).not.toMatch(/\bbackdrop-blur\b/);
@@ -8951,10 +8917,7 @@ describe("Milestone Cycle 185 Executive Proof Sync (Cycles 181–185)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     expect(plansSource).not.toMatch(/\bal-glass\b/);
     expect(plansSource).not.toMatch(/\bbackdrop-blur\b/);
@@ -9346,10 +9309,7 @@ describe("Milestone Cycle 190 Executive Proof Sync (Cycles 186–190)", () => {
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     const glassToken = ["al", "glass"].join("-");
     const blurToken = ["backdrop", "blur"].join("-");
@@ -9629,10 +9589,7 @@ describe("Cycle 200C: Historic Bicentennial Milestone Cycle 200 Executive Proof 
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     const glassToken = ["al", "glass"].join("-");
     const blurToken = ["backdrop", "blur"].join("-");
@@ -9890,10 +9847,7 @@ describe("Cycle 205C: Historic 250-Suite Milestone Cycle 205 Executive Proof Syn
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     const glassToken = ["al", "glass"].join("-");
     const blurToken = ["backdrop", "blur"].join("-");
@@ -10174,10 +10128,7 @@ describe("Cycle 210C: Historic Milestone Cycle 210 Executive Proof Sync", () => 
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     const glassToken = ["al", "glass"].join("-");
     const blurToken = ["backdrop", "blur"].join("-");
@@ -10486,10 +10437,7 @@ describe("Cycle 215C: Historic Milestone Cycle 215 Executive Proof Sync", () => 
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Permanent 5-Layer Solid Editorial CI Guard tokens across plans/page.tsx
     const glassToken = ["al", "glass"].join("-");
@@ -10812,10 +10760,7 @@ describe("Cycle 220C: Historic Milestone Cycle 220 Executive Proof Sync", () => 
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Permanent 6-Layer Global CI Hygiene Fortress checks on app/plans/page.tsx (ZERO color-mix( ANYWHERE!)
     const glassToken = ["al", "glass"].join("-");
@@ -11152,10 +11097,7 @@ describe("Cycle 225C: Historic Milestone Cycle 225 Executive Proof Sync", () => 
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Permanent 8-Layer Repo-Wide CI Hygiene Fortress checks on app/plans/page.tsx
     const glassToken = ["al", "glass"].join("-");
@@ -11521,10 +11463,7 @@ describe("Cycle 230C: Historic Milestone Cycle 230 Executive Proof Sync", () => 
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Permanent 9-Layer Repo-Wide CI Hygiene Fortress checks on app/plans/page.tsx
     const glassToken = ["al", "glass"].join("-");
@@ -11899,10 +11838,7 @@ describe("Cycle 235C: Historic Milestone Cycle 235 Executive Proof Sync", () => 
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Permanent 11-Layer Repo-Wide CI Hygiene Fortress checks on app/plans/page.tsx
     const glassToken = ["al", "glass"].join("-");
@@ -12273,10 +12209,7 @@ describe("Cycle 240C: Historic Milestone Cycle 240 Executive Proof Sync", () => 
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Permanent 12-Layer Repo-Wide Zero-Any-Alpha CI Hygiene Fortress checks on ENTIRE app/plans/page.tsx
     const glassToken = ["al", "glass"].join("-");
@@ -12656,10 +12589,7 @@ describe("Cycle 245C: Historic Milestone Cycle 245 Executive Proof Sync", () => 
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Permanent 13-Layer Repo-Wide CI Hygiene Fortress checks on ENTIRE app/plans/page.tsx
     const glassToken = ["al", "glass"].join("-");
@@ -13059,10 +12989,7 @@ describe("Cycle 250C: Quarter-Millennium Historic Milestone Cycle 250 Executive 
       path.resolve(__dirname, "../app/plans/page.tsx"),
       "utf8",
     );
-    const readmeSource = fs.readFileSync(
-      path.resolve(__dirname, "../../../README.md"),
-      "utf8",
-    );
+    const readmeSource = readReadmeWithArchive();
 
     // Permanent 14-Layer Repo-Wide CI Hygiene & Security Fortress checks on ENTIRE app/plans/page.tsx
     const glassToken = ["al", "glass"].join("-");
@@ -13143,7 +13070,10 @@ describe("Cycle 250C: Quarter-Millennium Historic Milestone Cycle 250 Executive 
     expect(cycle250Text).toContain("Routes): Recursively enforces Layers 1–13 across all 161 files");
     expect(cycle250Text).toContain("Suite): 9,268 automated tests");
 
-    // Synced README.md Quarter-Millennium Milestone Cycle 250 badge, headline metrics & preserved Cycles 245 / 240 / 235 / 230 sections
+    // Front-door README.md links cleanly to the verbatim historical archive, and Quarter-Millennium Milestone Cycle 250 badge, headline metrics & preserved Cycles 245 / 240 / 235 / 230 sections remain intact
+    expect(fs.readFileSync(LIVE_README_PATH, "utf8")).toContain(
+      "docs/CHANGELOG_ARCHIVE.md",
+    );
     expect(readmeSource).toContain(
       "Tests-9%2C268%20%7C%20421%20Core%20%7C%20683%20API%20%7C%208%2C164%20UI",
     );

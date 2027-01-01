@@ -124,6 +124,22 @@ export function GuidedDemoLauncher({
                     Want to see the full HK/US Portfolio Co-Pilot, 5-day
                     Discipline Streak &amp; Autopsy Coach populated in 1 click?
                   </p>
+                  <p
+                    data-testid="guided-demo-trust-subtitle"
+                    className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 break-words text-[11px] leading-4 tabular-nums text-[var(--al-on-surface-muted)]"
+                  >
+                    <span>
+                      Audited across 60 US &amp; HKEX stocks · 5 years
+                      (2022–2026) · 0 hallucinated claims
+                    </span>
+                    <Link
+                      href="/showcase"
+                      data-testid="guided-demo-showcase-link"
+                      className="al-print-hide print:hidden whitespace-nowrap font-semibold text-[var(--al-on-surface)] underline underline-offset-4 transition-colors hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+                    >
+                      Explore showcase →
+                    </Link>
+                  </p>
                 </div>
               </div>
 
