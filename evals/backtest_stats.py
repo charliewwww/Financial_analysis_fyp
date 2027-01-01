@@ -3733,6 +3733,8 @@ def _grade_single_text(
     prices: list[dict[str, Any]],
     technicals: list[dict[str, Any]],
     spot_price: float | None,
+    *,
+    filing_excerpts: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Parse structured call (JSON block -> ``extract_structured_call`` -> explicit
     ``Signal:``/``Action:``/``Verdict:`` header line; NEVER bare prose words) and
@@ -3753,7 +3755,10 @@ def _grade_single_text(
     exp_move = _safe_float(structured.get("expected_move_pct"))
 
     if prices or technicals:
-        val_res = validate_numbers(raw_text, prices, technicals)
+        if filing_excerpts:
+            val_res = validate_numbers(raw_text, prices, technicals, filing_excerpts=filing_excerpts)
+        else:
+            val_res = validate_numbers(raw_text, prices, technicals)
         val_status = val_res.status
         val_disc = val_res.discrepancy_count
         val_hard = val_res.hard_discrepancy_count
@@ -3821,6 +3826,9 @@ def _grade_full_desk_group(
     prices, technicals, spot_price = _pit_prices_and_technicals(
         gt_rec, anonymize=anonymize, ticker=ticker, company=company, cutoff=cutoff
     )
+    raw_pit_snap = gt_rec.get("pit_snapshot_raw") if isinstance(gt_rec.get("pit_snapshot_raw"), dict) else {}
+    raw_excerpts = None if anonymize else raw_pit_snap.get("filing_excerpts")
+    filing_excerpts = raw_excerpts if (isinstance(raw_excerpts, list) and raw_excerpts) else None
 
     analyst_votes: list[dict[str, Any]] = []
     analyst_views: list[ChiefVerdictAnalystView] = []
@@ -3866,7 +3874,9 @@ def _grade_full_desk_group(
             continue
 
         raw_text = _extract_response_text(entry)
-        parsed = _grade_single_text(raw_text, prices, technicals, spot_price)
+        parsed = _grade_single_text(
+            raw_text, prices, technicals, spot_price, filing_excerpts=filing_excerpts
+        )
         vote_dir = _to_analyst_signal(parsed["direction"])
         conv = (
             parsed["conviction"]
@@ -4232,8 +4242,13 @@ def _grade_single_llm_entry(
     prices, technicals, spot_price = _pit_prices_and_technicals(
         gt_rec, anonymize=anonymize, ticker=ticker, company=company, cutoff=cutoff
     )
+    raw_pit_snap = gt_rec.get("pit_snapshot_raw") if isinstance(gt_rec.get("pit_snapshot_raw"), dict) else {}
+    raw_excerpts = None if anonymize else raw_pit_snap.get("filing_excerpts")
+    filing_excerpts = raw_excerpts if (isinstance(raw_excerpts, list) and raw_excerpts) else None
     raw_text = _extract_response_text(entry)
-    parsed = _grade_single_text(raw_text, prices, technicals, spot_price)
+    parsed = _grade_single_text(
+        raw_text, prices, technicals, spot_price, filing_excerpts=filing_excerpts
+    )
     med_h = (parsed.get("horizons") or {}).get("medium") or {}
 
     return _normalize_cell({

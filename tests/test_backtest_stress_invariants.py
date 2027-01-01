@@ -1403,3 +1403,110 @@ def test_alpha_risk_overlay_cli_and_cross_wave_comparison(tmp_path: Path) -> Non
     assert "Wave 4 All (Native Overlay)" in cmp_md
     assert "alpha_risk_overlay" in cmp_md
 
+
+def test_grade_backtest_outputs_verifies_quarterly_eps_against_filing_excerpts_and_hard_flags_fabrication() -> None:
+    """Wave 5: backtest_stats passes unblinded PIT filing_excerpts into validate_numbers so
+    true SEC 8-K quarterly EPS citations pass cleanly (weight=1.0), fabricated quarterly EPS
+    contradicting supplied excerpts hard-fails (weight=0.5), and blinded cells omit excerpts."""
+    excerpts = [
+        {
+            "form": "8-K",
+            "filing_date": "2024-04-26",
+            "section": "Exhibit 99.1 Earnings Release",
+            "excerpt": "Chevron reported first quarter 2024 earnings of $5.5 billion ($2.97 per share - diluted).",
+        }
+    ]
+    gt_cells = []
+    for cid, anon in (("cvx_unbl", False), ("cvx_bl", True)):
+        gt_cells.append({
+            "cell_id": cid,
+            "ticker": "CVX",
+            "company": "Chevron",
+            "sector": "Energy",
+            "cutoff": "2024-05-10",
+            "anonymize": anon,
+            "forward_return": {"change_pct": 2.0, "benchmark_return_pct": 0.5, "benchmark_ticker": "SPY", "neutral_band_pct": 2.0},
+            "forward_return_20d": {"change_pct": 4.0, "benchmark_return_pct": 1.0, "benchmark_ticker": "SPY", "neutral_band_pct": 4.0},
+            "pit_snapshot_raw": {
+                "prices": [{"ticker": "CVX", "price": 160.0, "eps_ttm": 10.87, "pe_ratio": 14.72}],
+                "technicals": [{"ticker": "CVX", "current_price": 160.0, "sma_20": 158.0, "sma_50": 155.0}],
+                "macro": {"vix": 13.0},
+                "fundamentals": {"eps_ttm": 10.87, "pe_ratio": 14.72},
+                "filing_excerpts": excerpts,
+            },
+        })
+
+    clean_prose = (
+        "CVX trades at $160.00; Q1 8-K reported $2.97 diluted EPS while TTM EPS is $10.87.\n"
+        + _overlay_spec_resp("BULLISH", 4, 0.65, 2.5, "BULLISH", 4, 0.65, 5.0)
+    )
+    fake_prose = (
+        "CVX trades at $160.00; Q1 8-K reported $4.85 diluted EPS while TTM EPS is $10.87.\n"
+        + _overlay_spec_resp("BULLISH", 4, 0.65, 2.5, "BULLISH", 4, 0.65, 5.0)
+    )
+    _, _, bl_spot = bs._pit_prices_and_technicals(
+        gt_cells[1], anonymize=True, ticker="CVX", company="Chevron", cutoff="2024-05-10"
+    )
+    assert bl_spot is not None
+    blind_prose = (
+        f"ASSET_01 trades at CCY {bl_spot:.2f}; Q1 8-K reported $4.85 diluted EPS.\n"
+        + _overlay_spec_resp("BULLISH", 4, 0.65, 2.5, "BULLISH", 4, 0.65, 5.0)
+    )
+
+    raw_entries = [
+        {
+            "cell_id": "cvx_unbl",
+            "ticker": "CVX",
+            "cutoff": "2024-05-10",
+            "anonymize": False,
+            "model": "test-v3val",
+            "full_desk": {
+                "Supply Chain Analyst": {"raw_response": clean_prose},
+                "Value Analyst": {"raw_response": fake_prose},
+                "Momentum Analyst": {"raw_response": clean_prose},
+                "Risk Analyst": {"raw_response": clean_prose},
+            },
+            "single_llm": {"raw_response": clean_prose},
+        },
+        {
+            "cell_id": "cvx_bl",
+            "ticker": "ASSET_01",
+            "cutoff": "2034-05-10",
+            "anonymize": True,
+            "model": "test-v3val",
+            "full_desk": {
+                "Supply Chain Analyst": {"raw_response": blind_prose},
+                "Value Analyst": {"raw_response": blind_prose},
+                "Momentum Analyst": {"raw_response": blind_prose},
+                "Risk Analyst": {"raw_response": blind_prose},
+            },
+            "single_llm": {"raw_response": blind_prose},
+        },
+    ]
+
+    res = bs.grade_backtest_outputs(
+        raw_entries, {"cells": gt_cells}, verdict_policy="all", n_resamples=100, seed=42
+    )
+    unbl_cell = res["graded_cells"]["unblinded_full_desk"][0]
+    votes_by_agent = {v["agent_name"]: v for v in unbl_cell["analyst_votes"]}
+
+    # True SEC 8-K quarterly EPS ($2.97) passes cleanly with full 1.0x weight
+    assert votes_by_agent["Supply Chain Analyst"]["validation_status"] == "PASSED"
+    assert votes_by_agent["Supply Chain Analyst"]["validation_hard_discrepancies"] == 0
+    assert votes_by_agent["Supply Chain Analyst"]["weight"] == pytest.approx(1.0)
+
+    # Fabricated quarterly EPS ($4.85 vs excerpt $2.97) hard-fails with 0.5x downweight!
+    assert votes_by_agent["Value Analyst"]["validation_status"] == "FAILED"
+    assert votes_by_agent["Value Analyst"]["validation_hard_discrepancies"] >= 1
+    assert votes_by_agent["Value Analyst"]["weight"] == pytest.approx(0.5)
+
+    # Unblinded single_llm quoting true $2.97 passes cleanly
+    unbl_sl = res["graded_cells"]["unblinded_single_llm"][0]
+    assert unbl_sl["validation_status"] == "PASSED"
+    assert unbl_sl["validation_hard_discrepancies"] == 0
+
+    # Blinded arm never receives unblinded filing_excerpts -> 0 hard flags
+    bl_cell = res["graded_cells"]["blinded_full_desk"][0]
+    assert bl_cell["validation_hard_discrepancies"] == 0
+
+

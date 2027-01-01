@@ -32,7 +32,7 @@ All historical backtests and prospective runs are evaluated under a **zero-spin,
 
 ---
 
-## 2. Complete 4-Wave Empirical Scorecard (`gemini-helium-medium`, `execution=next_open`, `15/40 bps`)
+## 2. Complete 5-Wave Empirical Scorecard (`gemini-helium-medium`, `872` Total Evaluations, `execution=next_open`, `15/40 bps`)
 
 All historical backtests below use deterministic `temperature=0.0`, `use_lessons=False`, and `B=10,000` (`B=5,000` on Wave 0) date-clustered (`L=1`) / moving-block (`L=2`) bootstrap (`seed=42`).
 
@@ -51,6 +51,7 @@ All historical backtests below use deterministic `temperature=0.0`, `use_lessons
 | **Grand 20-Ticker Pool** (`280 + 120 = 400`, 2024–2026) | 20 tickers (`200 US + 200 HK`), 42 cutoffs | `20d` | **Alpha-Risk-Overlay** | 33.5% | **52.2% (70/134)** | **+0.26% / -0.00%** | **+0.0517** | **+16.75% (+0.83)** | **+8.20% (+0.40)** | [wave4_architecture_upgrade_comparison.md](wave4_architecture_upgrade_comparison.md) |
 | **Grand 20-Ticker Baselines** (`N=400`, 42 cutoffs) | Full-Desk Baseline / Quorum / Single-LLM | `20d` | Baseline / Quorum / Single-LLM | 78.8% / 40.8% / 67.2% | 50.8% / 49.7% / 51.3% | -0.13% / -0.29% / +0.12% | +0.031 / +0.012 / +0.028 | +8.53% (+0.34) / +16.91% (+0.76) / +19.84% (+0.77) | -10.12% / +1.90% / -0.30% | [wave4_architecture_upgrade_comparison.md](wave4_architecture_upgrade_comparison.md) |
 | **Grand 20-Ticker Market Benchmarks** (`N=400`, 42 cutoffs) | Equal-Weight B&H / Always-Bull / Prior-1W | `20d` | Passive & Momentum Baselines | 100.0% | n/a / 52.0% / 49.9% | 0.00% / +0.17% / -0.01% | n/a / n/a / +0.0285 | +27.84% (+0.74) / +31.78% (+0.61) / +30.49% (+0.80) | n/a / +31.78% (+0.61) / +15.88% (+0.43) | [wave4_architecture_upgrade_comparison.md](wave4_architecture_upgrade_comparison.md) |
+| **Wave 5B–5C** (Controlled Paired SEC Excerpts Causal Ablation + Validator v3 `47 -> 0` Hard Flags) | 5 US tickers, 12 cutoffs (`60` ON vs `60` OFF matched pairs; `872` total evals across 5 waves) | `20d` | **Excerpts OFF vs ON** (Quorum / Base / Overlay) | 50.0% vs 63.3% (Quorum) | **56.7% vs 44.7%** (Quorum) | **+0.82% vs -0.99%** (ITT Δ -1.04% `[-2.00%, -0.15%]`) | **+0.241 vs +0.093** | **+10.83% (+0.61)** vs -1.14% | **+9.82% (+0.54)** vs -4.21% (`Overlay Δ -0.86%`) | [wave5_sec_excerpts_causal_ablation_report.md](wave5_sec_excerpts_causal_ablation_report.md) |
 | **Track 2 Prospective Live Ledger** (Week 1 Sealed) | 8 tickers, `as_of=2026-12-31` (`16` preds: 8 desk + 8 single) | `5d` & `20d` | Live Sealed (`next_open`, `head=52d4a4b7156e...`) | — | **Pending** (`0/16` settled) | Pending maturity | Pending | Pending | Pending | [prospective_ledger/PROSPECTIVE_REPORT.md](prospective_ledger/PROSPECTIVE_REPORT.md) |
 
 ### Wave 4A Specialist Upgrade Verification (`v1 N=280` vs Unseen Track 1F `N=120`)
@@ -58,6 +59,7 @@ All historical backtests below use deterministic `temperature=0.0`, `use_lessons
 - **`Risk Analyst` CRO Reframing:** Eliminated the structural `0/280` (`0.0%`) short-only bias — `BUY` share of directional calls rose to **`40.4%` (`23/57`) on `5d`** and **`63.8%` (`30/47`) on `20d`**, reducing standalone `20d` L/S drag from `-18.72%` to `-2.52%`.
 - **`Value Analyst` High-P/E Short Guardrail:** Reduced `20d` `SELL` calls from `79/99` (`-16.79%` L/S, `-1.69%` NetEx) to `3/27` (`88.9%` BUY), making `Value Analyst` the **#1 standalone specialist on unseen Track 1F** (`59.3% (16/27)`, `+0.61%` NetEx1x, `+3.49%` L/O, `+2.68%` L/S).
 - **Chief-Strategist LLM Ablation (Wave 3, `N=180`):** LLM synthesis did **not** beat deterministic synthesis on either `5d` (`36.7%` vs `43.5%`, `McN p=0.625`) or `20d` (`50.4%` vs `51.6%`, `McN p=0.625`), confirming that deterministic role separation (`Alpha-Risk-Overlay`) is both higher-Sharpe and cheaper than an extra LLM verdict pass.
+- **Wave 5 Controlled Paired SEC Excerpts Causal Ablation (`60/60` US Post-Earnings Pairs + Validator v3 `47 -> 0` Hard Flags):** Injecting unfiltered management `8-K`/`10-Q` press-release prose **causally hurt `20d` performance across all 4 arms and all 4 specialists** (significant negative ITT Δ Net Excess on Quorum `-1.04% [-2.00%, -0.15%]`, `Δ L/S -14.03%`, and Baseline `-1.25% [-2.63%, -0.16%]`, `Δ L/S -11.00%`; `Alpha-Risk-Overlay` insulated >90% of the damage at `Δ L/S -0.86%`). Pure structured XBRL + technicals + macro (`Excerpts OFF`) outperformed `SPY` (`+3.69%`) across Quorum (`+9.82%` L/S, `56.7%`, IC `+0.2414`), Baseline (`+6.13%`), and Single-LLM (`+4.93%`). **Keep `include_filing_excerpts=False` as default for directional pipelines**; Validator v3 eliminated `47 -> 0` Track 1F hard flags (`89.2%` clean pass, `41` quarterly EPS verified).
 
 ---
 
