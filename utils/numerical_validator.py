@@ -26,11 +26,13 @@ from dataclasses import dataclass, field
 from config.settings import NUMERICAL_TOLERANCE_PCT
 
 
-# Only a confident miss on the spot price or a recent percent change may fail the
-# card and trigger a second analyst pass. Technical levels (SMA, 52W high/low,
-# support/resistance), RSI, margins and dollar figures are warnings or unchecked.
+# Only a confident miss on the spot price, TTM EPS, or a recent percent change
+# may fail the card and trigger a second analyst pass. Technical levels (SMA,
+# 52W high/low, support/resistance), RSI, margins and dollar figures are warnings
+# or unchecked.
 HARD_FAILURE_CLAIM_TYPES = {
     "price",
+    "eps_ttm",
     "change_1w_pct",
     "change_1m_pct",
 }
@@ -40,6 +42,8 @@ _UNCHECKED_CLAIM_TYPES = {
     "price_delta",
     "money_delta",
     "money_historical",
+    "money_reported_ccy",
+    "eps_historical",
     "margin_historical",
     "rsi_historical",
     "percent_generic",
@@ -210,18 +214,69 @@ def validate_numbers(
 # ── Number extraction engine ──────────────────────────────────────
 
 # Ordered from most specific to most general. Span tracking prevents any
-# higher-priority match (e.g. "$4.94T", "EPS $8.26", "RSI (47.1)") from being
-# partially re-matched by a lower-priority rule like bare `price`.
+# higher-priority match (e.g. "$4.94T", "$4.90 TTM EPS", "EPS ($8.26)",
+# "CNY 660.00B", "RSI (47.1)") from being partially re-matched by a lower-priority
+# rule like bare `price`.
 _PATTERNS = [
+    # Reported-currency / ISO-coded billion/trillion/million figures
+    # ("CNY 660.00B", "RMB 174.56B", "660.00B (reported ccy)") — check BEFORE bare prices
+    (r'(?<![A-Za-z0-9])-?(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Tt]\b|trillion\b)\s*(?:\(\s*reported\s+(?:ccy|currency)\s*\)|(?:in\s+)?reported\s+(?:ccy|currency)\b)', "money_reported_ccy_trillion"),
+    (r'(?<![A-Za-z0-9])-?(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Bb]\b|billion\b)\s*(?:\(\s*reported\s+(?:ccy|currency)\s*\)|(?:in\s+)?reported\s+(?:ccy|currency)\b)', "money_reported_ccy_billion"),
+    (r'(?<![A-Za-z0-9])-?(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Mm]\b|million\b)\s*(?:\(\s*reported\s+(?:ccy|currency)\s*\)|(?:in\s+)?reported\s+(?:ccy|currency)\b)', "money_reported_ccy_million"),
+    (r'\b(?:CNY|RMB|HKD|USD|EUR|GBP|JPY)\s*-?(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Tt]\b|trillion\b)', "money_iso_trillion"),
+    (r'\b(?:CNY|RMB|HKD|USD|EUR|GBP|JPY)\s*-?(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Bb]\b|billion\b)', "money_iso_billion"),
+    (r'\b(?:CNY|RMB|HKD|USD|EUR|GBP|JPY)\s*-?(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Mm]\b|million\b)', "money_iso_million"),
     # $1.5T / HK$1.5T / US$1.5T / $4.94 trillion — check BEFORE bare prices
-    (r'(?:HK|US)?\$(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Tt]\b|trillion\b)', "market_cap_trillion"),
-    # $1.5B / $150B / $22.39 billion — check BEFORE bare prices
-    (r'(?:HK|US)?\$(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Bb]\b|billion\b)', "market_cap_or_revenue"),
+    (r'-?(?:HK|US)?\$-?(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Tt]\b|trillion\b)', "market_cap_trillion"),
+    # $1.5B / $150B / $22.39 billion / -$27.09B — check BEFORE bare prices
+    (r'-?(?:HK|US)?\$-?(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Bb]\b|billion\b)', "market_cap_or_revenue"),
     # $150M / $477 million — check BEFORE bare prices
-    (r'(?:HK|US)?\$(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Mm]\b|million\b)', "revenue_million"),
-    # EPS patterns: "EPS $5.23", "EPS of 5.23", "earnings per share of $8.26"
+    (r'-?(?:HK|US)?\$-?(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Mm]\b|million\b)', "revenue_million"),
+    # EPS patterns — BOTH post-positional ("$4.90 EPS", "$15.98 TTM EPS",
+    # "$22.95 diluted EPS", "$4.90 (TTM EPS)", "HK$22.80 EPS", "-3.92 TTM EPS")
+    # AND pre-positional ("EPS of $2.53", "TTM EPS: $4.90", "EPS ($4.90)",
+    # "EPS $5.23", "TTM EPS climbed to $16.79", "earnings per share of $8.26").
     # Run BEFORE bare price so EPS dollars are never misread as spot stock prices.
-    (r'(?:\bEPS\b|earnings\s+per\s+share)\s*(?:of|:|is|at|=|\$)?\s*(?:HK|US)?\$?(\d{1,4}(?:\.\d{1,2})?)(?!\d|\.\d)', "eps"),
+    (
+        r'(?<![A-Za-z0-9])'
+        r'([-+]?(?:(?:HK|US)?\$|(?:CNY|RMB|HKD|USD|EUR|GBP|JPY)\s+)[-+]?\d{1,4}(?:\.\d{1,3})?)'
+        r'(?!\d|\.\d|%|\s*(?:[BTMKbtmk]\b|billion\b|trillion\b|million\b|thousand\b))'
+        r'(?:[\*_`]+)?\s*'
+        r'(?:'
+            r'(?:(?:TTM|trailing|diluted|basic|GAAP|non-GAAP|adjusted|reported|annual|fiscal|normalized)\s+){0,2}'
+            r'(?:[\*_`]+)?(?:\bEPS\b|earnings\s+per\s+share\b)'
+            r'|\(\s*(?:(?:TTM|trailing|diluted|basic|GAAP|non-GAAP|adjusted|reported)\s+){0,2}'
+            r'(?:\bEPS\b|earnings\s+per\s+share\b)\s*\)'
+        r')',
+        "eps_ttm",
+    ),
+    (
+        r'(?<![A-Za-z0-9.$])'
+        r'([-+]?\d{1,4}\.\d{1,3})'
+        r'(?!\d|\.\d|%|\s*(?:[BTMKbtmk]\b|billion\b|trillion\b|million\b|thousand\b))'
+        r'(?:[\*_`]+)?\s+'
+        r'(?:(?:TTM|trailing|diluted|basic|GAAP|non-GAAP|adjusted|reported|annual|fiscal|normalized)\s+){0,2}'
+        r'(?:[\*_`]+)?(?:\bEPS\b|earnings\s+per\s+share\b)',
+        "eps_ttm",
+    ),
+    (
+        r'(?:\b(?:(?:TTM|trailing|diluted|basic|GAAP|non-GAAP|adjusted|reported|annual|fiscal)\s+){0,2}'
+        r'(?:\bEPS\b|earnings\s+per\s+share\b))'
+        r'(?:[\*_`]+)?'
+        r'(?:'
+            r'\s*(?:of|:|is|was|were|at|=|to)\s*(?:[\*_`]+)?'
+            r'|\s+(?:reached|reaching|hit|hitting|printed|printing)\s*(?:[\*_`]+)?'
+            r'|\s+(?:climbed|climbing|jumped|jumping|leaped|leaping|rose|rising|fell|falling|'
+            r'dropped|dropping|slipped|slipping|declined|declining|increased|increasing|'
+            r'grew|growing|expanded|expanding|compressed|compressing|eased|easing|'
+            r'contracted|contracting|stood|stands|sits|came\s+in)\s+(?:to|at)\s*(?:[\*_`]+)?'
+            r'|\s*\(\s*(?:[\*_`]+)?'
+            r'|\s+(?:[\*_`]+)?'
+        r')'
+        r'([-+]?(?:(?:HK|US)?\$|(?:CNY|RMB|HKD|USD|EUR|GBP|JPY)\s+)[-+]?\d{1,4}(?:\.\d{1,3})?|[-+]?\d{1,4}\.\d{1,3})'
+        r'(?!\d|\.\d|%|x\b|\s*(?:[BTMKbtmk]\b|billion\b|trillion\b|million\b|thousand\b))',
+        "eps_ttm",
+    ),
     # Bare dollar / HK$ / US$ stock prices ($130, $130.50, $1,235.56, HK$380.20,
     # US$130.50, and 3-4 decimal blinded rescaled prices like $1426.5462).
     # Negative lookahead forbids trailing digits, decimals, or B/T/M/K suffixes so
@@ -238,12 +293,12 @@ _PATTERNS = [
     # 1M: +5.2% or monthly change patterns
     (r'\b(?:1M|1m|month(?:ly)?|past\s+month)\s*[:=]?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1m_pct"),
     (r'\b(?:monthly|1-month|one.month)\s+(?:change|return|move|gain|loss)\s*(?:of|:)?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1m_pct"),
-    # P/E ratio patterns — anchored with word boundary and slash/label so
-    # unrelated prose like "type 1 diabetes" never matches "pe 1".
-    (r'(?:\bforward\s+P/E\b|\bforward\s+PE\b)\s*(?:ratio\s*)?(?::|of|=|at|is)?\s*(\d{1,4}(?:\.\d{1,2})?)(?!\d|\.\d)', "forward_pe"),
+    # P/E ratio patterns — match "328.4x P/E" BEFORE "P/E at X", and forbid trailing '%'
+    # so "328.4x P/E at 5.10% yields" captures 328.4x instead of 5.10%.
     (r'\b(\d{1,4}(?:\.\d{1,2})?)x\s*forward\s+(?:P/E|PE(?:\s+(?:ratio|multiple))?)\b', "forward_pe"),
-    (r'(?:\bP/E\b|\bPE\s+(?:ratio|multiple|of)\b|\bPE\s*[:=])\s*(?:ratio\s*)?(?::|of|=|at|is)?\s*(\d{1,4}(?:\.\d{1,2})?)(?!\d|\.\d)', "pe_ratio"),
-    (r'\b(\d{1,4}(?:\.\d{1,2})?)x\s*(?:trailing\s+)?(?:P/E|PE\s+(?:ratio|multiple))\b', "pe_ratio"),
+    (r'(?:\bforward\s+P/E\b|\bforward\s+PE\b)\s*(?:ratio\s*)?(?::|of|=|at|is)?\s*(\d{1,4}(?:\.\d{1,2})?)(?!\d|\.\d|\s*%)', "forward_pe"),
+    (r'\b(\d{1,4}(?:\.\d{1,2})?)x\s*(?:(?:PIT|trailing|ttm)\s+){0,2}(?:P/E|PE\s+(?:ratio|multiple))\b', "pe_ratio"),
+    (r'(?:\bP/E\b|\bPE\s+(?:ratio|multiple|of)\b|\bPE\s*[:=])\s*(?:ratio\s*)?(?::|of|=|at|is)?\s*(\d{1,4}(?:\.\d{1,2})?)(?!\d|\.\d|\s*%)', "pe_ratio"),
     # RSI patterns — handle "RSI(14) is neutral at 54.6", "RSI(14) is **71.4**",
     # "RSI (47.1)", and "RSI 66.4" without ever capturing the "14" period label!
     (r'\bRSI\s*(?:\(\s*14\s*\)|-14)\s*(?:[:=]|(?:is|at|of|near|around|stands|weakened|rose|fell|reset|cleanly|dropped|climbed|to|neutral|overbought|oversold|reading|\*{1,2})[\s\*]*){1,5}(\d{1,3}(?:\.\d{1,2})?)(?!\d|\.\d)', "rsi"),
@@ -262,6 +317,134 @@ _PATTERNS = [
 def _overlaps(span: tuple[int, int], used_spans: list[tuple[int, int]]) -> bool:
     s, e = span
     return any(s < ue and e > us for us, ue in used_spans)
+
+
+_SOURCE_TAG_RE = re.compile(r'\[SOURCE:[^\]]*\]', re.IGNORECASE)
+_ISO_CURRENCY_PREFIX_RE = re.compile(r'\b(CNY|RMB|HKD|USD|EUR|GBP|JPY)\b', re.IGNORECASE)
+_REPORTED_CCY_RE = re.compile(r'\breported\s+(?:ccy|currency)\b', re.IGNORECASE)
+_EPS_NON_TTM_RE = re.compile(
+    r'(?:'
+    r'\b(?:Q[1-4]|quarterly|single-quarter|FY\s*20\d{2}E?|20\d{2}E|prior[- ]year|prior|previous|last[- ]year(?:\'?s)?|year[- ]ago)\s+'
+    r'(?:(?:diluted|basic|gaap|non-gaap|adjusted|reported)\s+)?(?:eps|earnings\s+per\s+share)\b'
+    r'|\b(?:eps|earnings\s+per\s+share)\s+(?:in|for)\s+(?:Q[1-4]|FY\s*20\d{2}E?|20\d{2}E?)\b'
+    r'|\b(?:forward|fwd|next[- ]year|ntm|consensus|street|estimated|est\.?|projected|expected|guided|guidance)\s+'
+    r'(?:(?:diluted|basic|gaap|non-gaap|adjusted|reported)\s+)?(?:eps|earnings\s+per\s+share)\b'
+    r'|\[estimate\]'
+    r')',
+    re.IGNORECASE,
+)
+
+
+def _parse_eps_raw(raw_val: str) -> tuple[float | None, str | None]:
+    """Parse an EPS value string (e.g. '$4.90', '-$1.20', '$-1.20', 'HK$22.80',
+    'CNY 24.15', '-3.92') into (float_value, iso_currency_or_None)."""
+    s = raw_val.strip().replace(",", "")
+    ccy: str | None = None
+    iso_m = _ISO_CURRENCY_PREFIX_RE.search(s)
+    if iso_m:
+        ccy = iso_m.group(1).upper()
+        s = s[:iso_m.start()] + s[iso_m.end():]
+    elif "HK$" in s.upper():
+        ccy = "HKD"
+        s = re.sub(r'HK\$', '', s, flags=re.IGNORECASE)
+    elif "US$" in s.upper():
+        ccy = "USD"
+        s = re.sub(r'US\$', '', s, flags=re.IGNORECASE)
+    elif "$" in s:
+        s = s.replace("$", "")
+    s = s.replace(" ", "")
+    try:
+        return float(s), ccy
+    except ValueError:
+        return None, ccy
+
+
+def _clip_eps_segment(line: str, start: int, end: int) -> str:
+    """Clip an EPS claim to its tight clause/phrase so adjacent sentences or
+    comparative EPS mentions cannot cross-contaminate TTM vs quarterly status."""
+    sub = _clip_to_subclause(line, start, end, left_pad=30, right_pad=25)
+    # Keep only the local side around the matched span across comparative boundaries
+    rel_start = sub.find(line[start:end])
+    if rel_start == -1:
+        return sub.strip()
+    rel_end = rel_start + (end - start)
+    left = sub[:rel_start]
+    right = sub[rel_end:]
+    for sep in (" and ", " or ", " vs ", " vs. ", " versus ", " beat ", " beats ", " vs "):
+        pos = left.lower().rfind(sep)
+        if pos != -1:
+            left = left[pos + len(sep):]
+        pos = right.lower().find(sep)
+        if pos != -1:
+            right = right[:pos]
+    return (left + sub[rel_start:rel_end] + right).strip()
+
+
+def _is_non_ttm_eps(line: str, start: int, end: int, raw_match: str, ccy: str | None, ticker: str | None) -> bool:
+    """True when an EPS mention is quarterly/historical/forward/estimated or in a mismatched reporting currency."""
+    if ccy in {"CNY", "RMB", "EUR", "GBP", "JPY"}:
+        return True
+    is_hk = bool(ticker and ticker.upper().endswith(".HK"))
+    if is_hk and ccy == "USD":
+        return True
+    if not is_hk and ccy == "HKD":
+        return True
+
+    sub = _clip_eps_segment(line, start, end)
+    if _REPORTED_CCY_RE.search(sub):
+        return True
+    sub_no_src = _SOURCE_TAG_RE.sub("", sub)
+    if _EPS_NON_TTM_RE.search(sub_no_src):
+        return True
+    return False
+
+
+def _clip_margin_segment(line: str, start: int, end: int) -> str:
+    """Clip a margin claim to the tight segment describing THIS percentage only,
+    splitting at conjunctions/comparisons when another percentage sits across them."""
+    lo = max(0, start - 55)
+    hi = min(len(line), end + 40)
+    left = line[lo:start]
+    right = line[end:hi]
+    for sep in (". ", "; ", " — ", "), ", ", "):
+        pos = left.rfind(sep)
+        if pos != -1:
+            left = left[pos + len(sep):]
+    for sep in (". ", "; ", " — ", "), ", ", "):
+        pos = right.find(sep)
+        if pos != -1:
+            right = right[:pos]
+    # Split paired margins like "83.4% gross and 42.2% operating margins",
+    # "29.9% net and 25.3% FCF margins", "16.4% FCF margin vs 35.0% net margin",
+    # "17.9% gross margin / 7.2% operating margin", "Low 1.64% vol and 39.0% net margin".
+    pair_seps = (
+        " and ", " / ", " vs. ", " vs ", " versus ", " lags ", " trails ",
+        " offsets ", " despite ", " relative to ", " compared to ", " but ", " yet ",
+    )
+    for sep in pair_seps:
+        pos = left.lower().rfind(sep)
+        if pos != -1 and "%" in left[:pos]:
+            left = left[pos + len(sep):]
+    for sep in pair_seps:
+        pos = right.lower().find(sep)
+        if pos != -1 and "%" in right[pos + len(sep):]:
+            right = right[:pos]
+    return (left + line[start:end] + right).strip()
+
+
+def _is_hypothetical_or_transition_margin(line: str, start: int, end: int) -> bool:
+    """True for margin invalidation thresholds ('compresses below 3.5%', 'above 5.0%')
+    or the starting point of a margin range/transition ('14.8% to 5.8%')."""
+    before = line[max(0, start - 45):start].lower()
+    after = line[end:min(len(line), end + 20)].lower()
+    if re.match(r'^\s+to\s+[+-]?\d{1,3}(?:\.\d{1,2})?%', after):
+        return True
+    if re.search(
+        r'\b(?:below|under|beneath|above|over|exceed(?:s|ing)?|turnaround\s+(?:above|over))\s+(?:~|roughly\s+|about\s+)?$',
+        before,
+    ):
+        return True
+    return False
 
 
 def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimCheck]:
@@ -302,18 +485,24 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                 if _overlaps(span, used_spans):
                     continue
 
-                raw_value = match.group(1).replace(",", "")
-                try:
-                    value = float(raw_value)
-                except ValueError:
-                    continue
+                eps_ccy: str | None = None
+                if base_claim_type == "eps_ttm":
+                    value, eps_ccy = _parse_eps_raw(match.group(1))
+                    if value is None:
+                        continue
+                else:
+                    raw_value = match.group(1).replace(",", "")
+                    try:
+                        value = float(raw_value)
+                    except ValueError:
+                        continue
 
                 # Reserve the matched span so lower-priority rules cannot re-parse it
                 used_spans.append(span)
 
                 # Local sentence/clause ticker lookup so multi-ticker lines
                 # ("NVDA is at $130. TSM is trading at $175.") attach accurately,
-                # while competitor/benchmark clauses are never attributed to solo_ticker.
+                # while competitor/benchmark/macro clauses are never attributed to solo_ticker.
                 clause = _local_clause(line, match.start(), match.end())
                 subclause = _clip_to_subclause(line, match.start(), match.end(), left_pad=65, right_pad=45)
                 local_ticker = _find_local_ticker(line, match.start(), match.end(), known_tickers)
@@ -337,7 +526,7 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                             continue
                     elif (
                         base_claim_type in ("change_1w_pct", "change_1m_pct", "percent")
-                        and _mentions_benchmark_or_macro(clause, known_tickers)
+                        and _mentions_benchmark_or_macro(subclause, known_tickers)
                     ):
                         continue
                     claim_ticker = local_ticker
@@ -345,7 +534,25 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                 claim_type = base_claim_type
 
                 # Adjust for B/T/M suffixes and classify using local context
-                if claim_type == "market_cap_or_revenue":
+                if claim_type in (
+                    "money_reported_ccy_trillion",
+                    "money_reported_ccy_billion",
+                    "money_reported_ccy_million",
+                ):
+                    mult = 1e12 if claim_type.endswith("trillion") else (1e9 if claim_type.endswith("billion") else 1e6)
+                    value *= mult
+                    claim_type = "money_reported_ccy"
+                elif claim_type in ("money_iso_trillion", "money_iso_billion", "money_iso_million"):
+                    mult = 1e12 if claim_type.endswith("trillion") else (1e9 if claim_type.endswith("billion") else 1e6)
+                    value *= mult
+                    iso_m = _ISO_CURRENCY_PREFIX_RE.search(match.group(0))
+                    iso_ccy = iso_m.group(1).upper() if iso_m else ""
+                    is_hk = bool(claim_ticker and claim_ticker.upper().endswith(".HK"))
+                    if iso_ccy not in ("USD", "HKD") or (is_hk and iso_ccy != "HKD") or (not is_hk and iso_ccy != "USD"):
+                        claim_type = "money_reported_ccy"
+                    else:
+                        claim_type = _money_kind(line, match.start(), match.end())
+                elif claim_type == "market_cap_or_revenue":
                     value *= 1e9
                     claim_type = _money_kind(line, match.start(), match.end())
                 elif claim_type == "market_cap_trillion":
@@ -354,6 +561,9 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                 elif claim_type == "revenue_million":
                     value *= 1e6
                     claim_type = _money_kind(line, match.start(), match.end())
+                elif claim_type == "eps_ttm":
+                    if _is_non_ttm_eps(line, match.start(), match.end(), match.group(0), eps_ccy, claim_ticker):
+                        claim_type = "eps_historical"
                 elif claim_type == "price":
                     if not (0.5 < value < 25000):
                         continue  # Skip implausible stock prices
@@ -361,28 +571,43 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                 elif claim_type == "rsi":
                     before_rsi = line[max(0, match.start() - 35):match.start()].lower()
                     if re.search(
-                        r'\b(?:off|from|prior|previous|last\s+week(?:\'?s)?|prior\s+week(?:\'?s)?|bounce\s+off|rebound\s+from|recovered\s+from)\s+$',
+                        r'\b(?:off|from|prior|previous|last\s+week(?:\'?s)?|prior\s+week(?:\'?s)?|last\s+month(?:\'?s)?|'
+                        r'(?:january|february|march|april|may|june|july|august|september|october|november|december)(?:\'?s)?|'
+                        r'bounce\s+off|rebound\s+from|recovered\s+from|recovering\s+off|reversal\s+from)\s+(?:oversold\s+|overbought\s+)?$',
                         before_rsi,
                     ):
                         claim_type = "rsi_historical"
+                elif claim_type == "pe_ratio":
+                    before_pe = line[max(0, match.start() - 30):match.start()].lower()
+                    if re.search(r'\b(?:below|under|beneath|above|over|exceeds?|compress(?:es|ing)?\s+below)\s+$', before_pe):
+                        claim_type = "price_level"
                 elif claim_type == "margin":
-                    tight_margin = _clip_to_subclause(line, match.start(), match.end(), left_pad=45, right_pad=30).lower()
+                    tight_margin = _clip_margin_segment(line, match.start(), match.end()).lower()
                     if (
                         _is_historical_or_estimated(line, match.start(), match.end())
                         or _is_segment_metric(tight_margin)
+                        or _is_hypothetical_or_transition_margin(line, match.start(), match.end())
                     ):
                         claim_type = "margin_historical"
                 elif claim_type == "percent":
                     # Only classify a generic % as margin when "margin" (or "GM") is in the
-                    # same tight subclause without competing non-margin return/move cues.
-                    tight_pct = _clip_to_subclause(line, match.start(), match.end(), left_pad=48, right_pad=28)
+                    # same tight margin segment without competing non-margin return/move cues.
+                    tight_pct = _clip_margin_segment(line, match.start(), match.end())
                     local_pct = tight_pct.lower()
-                    has_margin_word = ("margin" in local_pct) or (re.search(r'\bgm\b', local_pct) is not None)
+                    has_margin_word = (
+                        ("margin" in local_pct)
+                        or (re.search(r'\bgm\b', local_pct) is not None)
+                        or (
+                            re.search(r'\b(?:gross|operating|net|fcf)\b', local_pct) is not None
+                            and "margin" in _clip_to_subclause(line, match.start(), match.end(), left_pad=48, right_pad=38).lower()
+                        )
+                    )
                     signed_delta = match.group(1).startswith(("+", "-"))
                     if has_margin_word and not signed_delta and not _has_non_margin_pct_cue(local_pct):
                         if (
                             _is_historical_or_estimated(line, match.start(), match.end())
                             or _is_segment_metric(local_pct)
+                            or _is_hypothetical_or_transition_margin(line, match.start(), match.end())
                         ):
                             claim_type = "margin_historical"
                         else:
@@ -390,10 +615,12 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                     else:
                         claim_type = "percent_generic"
 
-                # Get surrounding context for the claim text (clause-clipped for margins
-                # so an adjacent clause's "net margin" cannot override "gross margin" / "GM").
+                # Get surrounding context for the claim text (segment-clipped for margins
+                # and EPS so adjacent clauses/sentences cannot cross-contaminate).
                 if claim_type in ("margin", "margin_historical"):
-                    context = _clip_to_subclause(line, match.start(), match.end(), left_pad=40, right_pad=30).strip()
+                    context = _clip_margin_segment(line, match.start(), match.end())
+                elif claim_type in ("eps_ttm", "eps_historical"):
+                    context = _clip_eps_segment(line, match.start(), match.end())
                 else:
                     start = max(0, match.start() - 35)
                     end = min(len(line), match.end() + 35)
@@ -527,18 +754,29 @@ def _find_ticker_in_context(line: str, known_tickers: set[str]) -> str | None:
 
 _BENCHMARK_INDEX_SYMBOLS: tuple[str, ...] = (
     "HSI", "HSCEI", "HSTECH", "SPX", "SPY", "QQQ", "IWM",
-    "SOX", "SOXX", "SMH", "XLK", "XLF", "XLE", "VIX", "DXY",
-    "BENCH_01",
+    "SOX", "SOXX", "SMH", "XLK", "XLF", "XLE", "XLV", "XLY",
+    "IGV", "KWEB", "VIX", "VIXCLS", "DXY", "TNX",
+    "BENCH_01", "SECTOR_ETF",
 )
+
+_BENCHMARK_SYMBOL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (sym, re.compile(rf'(?<![A-Za-z0-9]){re.escape(sym)}(?![A-Za-z0-9])', re.IGNORECASE))
+    for sym in _BENCHMARK_INDEX_SYMBOLS
+)
+_CARET_INDEX_RE = re.compile(r'\^[A-Za-z0-9._-]+')
+_HK_TICKER_RE = re.compile(r'(?<![A-Za-z0-9])\d{4,5}\.HK(?![A-Za-z0-9])', re.IGNORECASE)
 
 _BENCHMARK_MACRO_RE = re.compile(
     r"(?:"
-    r"\bbench_\d+\b|"
+    r"\bbench_\d+\b|\bsector_etf\b|"
     r"\bhang\s+seng\b|\bs&p\s*500\b|\bnasdaq(?:\s*100)?\b|\bdow\s+jones\b|"
     r"\brussell\s*2000\b|\bnikkei(?:\s*225)?\b|\bkospi\b|\bcsi\s*300\b|\bftse\s*100\b|"
     r"\bfed\b|\bfomc\b|\bfederal\s+reserve\b|\bfed\s+funds\b|"
-    r"\bgdp\b|\bcpi\b|\bpce\b|\bppi\b|\bdgs10\b|\bdgs2\b|\bunrate\b|"
-    r"\btreasury\s+yield\b|\b10-?(?:year|yr|y)\s+yield\b|\bnonfarm\s+payroll\b|"
+    r"\bgdp\b|\bcpi\b|\bpce\b|\bppi\b|\bdgs10\b|\bdgs2\b|\bunrate\b|\bdx-y\.nyb\b|"
+    r"\btreasury\s+yield\b|\bsovereign\s+yield\b|\b10-?(?:year|yr|y)\s+(?:(?:us|treasury|sovereign)\s+)?(?:yield|note|bond|rate|20d)\b|"
+    r"\b2-?(?:year|yr|y)\s+(?:(?:us|treasury|sovereign)\s+)?yield\b|\bnonfarm\s+payroll\b|"
+    r"\bvolatility\s+index\b|\bdollar\s+index\b|\bfx\s+trade-weighted\b|"
+    r"\bbroad\s+benchmark\b|\bsector\s+peer\s+basket\b|\bsector\s+etf\b|"
     r"\brelative\s+strength\b|\bexcess\s+return\b|"
     r"\b(?:against|vs\.?|versus)\s+(?:the\s+)?benchmark\b|\bbenchmark\s*\("
     r")",
@@ -549,13 +787,13 @@ _BENCHMARK_MACRO_RE = re.compile(
 def _mentions_benchmark_or_macro(text: str, known_tickers: set[str]) -> bool:
     """True when text cites a broad index, benchmark relative return, or macro series."""
     upper_known = {t.upper() for t in known_tickers}
-    for m in re.finditer(r'\^[A-Za-z0-9._-]+', text):
+    for m in _CARET_INDEX_RE.finditer(text):
         if m.group(0).upper() not in upper_known:
             return True
-    for sym in _BENCHMARK_INDEX_SYMBOLS:
+    for sym, pat in _BENCHMARK_SYMBOL_PATTERNS:
         if sym in upper_known:
             continue
-        if re.search(rf'(?<![A-Za-z0-9]){re.escape(sym)}(?![A-Za-z0-9])', text, re.IGNORECASE):
+        if pat.search(text) is not None:
             return True
     return _BENCHMARK_MACRO_RE.search(text) is not None
 
@@ -563,16 +801,16 @@ def _mentions_benchmark_or_macro(text: str, known_tickers: set[str]) -> bool:
 def _mentions_untracked_company_or_ticker(line: str, known_tickers: set[str]) -> bool:
     """Avoid assigning another company's numbers to the focus ticker."""
     upper_known = {t.upper() for t in known_tickers}
-    for ticker, names in _TICKER_COMPANY_NAMES.items():
-        if ticker.upper() in upper_known:
+    for ticker_upper, ticker_res, cjk_names, ascii_res in _UNTRACKED_COMPANY_ENTRIES:
+        if ticker_upper in upper_known:
             continue
-        for pat in _ticker_patterns(ticker):
-            if re.search(pat, line, re.IGNORECASE):
-                return True
-        for name in names:
-            if _name_matches(name, line):
-                return True
-    for m in re.finditer(r'(?<![A-Za-z0-9])\d{4,5}\.HK(?![A-Za-z0-9])', line, re.IGNORECASE):
+        if any(pat.search(line) is not None for pat in ticker_res):
+            return True
+        if any(name in line for name in cjk_names):
+            return True
+        if any(pat.search(line) is not None for pat in ascii_res):
+            return True
+    for m in _HK_TICKER_RE.finditer(line):
         if m.group(0).upper() not in upper_known:
             return True
     return False
@@ -648,6 +886,24 @@ _TICKER_COMPANY_NAMES: dict[str, list[str]] = {
     "9888.HK": ["Baidu", "百度"],
 }
 
+# Precompile ticker & company-name patterns once for fast untracked-company filtering.
+_UNTRACKED_COMPANY_ENTRIES: tuple[
+    tuple[str, tuple[re.Pattern[str], ...], tuple[str, ...], tuple[re.Pattern[str], ...]],
+    ...,
+] = tuple(
+    (
+        ticker.upper(),
+        tuple(re.compile(pat, re.IGNORECASE) for pat in _ticker_patterns(ticker)),
+        tuple(name for name in names if name and any(ord(ch) > 127 for ch in name)),
+        tuple(
+            re.compile(rf'(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])', re.IGNORECASE)
+            for name in names
+            if name and not any(ord(ch) > 127 for ch in name)
+        ),
+    )
+    for ticker, names in _TICKER_COMPANY_NAMES.items()
+)
+
 
 # ── Claim classification helpers ──────────────────────────────────
 
@@ -665,23 +921,28 @@ def company_names_for(ticker: str) -> list[str]:
 _PRICE_LEVEL_CUES = (
     "target", "stop-loss", "stop loss", "stop at", "invalidation", "invalidate",
     "break below", "break above", "break of ", "breach of ", "test of ", "retest of ",
-    "below ", "above ", "under ", "reclaim", "retest",
-    "re-test", "pullback", "dip to", "rally to", "slide to", "move toward", "move to ",
+    "below ", "beneath ", "above ", "under ", "reclaim", "retest",
+    "re-test", "pullback", "dip to", "dips to", "rally to", "rallies to",
+    "slide to", "slides to", "move toward", "move to ",
+    "bounce to", "bounces to", "bounce back to", "bounce off", "rebound off", "rebounds off",
+    "snapback to", "melt-up to", "dislocation off",
     "toward ", "towards ", "downside to", "upside to", "room to ", "gap to ", "cap to ",
-    "drop to", "fall to", "cut to", "raised to", "implying", "implied",
+    "drop to", "drops to", "fall to", "falls to", "cut to", "raised to", "implying", "implied",
     "as low as ", "as high as ",
     "average price", "repurchase", "buyback",
-    "versus ", "vs ", "vs. ", "earnings per share", "eps", "dividend", "asp",
+    "versus ", "vs ", "vs. ", "dividend", "asp",
     "floor", "ceiling", "pivot", "peak", "prior ", "trough", "estimate",
     "guidance", "consensus", "fair value", "intrinsic", "entry ", "exit ",
 )
 
 # Direct transitive level-action verbs that take a target/invalidation price level
 # as their immediate object (e.g. "breaking $186.43", "clears HK$114.8", "watch HK$128.05",
-# "test HK$64.25 lows", "presses HK$126.16"), without catching "breaks out at $500.00".
+# "test HK$64.25 lows", "presses HK$126.16", "exposing $382.18"), without catching
+# "breaks out at $500.00".
 _DIRECT_LEVEL_VERB_BEFORE_RE = re.compile(
     r'\b(?:breaks|breaking|broke|breaches|breaching|breached|'
     r'clears|clearing|clear|loses|losing|lost|'
+    r'exposes|exposing|expose|'
     r'presses|pressing|press|watch|watching|monitor|monitoring|'
     r'defend|defends|defending|test|tests|testing|reclaim|reclaims|reclaiming)'
     r'\s+(?:the\s+|its\s+)?~?\s*$',
@@ -724,8 +985,9 @@ _PRICE_DELTA_BEFORE_NOUN_RE = re.compile(
     r'drop|decline|fall|slide|rally|bounce|rebound|move|swing|gain|loss|'
     r'pullback|drawdown|discount|premium|offset|delta|difference|width|runway|'
     r'room|air\s+pocket)\s*'
-    r'(?:of|:|=|is|at|near|around|~)\s*'
-    r'(?:roughly\s+|about\s+|approximately\s+|only\s+|just\s+|barely\s+|merely\s+|~)?\s*$',
+    r'(?:of|:|=|is|at|near|around|~|\()\s*'
+    r'(?:roughly\s+|about\s+|approximately\s+|only\s+|just\s+|barely\s+|merely\s+|~)?'
+    r'(?:[\*_`]+)?\s*$',
     re.IGNORECASE,
 )
 
@@ -733,7 +995,8 @@ _PRICE_DELTA_AFTER_NOUN_RE = re.compile(
     r'^\s*(?:\([^)]*%\s*\)\s*)?'
     r'(?:of\s+)?'
     r'(?:(?:price|dollar|downside|upside|net|daily|weekly|intraday|tactical|'
-    r'technical|near-term|immediate|remaining|total|extra|additional|thin|tight)\s+)?'
+    r'technical|near-term|immediate|remaining|total|extra|additional|thin|tight|'
+    r'support|resistance|sma(?:\d+)?|52[\s-]?w(?:eek|k)?|band|bb|bollinger)\s+){0,2}'
     r'(?:cushion|buffer|gap|spread|distance|headroom|room|runway|'
     r'cap(?=\s+(?:to|above|below|under)\b)|'
     r'upside|downside|offset|delta|difference|discount|premium|drop|decline|slide|rally|'
@@ -754,8 +1017,12 @@ _PRICE_DELTA_SUBJECT_IS_BEFORE_RE = re.compile(
 _PRICE_DELTA_AFTER_DIR_RE = re.compile(
     r'^\s*(?:\([^)]*%\s*\)\s*)?'
     r'(?:'
-        r'\b(?:above|below|under|over|beneath|away(?:\s+from)?|short\s+of|shy\s+of|'
+        r'(?:(?:left|remaining|hold)\s+)?\b(?:above|below|under|over|beneath|away(?:\s+from)?|overhead|short\s+of|shy\s+of|'
         r'separat(?:es|ing|ed))\b'
+        r'|\bto\s+(?:its\s+|the\s+)?(?:(?:immediate|near-term|key|major|primary)\s+)?'
+        r'(?:sma\s*(?:\(\s*(?:200|50|20)\s*\)|[\s_-]?(?:200|50|20)\b)|\d+-?day\s+(?:sma|ma)|support|resistance|'
+        r'52[\s-]?w(?:eek|k)?\s+(?:high|low)|(?:upper|lower)\s+(?:bollinger|band|bb\b)|'
+        + _PRICE_TOKEN_PAT + r'\s+(?:(?:immediate|near-term|key|major|primary)\s+)?(?:support|resistance|sma\d*|52[\s-]?w))'
         r'|\b(?:higher|lower)\b(?!\s+(?:bollinger|band|bound|channel|limit|end|range|bb\b|low|high|support|resistance|level))'
         r'|\b(?:off|from)\s+(?:its\s+|the\s+)?(?:spot|current\s+price|support|resistance|'
         r'sma|52[\s-]?w|high|low|peak|trough|floor|ceiling|target|band|ma\b|'
@@ -775,7 +1042,7 @@ _PRICE_DELTA_WITHIN_AFTER_RE = re.compile(
 )
 
 _PRICE_DELTA_DIRECT_SPOT_AFTER_RE = re.compile(
-    r'^\s*(?:\([^)]*%\s*\)\s*)?(?:(?:below|above|under|over)\s+(?:spot|current\s+price)\b|away\b)',
+    r'^\s*(?:\([^)]*%\s*\)\s*)?(?:(?:below|above|under|over)\s+(?:spot|current\s+price)\b|away\b|overhead\b)',
     re.IGNORECASE,
 )
 
@@ -785,18 +1052,20 @@ _PRICE_DELTA_PAREN_ATR_AFTER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Bare post-positional technical label immediately following a preceding price,
-# stripped from `before` so e.g. "$375.12 support reclaiming $401.55" or
-# "HK$124.4 52-week high at HK$73.2" cannot leak the first price's label forward.
+# Bare post-positional technical or EPS label immediately following a preceding
+# price, stripped from `before` so e.g. "$375.12 support reclaiming $401.55",
+# "HK$124.4 52-week high at HK$73.2", or "$4.90 TTM EPS trades at $500.00"
+# cannot leak the first value's label forward.
 _PREV_PRICE_BARE_LABEL_RE = re.compile(
     r'^\s*(?:[\*_`]+)?\s*'
-    r'(?:(?:immediate|near-term|key|major|primary|static|dynamic|critical|fresh|new|52[\s-]?w(?:eek|k)?)\s+){0,2}'
+    r'(?:(?:immediate|near-term|key|major|primary|static|dynamic|critical|fresh|new|52[\s-]?w(?:eek|k)?|ttm|trailing|diluted|basic|gaap|non-gaap|adjusted|reported)\s+){0,2}'
     r'(?:'
         r'52[\s-]?w(?:eek|k)?\s+(?:high|low)'
         r'|(?:200|50|20)[\s-]?day\s+(?:sma|ma|moving\s+average)'
         r'|sma(?:\s*\(\s*(?:200|50|20)\s*\)|[\s_-]?(?:200|50|20)\b|\b)'
         r'|(?:lower|upper|middle)\s+(?:bollinger(?:\s+band)?|band|bb\b)'
         r'|atr\s*(?:\(\d+\))?'
+        r'|eps\b|earnings\s+per\s+share\b'
         r'|support|resistance'
     r')'
     r'(?:\s+(?:support|resistance|level|zone|band|line|mark|area))?'
@@ -869,6 +1138,7 @@ _NON_MARGIN_PCT_CUES = (
     "drop", "rally", "gain", "return", "weekly", "monthly", "yoy", "qoq",
     "from high", "from 52", "move", "decline", "growth", "surged", "fell",
     "above sma", "below sma", "1w", "1m", "3m", "settled", "bps",
+    "vol ", "vol)", "vol,", "volatility",
 )
 
 
@@ -950,6 +1220,7 @@ _POST_PRICE_LEVEL_PATTERNS: list[tuple[str, str]] = [
     (r'\blevel\b', "price_level"),
     (r'\bpeaks?\b', "price_level"),
     (r'\btroughs?\b', "price_level"),
+    (r'\b(?:break|breakdown|breakout|breach|reclaim|retest)\b', "price_level"),
     (r'\b(?:highs?|lows?)\b(?!\s+(?:volume|volatility|vol\b|risk|beta|valuation|multiple|conviction|margin|momentum|leverage|turnover|liquidity|yield|growth|rate|cost|price|pe\b|p/e|rsi|quality|bar))', "price_level"),
 ]
 
@@ -1218,10 +1489,18 @@ def _is_price_delta(raw_before: str, raw_after: str, before: str, *, has_direct_
     rather than an absolute spot price or technical level."""
     tail = re.sub(r'^[\*_`]+', '', raw_after)
     ends_with_spot_prep = _SPOT_PREPOSITION_BEFORE_RE.search(raw_before) is not None
+    # Bollinger-position offset ("BB 1.12 at $9.97 above upper band") is a delta, not spot.
+    if ends_with_spot_prep and re.search(
+        r'\bbb(?:\s+position)?\s+[-+]?\d+(?:\.\d+)?\s+at\s*$',
+        raw_before,
+        re.IGNORECASE,
+    ) and re.match(r'^\s*(?:above|below|under|over)\s+(?:the\s+)?(?:upper|lower|middle)\s+(?:bollinger|band|bb\b)', tail, re.IGNORECASE):
+        return True
 
     # 1. Explicit cushion/buffer/gap/spread/move noun directly before or after
-    #    ("cushion of $12.17", "HK$16.80 cushion", "$7.11 buffer", "HK$1.32 gap",
-    #     "$18.30 upside to resistance", "decline of $10.00")
+    #    ("cushion of $12.17", "cushion (**$0.59**)", "HK$16.80 cushion",
+    #     "$7.11 buffer", "$12.17 support cushion", "HK$0.90 SMA50 cushion",
+    #     "HK$1.32 gap", "$18.30 upside to resistance", "decline of $10.00")
     if _PRICE_DELTA_BEFORE_NOUN_RE.search(before):
         return True
     if _PRICE_DELTA_SUBJECT_IS_BEFORE_RE.search(raw_before):
@@ -1243,20 +1522,23 @@ def _is_price_delta(raw_before: str, raw_after: str, before: str, *, has_direct_
         if re.search(r'\b(?:cushion|buffer|gap|spread|distance|headroom)\b', raw_before):
             return True
 
-    # 4. Unambiguous relative distance to spot / "away" even when a tech label
-    #    appeared earlier ("$400.62 resistance just $9.80 away",
-    #    "$383.71 SMA50 (only $7.11 below spot)")
+    # 4. Unambiguous relative distance to spot / "away" / "overhead" even when a tech
+    #    label appeared earlier ("$400.62 resistance just $9.80 away",
+    #    "$410.20 resistance is only $3.68 overhead", "$383.71 SMA50 ($7.11 below spot)")
     if not ends_with_spot_prep and _PRICE_DELTA_DIRECT_SPOT_AFTER_RE.match(tail):
         return True
 
     # 5. Directional offset directly after the number ("$0.63 above $176.49 support",
-    #    "$5.12 below SMA20", "only $3.43 (+0.5%) above SMA50",
-    #    "Only $1.28 separates spot from support", "($383.71, $7.11 below)"),
+    #    "$5.12 below SMA20", "only $3.43 (+0.5%) above SMA50", "$4.59 left above support",
+    #    "just HK$2.72 to SMA50", "Only $1.28 separates spot from support"),
     #    guarded against spot prepositions ("trades at $341.0 below SMA50") and
-    #    preceding technical labels ("20-day SMA is $139.31 above key support").
+    #    preceding technical labels ("20-day SMA is $139.31 above key support"),
+    #    except when an explicit small-distance quantifier ("just/only/barely/merely")
+    #    directly precedes the offset ("below SMA20/SMA50 just HK$0.60 above HK$69.2 support").
+    has_small_quantifier = re.search(r'\b(?:only|just|barely|merely)\s+(?:[\*_`]+)?$', raw_before) is not None
     if (
         not ends_with_spot_prep
-        and not has_direct_tech_before
+        and (not has_direct_tech_before or has_small_quantifier)
         and _PRICE_DELTA_AFTER_DIR_RE.match(tail)
     ):
         return True
@@ -1392,7 +1674,7 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     # (e.g. "$207.20 resistance above $186.34 support") cannot leak onto this price,
     # while keeping `before` intact for `_PRICE_LEVEL_CUES` ("above HK$376.66").
     tech_before = before
-    tech_seps = (" above ", " below ", " under ", " over ", " beyond ", " into ", " with ")
+    tech_seps = (" above ", " below ", " under ", " over ", " beyond ", " into ", " onto ", " with ")
     if had_prev_dollar:
         tech_seps = tech_seps + (" to ",)
     for sep in tech_seps:
@@ -1476,8 +1758,18 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     if post_tech is not None:
         return post_tech
 
+    # Coordinated support/resistance pair with parenthetical first level, e.g.
+    # "resistance at SMA50 (HK$124.33) and HK$129.58"
+    coord_sr_match = re.search(
+        r'\b(support|resistance)\s+(?:at|near|of)\s+(?:[a-z0-9_-]+\s*)?\(\s*'
+        + _PRICE_TOKEN_PAT + r'\s*\)\s+and\s+~?\s*$',
+        raw_before,
+    )
+    if coord_sr_match:
+        return "support_level" if coord_sr_match.group(1) == "support" else "resistance_level"
+
     # Explicit role predicate after a watched/monitored level:
-    # "watch HK$411.8 as key support" / "watch $351.49 as the critical downside floor"
+    # "watch HK$411.8 as key support" / "Treat $351.49 as a hard downside guardrail"
     # Guarded by an explicit monitoring/role verb before the price so a spot sentence
     # like "NVDA trades at $500.00 as support holds" is never misread as support.
     if (
@@ -1489,8 +1781,9 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
         )
     ):
         role_as_match = re.match(
-            r'^\s*(?:[\*_`]+)?\s+as\s+(?:the\s+|a\s+)?(?:(?:key|critical|major|immediate|primary|near-term|downside|upside)\s+){0,2}'
-            r'(support|resistance|floor|ceiling)\b',
+            r'^\s*(?:[\*_`]+)?\s+as\s+(?:the\s+|a\s+)?'
+            r'(?:(?:key|critical|major|immediate|primary|near-term|downside|upside|hard|soft|tactical|structural|technical|final|first|next|invalidation)\s+){0,3}'
+            r'(support|resistance|floor|ceiling|guardrail|threshold|trigger|invalidation|level|line|stop|barrier|cap|pivot)\b',
             raw_after,
         )
         if role_as_match:
@@ -1501,10 +1794,12 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
                 return "resistance_level"
             return "price_level"
 
-    # Other non-spot levels (targets, stops, buyback avg prices, comparative EPS, thresholds)
+    # Other non-spot levels (targets, stops, buyback avg prices, thresholds, breakouts past X)
     if any(cue in before for cue in _PRICE_LEVEL_CUES):
         return "price_level"
     if _DIRECT_LEVEL_VERB_BEFORE_RE.search(before):
+        return "price_level"
+    if re.search(r'\bpast\s+(?:the\s+|its\s+)?~?\s*$', before):
         return "price_level"
     if re.search(
         r'\b(?:watch|watching|monitor|monitoring|defend|defending|toward|towards|'
@@ -1531,7 +1826,7 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
 
 
 def _is_historical_or_estimated(line: str, start: int, end: int) -> bool:
-    local = line[max(0, start - 75):min(len(line), end + 75)]
+    local = _SOURCE_TAG_RE.sub("", line[max(0, start - 75):min(len(line), end + 75)])
     return _HISTORICAL_PERIOD_RE.search(local) is not None
 
 
@@ -1549,12 +1844,12 @@ def _clip_to_subclause(line: str, start: int, end: int, left_pad: int = 45, righ
     hi = min(len(line), end + right_pad)
     left_slice = line[lo:start]
     right_slice = line[end:hi]
-    for sep in (". ", "; ", " — ", " - ", "), ", ") ", ", "):
-        pos = left_slice.rfind(sep)
+    for sep in (". ", "; ", " — ", " - ", "), ", ") ", ", ", " while ", " whereas "):
+        pos = left_slice.lower().rfind(sep)
         if pos != -1:
             left_slice = left_slice[pos + len(sep):]
-    for sep in (". ", "; ", " — ", "), ", ", "):
-        pos = right_slice.find(sep)
+    for sep in (". ", "; ", " — ", "), ", ", ", " while ", " whereas "):
+        pos = right_slice.lower().find(sep)
         if pos != -1:
             right_slice = right_slice[:pos]
     return left_slice + line[start:end] + right_slice
@@ -1576,10 +1871,15 @@ def _money_kind(line: str, start: int = 0, end: int | None = None) -> str:
     if any(cue in tight_local for cue in _MONEY_DELTA_CUES):
         return "money_delta"
 
+    # Strip inline [SOURCE: SEC ...] tags before checking historical period markers
+    # so "$148.51B TTM revenue [SOURCE: SEC NVDA 10-Q]" is not misclassified as quarterly.
+    raw_no_src = _SOURCE_TAG_RE.sub("", raw_local)
+    sent_no_src = _SOURCE_TAG_RE.sub("", sentence_local)
+    is_explicit_ttm = re.search(r'\bttm\b', tight_local) is not None
+
     # Quarterly, segment, or prior fiscal-year SEC filing numbers are not TTM snapshot figures.
     if (
-        _HISTORICAL_PERIOD_RE.search(raw_local)
-        or _HISTORICAL_PERIOD_RE.search(sentence_local)
+        (not is_explicit_ttm and (_HISTORICAL_PERIOD_RE.search(raw_no_src) or _HISTORICAL_PERIOD_RE.search(sent_no_src)))
         or _is_segment_metric(tight_local)
     ):
         return "money_historical"
@@ -1588,7 +1888,7 @@ def _money_kind(line: str, start: int = 0, end: int | None = None) -> str:
     cap = any(word in tight_local for word in ("market cap", "market-cap", "market capitalization", "valuation"))
     if revenue and not cap:
         # YoY growth phrases like "revenue +56% YoY to $19.8B" on single-quarter filings
-        if re.search(r'\byoy\b|\bqoq\b|\bbeat\b', sentence_local, re.IGNORECASE):
+        if not is_explicit_ttm and re.search(r'\byoy\b|\bqoq\b|\bbeat\b', sent_no_src, re.IGNORECASE):
             return "money_historical"
         return "revenue"
     if cap and not revenue:
@@ -1598,6 +1898,8 @@ def _money_kind(line: str, start: int = 0, end: int | None = None) -> str:
 
 def _margin_kind(text: str) -> str:
     lower = text.lower()
+    if re.search(r'\bfcf\b|free\s+cash\s+flow', lower):
+        return "fcf"
     if "gross" in lower or re.search(r'\bgm\b', lower):
         return "gross"
     if "operating" in lower or re.search(r'\bopm\b', lower):
@@ -1705,7 +2007,12 @@ def _check_claim(
         if kind == "unspecified":
             _leave_unchecked(claim, "Margin type was not named, so it was not compared")
             return
-        field = {"gross": "gross_margin", "operating": "operating_margin", "net": "profit_margin"}[kind]
+        field = {
+            "gross": "gross_margin",
+            "operating": "operating_margin",
+            "net": "profit_margin",
+            "fcf": "fcf_margin",
+        }[kind]
         if real_data.get(field) is None:
             _leave_unchecked(claim, f"No {kind} margin on the snapshot")
             return
@@ -1716,9 +2023,10 @@ def _check_claim(
         actual = ta_data.get("rsi_14")
     elif claim.claim_type == "macd":
         actual = ta_data.get("macd_line")
-    elif claim.claim_type == "eps":
-        if _HISTORICAL_PERIOD_RE.search(claim.claim_text):
-            _leave_unchecked(claim, "Quarterly/historical EPS is not compared to TTM snapshot")
+    elif claim.claim_type in ("eps", "eps_ttm"):
+        clean_text = _SOURCE_TAG_RE.sub("", claim.claim_text)
+        if _EPS_NON_TTM_RE.search(clean_text):
+            _leave_unchecked(claim, "Quarterly/historical/forward EPS is not compared to TTM snapshot")
             return
         actual = real_data.get("eps_ttm")
 
@@ -1786,7 +2094,10 @@ def _build_ta_lookup(technicals: list[dict]) -> dict[str, dict]:
 def _format_num(value: float, claim_type: str, ticker: str | None = None) -> str:
     """Format a number for display based on its type."""
     prefix = "HK$" if (ticker or "").upper().endswith(".HK") else "$"
-    if claim_type in ("market_cap", "revenue", "money_delta", "money_historical", "money_unspecified"):
+    if claim_type in (
+        "market_cap", "revenue", "money_delta", "money_historical",
+        "money_reported_ccy", "money_unspecified",
+    ):
         if value >= 1e12:
             return f"{prefix}{value/1e12:.2f}T"
         elif value >= 1e9:
@@ -1803,11 +2114,11 @@ def _format_num(value: float, claim_type: str, ticker: str | None = None) -> str
         return f"{prefix}{value:.2f}"
     elif "pct" in claim_type or claim_type in ("margin", "margin_historical", "percent_generic", "typical_weekly_move"):
         return f"{value:+.1f}%"
-    elif claim_type == "pe_ratio":
+    elif claim_type in ("pe_ratio", "forward_pe"):
         return f"{value:.1f}x"
     elif claim_type in ("rsi", "macd"):
         return f"{value:.1f}"
-    elif claim_type == "eps":
+    elif claim_type in ("eps", "eps_ttm", "eps_historical"):
         return f"{prefix}{value:.2f}"
     else:
         return f"{value:.2f}"

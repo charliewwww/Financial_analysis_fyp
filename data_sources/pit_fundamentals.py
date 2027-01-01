@@ -45,7 +45,7 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Sequence
 
 import requests
 
@@ -146,20 +146,24 @@ _CASH_TAGS = (
 _RATE_LOCK = threading.Lock()
 _LAST_REQ_TS = 0.0
 
+_SPLITS_DISK_CACHE_TTL_SECONDS = 86400
+
 _CACHE_LOCK = threading.Lock()
 _CIK_MAP_CACHE: dict[str, tuple[str, str]] = {}  # TICKER -> (cik_10, company_name)
 _COMPANYFACTS_CACHE: dict[str, dict[str, Any]] = {}  # cik_10 -> raw json
 _SUBMISSIONS_CACHE: dict[str, dict[str, Any]] = {}   # cik_10 -> raw json
 _HKEX_STATEMENTS_CACHE: dict[str, dict[str, Any]] = {}  # ticker -> statement frames
+_SPLITS_CACHE: dict[str, list[tuple[date, float]]] = {}  # TICKER -> sorted [(split_date, ratio), ...]
 
 
 def clear_pit_fundamentals_cache() -> None:
-    """Clear all in-memory PIT fundamentals/SEC/HKEX caches (used by tests)."""
+    """Clear all in-memory PIT fundamentals/SEC/HKEX/splits caches (used by tests)."""
     with _CACHE_LOCK:
         _CIK_MAP_CACHE.clear()
         _COMPANYFACTS_CACHE.clear()
         _SUBMISSIONS_CACHE.clear()
         _HKEX_STATEMENTS_CACHE.clear()
+        _SPLITS_CACHE.clear()
 
 
 def _default_cache_dir() -> Path:
@@ -428,6 +432,207 @@ def _load_submissions(
     with _CACHE_LOCK:
         _SUBMISSIONS_CACHE[cik_10] = data
     return data
+
+
+# ── Stock Split Schedule Loader & Basis Alignment Helpers ─────────
+
+def _parse_splits_entries(raw_splits: Any) -> tuple[list[tuple[date, float]], bool]:
+    """Parse yfinance ``stock.splits`` Series or mapping into sorted ``[(split_date, ratio), ...]``.
+
+    Returns ``(entries, cacheable)`` where ``cacheable`` is False for mock/unknown objects
+    so offline unit-test stubs never poison memory or disk caches.
+    """
+    if raw_splits is None:
+        return [], False
+
+    is_dict = isinstance(raw_splits, dict)
+    is_pandas_series = (
+        type(raw_splits).__module__.startswith("pandas")
+        and hasattr(raw_splits, "items")
+    )
+    if not (is_dict or is_pandas_series):
+        return [], False
+
+    entries_by_date: dict[date, float] = {}
+    try:
+        for raw_dt, raw_ratio in raw_splits.items():
+            split_d = _parse_strict_iso_date(raw_dt)
+            if split_d is None or not _is_finite_number(raw_ratio):
+                continue
+            ratio = float(raw_ratio)
+            if ratio <= 0:
+                continue
+            entries_by_date[split_d] = ratio
+    except Exception:
+        return [], False
+
+    return sorted(entries_by_date.items(), key=lambda pair: pair[0]), True
+
+
+def _load_ticker_splits(
+    ticker: str,
+    *,
+    use_disk_cache: bool | None = None,
+    cache_dir: Path | None = None,
+) -> list[tuple[date, float]]:
+    """Fetch stock split history ``[(split_date, ratio), ...]`` once per US ticker (cached).
+
+    Returns ``[]`` for ``.HK`` tickers (yfinance HKEX statements are already split-adjusted)
+    and fails open to ``[]`` on empty/unavailable/network error so offline tests never break.
+    """
+    tk = _canonicalize_ticker(ticker)
+    if not tk or tk.endswith(".HK"):
+        return []
+
+    with _CACHE_LOCK:
+        if tk in _SPLITS_CACHE:
+            return list(_SPLITS_CACHE[tk])
+
+    disk_on = _disk_cache_enabled(use_disk_cache)
+    root = cache_dir if cache_dir is not None else _default_cache_dir()
+    safe_tk = re.sub(r"[^A-Za-z0-9._-]", "_", tk)
+    cache_file = root / f"splits_{safe_tk}.json"
+
+    if disk_on:
+        cached = _read_json_cache(cache_file)
+        if cached is not None:
+            fetched_ts = cached.get("fetched_at_ts")
+            raw_rows = cached.get("splits")
+            fresh = (
+                _is_finite_number(fetched_ts)
+                and (time.time() - float(fetched_ts)) <= _SPLITS_DISK_CACHE_TTL_SECONDS
+            )
+            if fresh and isinstance(raw_rows, list):
+                parsed_disk: list[tuple[date, float]] = []
+                valid_disk = True
+                for item in raw_rows:
+                    if not isinstance(item, (list, tuple)) or len(item) != 2:
+                        valid_disk = False
+                        break
+                    sd = _parse_strict_iso_date(item[0])
+                    if sd is None or not _is_finite_number(item[1]) or float(item[1]) <= 0:
+                        valid_disk = False
+                        break
+                    parsed_disk.append((sd, float(item[1])))
+                if valid_disk:
+                    parsed_disk.sort(key=lambda pair: pair[0])
+                    with _CACHE_LOCK:
+                        _SPLITS_CACHE[tk] = parsed_disk
+                    return list(parsed_disk)
+
+    try:
+        import yfinance as yf
+
+        raw_splits = yf.Ticker(tk).splits
+    except Exception as exc:
+        logger.debug("Split history unavailable for %s: %s", tk, exc)
+        return []
+
+    entries, cacheable = _parse_splits_entries(raw_splits)
+    if cacheable:
+        with _CACHE_LOCK:
+            _SPLITS_CACHE[tk] = entries
+        if disk_on:
+            _write_json_cache(
+                cache_file,
+                {
+                    "ticker": tk,
+                    "fetched_at_ts": time.time(),
+                    "splits": [[d.isoformat(), r] for d, r in entries],
+                },
+            )
+    return list(entries)
+
+
+def _compute_split_factor_from_schedule(
+    splits: Sequence[tuple[date | str, float]] | None,
+    *,
+    after_date: date,
+    up_to_date: date | None = None,
+) -> float:
+    """Compute cumulative split ratio ``prod(r)`` for splits with ``after_date < split_date``
+    (and ``split_date <= up_to_date`` when ``up_to_date`` is provided).
+    """
+    if not splits:
+        return 1.0
+    factor = 1.0
+    for raw_dt, raw_ratio in splits:
+        sd = _parse_strict_iso_date(raw_dt)
+        if sd is None or not _is_finite_number(raw_ratio):
+            continue
+        ratio = float(raw_ratio)
+        if ratio <= 0:
+            continue
+        if sd <= after_date:
+            continue
+        if up_to_date is not None and sd > up_to_date:
+            continue
+        factor *= ratio
+    if not math.isfinite(factor) or factor <= 0:
+        return 1.0
+    return factor
+
+
+def _get_split_factor_after_filing(
+    ticker: str,
+    eps_filed_date: str | date,
+    *,
+    as_of_date: str | date | None = None,
+    use_disk_cache: bool | None = None,
+    cache_dir: Path | None = None,
+) -> float:
+    """Cumulative stock split ratio strictly AFTER ``eps_filed_date`` (and ``<= as_of_date`` if set).
+
+    - When ``as_of_date`` is set: strictly point-in-time splits in ``(eps_filed_date, as_of_date]``.
+    - When ``as_of_date`` is None: all splits strictly after ``eps_filed_date``.
+    - Always returns ``1.0`` for ``.HK`` tickers (yfinance HKEX statements are already
+      split-adjusted) or when split history is empty/unavailable.
+    """
+    tk = _canonicalize_ticker(ticker)
+    if not tk or tk.endswith(".HK"):
+        return 1.0
+    filed_d = _parse_strict_iso_date(eps_filed_date)
+    if filed_d is None:
+        return 1.0
+    cutoff_d: date | None = None
+    if as_of_date is not None:
+        cutoff_d = _parse_strict_iso_date(as_of_date)
+        if cutoff_d is None or cutoff_d <= filed_d:
+            return 1.0
+    splits = _load_ticker_splits(tk, use_disk_cache=use_disk_cache, cache_dir=cache_dir)
+    return _compute_split_factor_from_schedule(
+        splits, after_date=filed_d, up_to_date=cutoff_d
+    )
+
+
+def get_post_cutoff_price_split_factor(
+    ticker: str,
+    as_of_date: str | date,
+    *,
+    use_disk_cache: bool | None = None,
+    cache_dir: Path | None = None,
+) -> float:
+    """Cumulative split ratio strictly AFTER ``as_of_date`` for Yahoo split-adjusted spot prices.
+
+    Yahoo Finance ``history()`` retroactively divides historical prices prior to a stock split
+    by the split ratio. Callers (such as ``evals/point_in_time.py``) pass this factor into
+    ``get_pit_fundamentals(..., price_split_factor=...)`` so ``ttm_eps`` and ``pit_pe_ratio``
+    align onto Yahoo's exact share basis without introducing any lookahead into standalone PIT
+    fundamental extraction. Always returns ``1.0`` for ``.HK`` tickers.
+    """
+    tk = _canonicalize_ticker(ticker)
+    if not tk or tk.endswith(".HK"):
+        return 1.0
+    cutoff_d = _parse_strict_iso_date(as_of_date)
+    if cutoff_d is None:
+        return 1.0
+    return _get_split_factor_after_filing(
+        tk,
+        cutoff_d,
+        as_of_date=None,
+        use_disk_cache=use_disk_cache,
+        cache_dir=cache_dir,
+    )
 
 
 # ── Strict PIT XBRL Fact Extraction & Accounting Engine ───────────
@@ -1355,12 +1560,21 @@ def extract_pit_fundamentals_from_facts(
     company_name: str = "",
     spot_price: float | None = None,
     submissions: dict[str, Any] | None = None,
+    splits: Sequence[tuple[date | str, float]] | None = None,
+    price_split_factor: float = 1.0,
+    _pit_split_resolver: Callable[[str, date, date], float] | None = None,
 ) -> dict[str, Any]:
     """Pure zero-lookahead extraction of PIT US fundamentals from SEC companyfacts JSON."""
     cutoff = _parse_cutoff_date(as_of_date)
     cutoff_iso = cutoff.isoformat()
     tk = str(ticker or "").strip().upper()
     entity_name = company_name or str(companyfacts.get("entityName") or tk).strip()
+
+    if not _is_finite_number(price_split_factor) or float(price_split_factor) <= 0:
+        raise ValueError(
+            f"Invalid price_split_factor {price_split_factor!r}: expected positive finite number"
+        )
+    effective_price_split_factor = 1.0 if tk.endswith(".HK") else float(price_split_factor)
 
     us_gaap = (companyfacts.get("facts") or {}).get("us-gaap") or {}
     if not isinstance(us_gaap, dict) or not us_gaap:
@@ -1440,7 +1654,7 @@ def extract_pit_fundamentals_from_facts(
     )
 
     # 5. Diluted EPS TTM (strictly point-in-time & stock-split consistent)
-    ttm_eps, _, _, eps_filed, _ = _compute_split_consistent_ttm_eps(
+    ttm_eps_raw, _, _, eps_filed, _ = _compute_split_consistent_ttm_eps(
         us_gaap,
         cutoff,
         anchor_end=rev_end,
@@ -1448,8 +1662,28 @@ def extract_pit_fundamentals_from_facts(
         ni_end=ni_end,
         ni_filed=ni_filed,
     )
-    if ttm_eps is not None:
-        ttm_eps = round(ttm_eps, 4)
+    ttm_eps_unadjusted: float | None = None
+    ttm_eps: float | None = None
+    pit_split_factor = 1.0
+    split_factor_to_spot = 1.0
+    if ttm_eps_raw is not None:
+        ttm_eps_unadjusted = round(ttm_eps_raw, 4)
+        # Apply strictly-PIT stock splits occurring in (eps_filed, cutoff]
+        # (fixes post-split cutoffs before the first post-split 10-Q/10-K is filed).
+        if eps_filed is not None and not tk.endswith(".HK"):
+            if splits is not None:
+                pit_split_factor = _compute_split_factor_from_schedule(
+                    splits, after_date=eps_filed, up_to_date=cutoff
+                )
+            elif _pit_split_resolver is not None:
+                resolved_pit = _pit_split_resolver(tk, eps_filed, cutoff)
+                if _is_finite_number(resolved_pit) and float(resolved_pit) > 0:
+                    pit_split_factor = float(resolved_pit)
+        ttm_eps_pit = ttm_eps_raw / pit_split_factor
+        # Align to caller's share basis via explicit price_split_factor (default 1.0 -> strictly PIT)
+        total_split_factor = pit_split_factor * effective_price_split_factor
+        split_factor_to_spot = round(total_split_factor, 6)
+        ttm_eps = round(ttm_eps_pit / effective_price_split_factor, 4)
 
     # 6. Free Cash Flow TTM = Operating Cash Flow TTM - |CapEx TTM|
     ttm_ocf, _, _, ocf_filed, _, _ = _compute_ttm_for_concept(
@@ -1576,6 +1810,8 @@ def extract_pit_fundamentals_from_facts(
         "net_margin_pct": net_margin_pct,
         "fcf_margin_pct": fcf_margin_pct,
         "ttm_eps": ttm_eps,
+        "ttm_eps_unadjusted": ttm_eps_unadjusted,
+        "split_factor_to_spot": split_factor_to_spot,
         "pit_pe_ratio": pit_pe_ratio,
         "free_cash_flow_ttm": fcf_ttm,
         "cash_and_equivalents": cash_val,
@@ -1738,6 +1974,8 @@ def _unavailable_payload(
         "net_margin_pct": None,
         "fcf_margin_pct": None,
         "ttm_eps": None,
+        "ttm_eps_unadjusted": None,
+        "split_factor_to_spot": 1.0,
         "pit_pe_ratio": None,
         "free_cash_flow_ttm": None,
         "cash_and_equivalents": None,
@@ -2046,6 +2284,8 @@ def _extract_hkex_pit_from_frames(
         "net_margin_pct": net_margin_pct,
         "fcf_margin_pct": fcf_margin_pct,
         "ttm_eps": round(ttm_eps, 4) if ttm_eps is not None else None,
+        "ttm_eps_unadjusted": round(ttm_eps, 4) if ttm_eps is not None else None,
+        "split_factor_to_spot": 1.0,
         # Leave pit_pe_ratio None for HKEX in PIT mode: issuer statements may be
         # reported in CNY/USD while shares trade in HKD, and stock.info is forbidden.
         "pit_pe_ratio": None,
@@ -2098,15 +2338,27 @@ def get_pit_fundamentals(
     as_of_date: str,
     *,
     spot_price: float | None = None,
+    price_split_factor: float = 1.0,
     use_disk_cache: bool | None = None,
     cache_dir: Path | None = None,
     hkex_lag_days: int = HKEX_QUARTERLY_LAG_DAYS,
     hkex_annual_lag_days: int = HKEX_ANNUAL_LAG_DAYS,
 ) -> dict[str, Any]:
-    """Fetch strictly zero-lookahead point-in-time fundamentals for ``ticker`` <= ``as_of_date``."""
+    """Fetch strictly zero-lookahead point-in-time fundamentals for ``ticker`` <= ``as_of_date``.
+
+    Applies strictly-PIT stock splits in ``(eps_filed, as_of_date]`` natively for US
+    tickers. When aligning SEC XBRL EPS/P/E against Yahoo Finance's retroactively
+    split-adjusted historical ``spot_price``, callers may pass ``price_split_factor``
+    (cumulative splits strictly after ``as_of_date``, default ``1.0``). HKEX (``.HK``)
+    statements from yfinance are already split-adjusted and never re-scaled.
+    """
     cutoff = _parse_cutoff_date(as_of_date)
     cutoff_iso = cutoff.isoformat()
     tk = _canonicalize_ticker(ticker)
+    if not _is_finite_number(price_split_factor) or float(price_split_factor) <= 0:
+        raise ValueError(
+            f"Invalid price_split_factor {price_split_factor!r}: expected positive finite number"
+        )
     if not tk:
         return _unavailable_payload(
             "", "", cutoff_iso, availability="unavailable_sec_pit", source=SEC_EDGAR_PIT_SOURCE
@@ -2160,6 +2412,14 @@ def get_pit_fundamentals(
         company_name=company_name,
         spot_price=spot_price,
         submissions=submissions,
+        price_split_factor=price_split_factor,
+        _pit_split_resolver=lambda sym, filed_d, cut_d: _get_split_factor_after_filing(
+            sym,
+            filed_d,
+            as_of_date=cut_d,
+            use_disk_cache=use_disk_cache,
+            cache_dir=cache_dir,
+        ),
     )
 
 

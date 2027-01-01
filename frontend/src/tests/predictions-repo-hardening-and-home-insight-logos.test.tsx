@@ -524,13 +524,20 @@ describe("Block 1 — Backend predictions.py & Hardening Suite Static Contracts 
     );
   });
 
-  it("2. verifies predictions.py validates actual_price, preserves exact 0.0 avg_err, and keeps ai_predicted_change as text", () => {
+  it("2. verifies predictions.py validates actual_price, preserves exact 0.0 avg_err across forecast MAE and legacy fallback, and keeps ai_predicted_change as text", () => {
     expect(predictionsSrc).toContain("clean_actual = _positive_float(actual_price)");
     expect(predictionsSrc).toContain(
       'raise ValueError("actual_price must be a positive finite number.")',
     );
     expect(predictionsSrc).toContain(
-      'avg_err_val = _finite_float(avg_err_row["avg_err"]) if avg_err_row else None',
+      "predictions.c.actual_change_1w - predictions.c.expected_move_pct",
+    );
+    expect(predictionsSrc).toContain(
+      'avg_err_val = _finite_float(mae_row["avg_err"]) if mae_row else None',
+    );
+    expect(predictionsSrc).toContain("if avg_err_val is None:");
+    expect(predictionsSrc).toContain(
+      'avg_err_val = _finite_float(legacy_row["avg_err"]) if legacy_row else None',
     );
     expect(predictionsSrc).toContain(
       "avg_err = round(avg_err_val, 2) if avg_err_val is not None else None",

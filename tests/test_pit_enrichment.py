@@ -496,7 +496,10 @@ class TestPitFundamentalsSecZeroLookahead:
                 return submissions
             raise AssertionError(f"Unexpected URL: {url}")
 
-        with patch.object(pit_fundamentals, "_sec_fetch_json", side_effect=_fake_sec_get):
+        with (
+            patch.object(pit_fundamentals, "_sec_fetch_json", side_effect=_fake_sec_get),
+            patch("yfinance.Ticker", return_value=MagicMock(splits=pd.Series(dtype=float))),
+        ):
             f_2025 = pit_fundamentals.get_pit_fundamentals(
                 "SYNTH", "2025-06-06", spot_price=128.0, use_disk_cache=True, cache_dir=tmp_path
             )
@@ -952,6 +955,277 @@ class TestPitFundamentalsSecZeroLookahead:
         # MUST keep true GAAP Diluted EPS = 1.10 + 4.00 - 1.00 = 4.10 (NOT overwritten by 8.20!)
         assert res_pref["ttm_eps"] == pytest.approx(4.10, abs=0.002)
 
+    def test_sec_vs_yahoo_split_basis_alignment_and_zero_lookahead_contract(self, tmp_path: Path):
+        """Covers all 4 split-basis regimes for a 10:1 split on 2024-06-10:
+          1. Pre-split cutoff (2024-06-07) with Yahoo split-adjusted spot -> price_split_factor=10 -> 70.42x P/E
+          2. Standalone pre-split (2024-06-01, spot_price=None) -> strict PIT $17.09, zero future-split leakage
+          3. Post-split-before-10Q (2024-06-10 & 2024-07-12) -> native (eps_filed, cutoff] split -> $1.709 / 75.30x
+          4. Post-10Q (2024-09-20, Q2 10-Q filed 2024-08-28) -> S=1.0, zero double-adjustment -> $2.133 / 54.15x
+        """
+        facts = {
+            "entityName": "NVDA SIM CORP",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2023-01-30", "end": "2023-04-30", "filed": "2024-05-29", "form": "10-Q", "val": 7_192_000_000},
+                                {"start": "2023-01-30", "end": "2023-07-30", "filed": "2024-08-28", "form": "10-Q", "val": 20_699_000_000},
+                                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 60_922_000_000},
+                                {"start": "2024-01-29", "end": "2024-04-28", "filed": "2024-05-29", "form": "10-Q", "val": 26_044_000_000},
+                                {"start": "2024-01-29", "end": "2024-07-28", "filed": "2024-08-28", "form": "10-Q", "val": 56_084_000_000},
+                            ]
+                        }
+                    },
+                    "NetIncomeLoss": {
+                        "units": {
+                            "USD": [
+                                {"start": "2023-01-30", "end": "2023-04-30", "filed": "2023-05-26", "form": "10-Q", "val": 2_043_000_000},
+                                {"start": "2023-01-30", "end": "2023-04-30", "filed": "2024-05-29", "form": "10-Q", "val": 2_043_000_000},
+                                {"start": "2023-01-30", "end": "2023-07-30", "filed": "2023-08-28", "form": "10-Q", "val": 8_232_000_000},
+                                {"start": "2023-01-30", "end": "2023-07-30", "filed": "2024-08-28", "form": "10-Q", "val": 8_232_000_000},
+                                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 29_760_000_000},
+                                {"start": "2024-01-29", "end": "2024-04-28", "filed": "2024-05-29", "form": "10-Q", "val": 14_881_000_000},
+                                {"start": "2024-01-29", "end": "2024-07-28", "filed": "2024-08-28", "form": "10-Q", "val": 31_480_000_000},
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                # Pre-split Q1 FY24 (0.82) & Q1 FY25 (5.98) + FY24 10-K (11.93) -> TTM = 5.98 + 11.93 - 0.82 = 17.09
+                                {"start": "2023-01-30", "end": "2023-04-30", "filed": "2024-05-29", "form": "10-Q", "val": 0.82},
+                                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 11.93},
+                                {"start": "2024-01-29", "end": "2024-04-28", "filed": "2024-05-29", "form": "10-Q", "val": 5.98},
+                                # Post-split Q2 FY25 (filed 2024-08-28): 6M FY24 restated 3.30 -> 0.33, 6M FY25 = 1.27 -> 1.27 + 1.193 - 0.33 = 2.133
+                                {"start": "2023-01-30", "end": "2023-07-30", "filed": "2023-08-28", "form": "10-Q", "val": 3.30},
+                                {"start": "2023-01-30", "end": "2023-07-30", "filed": "2024-08-28", "form": "10-Q", "val": 0.33},
+                                {"start": "2024-01-29", "end": "2024-07-28", "filed": "2024-08-28", "form": "10-Q", "val": 1.27},
+                            ]
+                        }
+                    },
+                    "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                        "units": {
+                            "shares": [
+                                {"start": "2023-01-30", "end": "2023-07-30", "filed": "2023-08-28", "form": "10-Q", "val": 2_494_000_000},
+                                {"start": "2023-01-30", "end": "2023-07-30", "filed": "2024-08-28", "form": "10-Q", "val": 24_940_000_000},
+                                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 2_494_000_000},
+                                {"start": "2024-01-29", "end": "2024-04-28", "filed": "2024-05-29", "form": "10-Q", "val": 2_489_000_000},
+                                {"start": "2024-01-29", "end": "2024-07-28", "filed": "2024-08-28", "form": "10-Q", "val": 24_848_000_000},
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+        submissions = {
+            "name": "NVDA SIM CORP",
+            "filings": {
+                "recent": {
+                    "form": ["10-Q", "10-Q", "10-K"],
+                    "filingDate": ["2024-08-28", "2024-05-29", "2024-02-21"],
+                    "reportDate": ["2024-07-28", "2024-04-28", "2024-01-28"],
+                    "accessionNumber": ["0001-24-0003", "0001-24-0002", "0001-24-0001"],
+                    "items": ["", "", ""],
+                    "primaryDocDescription": ["10-Q", "10-Q", "10-K"],
+                }
+            },
+        }
+        tickers_json = {"0": {"cik_str": 1045810, "ticker": "NVDASIM", "title": "NVDA SIM CORP"}}
+
+        def _fake_sec_get(url: str, timeout: int = 25):
+            if "company_tickers.json" in url:
+                return tickers_json
+            if "companyfacts" in url:
+                return facts
+            if "submissions" in url:
+                return submissions
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        splits_series = pd.Series(
+            [4.0, 10.0],
+            index=pd.DatetimeIndex(
+                ["2021-07-20", "2024-06-10"], tz="America/New_York"
+            ),
+        )
+        splits_with_future_canary = pd.Series(
+            [4.0, 10.0, 5.0],
+            index=pd.DatetimeIndex(
+                ["2021-07-20", "2024-06-10", "2025-01-01"], tz="America/New_York"
+            ),
+        )
+
+        split_fetch_calls = 0
+
+        def _make_yf_factory(series: pd.Series):
+            def _fake_yf(symbol: str):
+                nonlocal split_fetch_calls
+                split_fetch_calls += 1
+                m = MagicMock()
+                m.splits = series
+                return m
+            return _fake_yf
+
+        sector = {"name": "AI", "tickers": ["NVDASIM"], "keywords": ["NVDASIM"]}
+
+        with (
+            patch.object(pit_fundamentals, "_sec_fetch_json", side_effect=_fake_sec_get),
+            patch("yfinance.Ticker", side_effect=_make_yf_factory(splits_series)),
+        ):
+            # 1) Standalone pre-split (spot_price=None, price_split_factor=1.0): ZERO lookahead -> $17.09!
+            standalone_pre = pit_fundamentals.get_pit_fundamentals(
+                "NVDASIM", "2024-06-01", use_disk_cache=True, cache_dir=tmp_path
+            )
+            assert standalone_pre["ttm_eps"] == pytest.approx(17.09, abs=1e-4)
+            assert standalone_pre["ttm_eps_unadjusted"] == pytest.approx(17.09, abs=1e-4)
+            assert standalone_pre["split_factor_to_spot"] == 1.0
+            assert standalone_pre["pit_pe_ratio"] is None
+
+            # 2) Pre-split cutoff (2024-06-07) via fetch_point_in_time with Yahoo split-adjusted spot $120.35
+            with (
+                patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "NVDASIM", "price": 120.35, "currency": "USD", "error": None}),
+                patch("evals.point_in_time.compute_technicals", return_value={"ticker": "NVDASIM", "rsi_14": 70.0, "error": None}),
+                patch("evals.point_in_time.news_as_of", return_value=[]),
+            ):
+                snap_pre = fetch_point_in_time(["NVDASIM"], sector, "2024-06-07", include_fundamentals=True)
+            f_pre = snap_pre["fundamentals"][0]
+            p_pre = snap_pre["prices"][0]
+            assert f_pre["ttm_eps_unadjusted"] == pytest.approx(17.09, abs=1e-4)
+            assert f_pre["split_factor_to_spot"] == pytest.approx(10.0, abs=1e-6)
+            assert f_pre["ttm_eps"] == pytest.approx(1.709, abs=1e-4)
+            assert f_pre["pit_pe_ratio"] == pytest.approx(70.42, abs=0.02)
+            assert p_pre["eps_ttm"] == pytest.approx(1.709, abs=1e-4)
+            assert p_pre["pe_ratio"] == pytest.approx(70.42, abs=0.02)
+
+            # 3) Exact ex-split date (2024-06-10) & post-split-before-10Q (2024-07-12):
+            #    Strictly-PIT (eps_filed, cutoff] split applied natively even with spot_price=None!
+            standalone_ex = pit_fundamentals.get_pit_fundamentals("NVDASIM", "2024-06-10")
+            assert standalone_ex["ttm_eps"] == pytest.approx(1.709, abs=1e-4)
+            assert standalone_ex["split_factor_to_spot"] == pytest.approx(10.0, abs=1e-6)
+
+            standalone_post_pre10q = pit_fundamentals.get_pit_fundamentals("NVDASIM", "2024-07-12")
+            assert standalone_post_pre10q["ttm_eps"] == pytest.approx(1.709, abs=1e-4)
+            assert standalone_post_pre10q["ttm_eps_unadjusted"] == pytest.approx(17.09, abs=1e-4)
+            assert standalone_post_pre10q["split_factor_to_spot"] == pytest.approx(10.0, abs=1e-6)
+
+            with (
+                patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "NVDASIM", "price": 128.68, "currency": "USD", "error": None}),
+                patch("evals.point_in_time.compute_technicals", return_value={"ticker": "NVDASIM", "rsi_14": 62.0, "error": None}),
+                patch("evals.point_in_time.news_as_of", return_value=[]),
+            ):
+                snap_post_pre10q = fetch_point_in_time(["NVDASIM"], sector, "2024-07-12", include_fundamentals=True)
+            f_jul = snap_post_pre10q["fundamentals"][0]
+            assert f_jul["ttm_eps"] == pytest.approx(1.709, abs=1e-4)
+            assert f_jul["split_factor_to_spot"] == pytest.approx(10.0, abs=1e-6)
+            assert f_jul["pit_pe_ratio"] == pytest.approx(75.30, abs=0.02)
+
+            # 4) Post-10Q cutoff (2024-09-20, Q2 10-Q filed 2024-08-28 > 2024-06-10 split):
+            #    ZERO double-adjustment (S=1.0)!
+            with (
+                patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "NVDASIM", "price": 115.50, "currency": "USD", "error": None}),
+                patch("evals.point_in_time.compute_technicals", return_value={"ticker": "NVDASIM", "rsi_14": 54.0, "error": None}),
+                patch("evals.point_in_time.news_as_of", return_value=[]),
+            ):
+                snap_post10q = fetch_point_in_time(["NVDASIM"], sector, "2024-09-20", include_fundamentals=True)
+            f_sep = snap_post10q["fundamentals"][0]
+            assert f_sep["split_factor_to_spot"] == 1.0
+            assert f_sep["ttm_eps"] == pytest.approx(2.133, abs=0.002)
+            assert f_sep["ttm_eps_unadjusted"] == pytest.approx(2.133, abs=0.002)
+            assert f_sep["pit_pe_ratio"] == pytest.approx(54.15, abs=0.1)
+
+            # Splits were fetched ONCE in memory across all 6 calls above
+            assert split_fetch_calls == 1
+
+            # Disk cache check: clearing memory cache reuses splits_{tk}.json with 0 new yf calls
+            pit_fundamentals.clear_pit_fundamentals_cache()
+            assert (
+                pit_fundamentals._get_split_factor_after_filing(
+                    "NVDASIM", "2024-05-29", use_disk_cache=True, cache_dir=tmp_path
+                )
+                == 10.0
+            )
+            assert split_fetch_calls == 1
+
+        # Zero-lookahead canary: adding a future 5:1 split on 2025-01-01 must produce
+        # BIT-FOR-BIT identical standalone output on BOTH 2024-06-01 and 2024-07-12!
+        pit_fundamentals.clear_pit_fundamentals_cache()
+        with (
+            patch.object(pit_fundamentals, "_sec_fetch_json", side_effect=_fake_sec_get),
+            patch("yfinance.Ticker", side_effect=_make_yf_factory(splits_with_future_canary)),
+        ):
+            canary_pre = pit_fundamentals.get_pit_fundamentals("NVDASIM", "2024-06-01")
+            canary_jul = pit_fundamentals.get_pit_fundamentals("NVDASIM", "2024-07-12")
+        assert canary_pre == standalone_pre
+        assert canary_jul == standalone_post_pre10q
+
+    def test_split_helpers_double_split_hkex_guard_offline_safety_and_validation(self):
+        """Double splits across (eps_filed, cutoff] and (cutoff, +inf), .HK guard, offline fallback, and invalid factor guard."""
+        # 1) Double split: 4:1 on 2021-07-20 (in (eps_filed, cutoff]) + 10:1 on 2024-06-10 (> cutoff)
+        facts_2021 = {
+            "entityName": "DBL SPLIT CO",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2020-01-27", "end": "2021-01-31", "filed": "2021-02-26", "form": "10-K", "val": 16_675_000_000},
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                {"start": "2020-01-27", "end": "2021-01-31", "filed": "2021-02-26", "form": "10-K", "val": 6.90},
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+        schedule = [("2021-07-20", 4.0), ("2024-06-10", 10.0)]
+        # Standalone on 2021-08-01 (price_split_factor=1.0): applies ONLY 4:1 split, ignores future 2024 10:1!
+        res_sa = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "DBLS", "2021-08-01", facts_2021, splits=schedule
+        )
+        assert res_sa["ttm_eps_unadjusted"] == pytest.approx(6.90, abs=1e-4)
+        assert res_sa["split_factor_to_spot"] == pytest.approx(4.0, abs=1e-6)
+        assert res_sa["ttm_eps"] == pytest.approx(1.725, abs=1e-4)
+
+        # Yahoo split-adjusted spot on 2021-08-01 (price_split_factor=10.0): total factor = 4 * 10 = 40!
+        res_spot = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "DBLS", "2021-08-01", facts_2021, splits=schedule, spot_price=19.50, price_split_factor=10.0
+        )
+        assert res_spot["split_factor_to_spot"] == pytest.approx(40.0, abs=1e-6)
+        assert res_spot["ttm_eps"] == pytest.approx(0.1725, abs=1e-4)
+        assert res_spot["pit_pe_ratio"] == pytest.approx(19.50 / 0.1725, abs=0.05)
+
+        # 2) HKEX (.HK) guard: NEVER touches yfinance.Ticker.splits and ALWAYS returns 1.0
+        with patch("yfinance.Ticker", side_effect=AssertionError("HKEX must never fetch splits")):
+            assert pit_fundamentals._get_split_factor_after_filing("1211.HK", "2024-03-30") == 1.0
+            assert pit_fundamentals.get_post_cutoff_price_split_factor("1211.HK", "2025-06-06") == 1.0
+
+        # 3) Offline / exception / MagicMock safety: returns 1.0 cleanly and never poisons cache
+        pit_fundamentals.clear_pit_fundamentals_cache()
+        with patch("yfinance.Ticker", side_effect=ConnectionError("offline")):
+            assert pit_fundamentals._get_split_factor_after_filing("OFFL", "2024-05-29") == 1.0
+            assert pit_fundamentals.get_post_cutoff_price_split_factor("OFFL", "2024-06-07") == 1.0
+        assert "OFFL" not in pit_fundamentals._SPLITS_CACHE
+
+        with patch("yfinance.Ticker", return_value=MagicMock()):
+            assert pit_fundamentals._get_split_factor_after_filing("MOCK", "2024-05-29") == 1.0
+        assert "MOCK" not in pit_fundamentals._SPLITS_CACHE
+
+        # 4) Invalid price_split_factor raises ValueError loudly
+        for bad_factor in (0, -2.0, float("nan"), float("inf")):
+            with pytest.raises(ValueError, match="price_split_factor"):
+                pit_fundamentals.extract_pit_fundamentals_from_facts(
+                    "DBLS", "2021-08-01", facts_2021, price_split_factor=bad_factor
+                )
+            with pytest.raises(ValueError, match="price_split_factor"):
+                pit_fundamentals.get_pit_fundamentals(
+                    "DBLS", "2021-08-01", price_split_factor=bad_factor
+                )
+
 
 # ═══════════════════════════════════════════════════════════════════
 # 3. HKEX (.HK) 60-Day Statutory Lag Guard & No stock.info Tripwire
@@ -1248,6 +1522,7 @@ class TestPointInTimeWiringAndMultiHorizon:
             patch("evals.point_in_time.compute_technicals", return_value={"ticker": "NVDA", "rsi_14": 55.0, "error": None}),
             patch("evals.point_in_time.news_as_of", return_value=[]),
             patch("data_sources.pit_macro.get_pit_macro", return_value=fake_macro),
+            patch("data_sources.pit_fundamentals.get_post_cutoff_price_split_factor", return_value=1.0),
             patch("data_sources.pit_fundamentals.get_pit_fundamentals", return_value=fake_fund),
             patch("data_sources.pit_fundamentals.get_pit_filings", return_value=fake_filings),
         ):

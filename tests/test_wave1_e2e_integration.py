@@ -644,9 +644,19 @@ def test_e2e_blinded_us_zero_leak_across_all_sections_single_llm_and_full_desk()
         for bad in forbidden_substrings:
             assert bad not in text, f"Leaked {bad!r} in {label}!"
 
-    # Fundamentals: absolute dollar scales nulled, dimensionless ratios preserved, dates +10y
+    # Fundamentals: absolute dollar/split scales nulled, dimensionless ratios preserved, dates +10y
+    assert raw["fundamentals"][0]["ttm_eps_unadjusted"] is not None
+    assert raw["fundamentals"][0]["split_factor_to_spot"] is not None
     bf = blinded["fundamentals"][0]
-    for abs_key in ("ttm_revenue", "free_cash_flow_ttm", "cash_and_equivalents", "total_debt", "ttm_eps"):
+    for abs_key in (
+        "ttm_revenue",
+        "free_cash_flow_ttm",
+        "cash_and_equivalents",
+        "total_debt",
+        "ttm_eps",
+        "ttm_eps_unadjusted",
+        "split_factor_to_spot",
+    ):
         assert bf[abs_key] is None, f"{abs_key} must be nulled in blinded fundamentals"
     assert bf["ticker"] == "ASSET_01"
     assert bf["company"] == "ASSET_01"
@@ -664,6 +674,20 @@ def test_e2e_blinded_us_zero_leak_across_all_sections_single_llm_and_full_desk()
     assert bf["fcf_margin_pct"] == raw["fundamentals"][0]["fcf_margin_pct"]
     assert bf["pit_pe_ratio"] == raw["fundamentals"][0]["pit_pe_ratio"]
     assert bf["days_since_filing"] == raw["fundamentals"][0]["days_since_filing"]
+
+    # Defense-in-depth on split-adjusted fundamentals (non-1.0 split factor & pre-split EPS nulled; PIT P/E preserved)
+    split_raw = copy.deepcopy(raw)
+    split_raw["fundamentals"][0]["ttm_eps_unadjusted"] = 17.09
+    split_raw["fundamentals"][0]["split_factor_to_spot"] = 10.0
+    split_raw["fundamentals"][0]["pit_pe_ratio"] = 70.42
+    split_blind = rb._strip_anonymization_metadata(
+        rb.anonymize_pit_snapshot(split_raw, "NVDA", "NVIDIA", "2024-06-07")
+    )
+    split_bf = split_blind["fundamentals"][0]
+    assert split_bf["ttm_eps_unadjusted"] is None
+    assert split_bf["split_factor_to_spot"] is None
+    assert split_bf["pit_pe_ratio"] == 70.42
+    assert "17.09" not in json.dumps(split_bf, ensure_ascii=False)
 
     # Prices: absolute scale backfills nulled, price scaled, dimensionless ratios preserved
     bp = blinded["prices"][0]
@@ -735,6 +759,8 @@ def test_e2e_blinded_hkex_zero_leak_across_all_sections_and_prompts() -> None:
     assert bf["gross_margin_pct"] == raw["fundamentals"][0]["gross_margin_pct"]
     assert bf["operating_margin_pct"] == raw["fundamentals"][0]["operating_margin_pct"]
     assert bf["ttm_revenue"] is None
+    assert bf["ttm_eps_unadjusted"] is None
+    assert bf["split_factor_to_spot"] is None
 
 
 # ── Test 5: Blinding ALL 13 Macro Index / Sector-ETF Symbols ───────

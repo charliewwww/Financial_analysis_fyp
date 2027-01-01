@@ -1151,6 +1151,323 @@ class TestCushionDistanceATRAndBlindedValidation:
         ), f"{label}: missing discrepancy for {expected_type} in {result.checks}"
 
 
+class TestWave3SecXbrlEpsFundamentalsMacroAndDeltas:
+    """Wave 3 regressions: SEC XBRL TTM EPS validation (hard-fail on fabrication),
+    macro/ETF isolation, reported-currency/billion-million figures, paired margins,
+    P/E-vs-yield scoping, and remaining cushion/overhead/trigger phrasings."""
+
+    def test_sec_xbrl_eps_all_phrasings_verified_as_eps_ttm(self):
+        """All common LLM EPS phrasings verify as claim_type='eps_ttm', never as spot price."""
+        cases = [
+            ("NVDA trades at $177.12 (36.1x trailing P/E on $4.90 EPS) [SOURCE: SEC NVDA 10-Q].", 177.12, 4.90),
+            ("MSFT at $406.52 (**25.4x** trailing P/E on $15.98 TTM EPS) [SOURCE: SEC MSFT 10-Q].", 406.52, 15.98),
+            ("LLY at $986.02 on $22.95 diluted EPS [SOURCE: SEC LLY 10-K].", 986.02, 22.95),
+            ("NVDA fresh 2025-02-21 10-Q reports EPS of $2.53 and 52.9x P/E.", 133.87, 2.533),
+            ("NVDA TTM EPS: $4.90 and EPS ($4.90) support valuation at $177.12.", 177.12, 4.90),
+            ("NVDA TTM EPS reached $7.91 while gross margin hit 65.2%.", 221.92, 7.91),
+            ("TSLA cut net margin to 7.3% and EPS to $2.04.", 337.80, 2.04),
+            ("TSLA revenue fell to $95.72B with EPS slipping to $1.75 (164.1x P/E).", 287.21, 1.75),
+            ("LLY 2026-04-30 10-Q ($28.15 EPS, +47.4% YoY revenue) lifted shares to $959.13.", 959.13, 28.15),
+            ("MSFT 10-Q/8-K Item 2.02 confirming $16.79 TTM EPS; EPS climbed to $16.79.", 411.97, 16.79),
+            ("NVDA earnings per share of $4.90 and **$4.90** (TTM EPS) anchor 36.1x P/E.", 177.12, 4.90),
+        ]
+        for text, spot, eps in cases:
+            ticker = text.split()[0]
+            prices = [{"ticker": ticker, "price": spot, "eps_ttm": eps}]
+            res = validate_numbers(text, prices, [])
+            assert res.status == "PASSED", f"Failed on {text!r}: {res.checks}"
+            assert res.hard_discrepancy_count == 0
+            assert any(
+                c.ticker == ticker
+                and c.claim_type == "eps_ttm"
+                and c.status == "VERIFIED"
+                and abs(c.claimed_value - eps) <= 0.02
+                for c in res.checks
+            ), f"Missing verified eps_ttm for {text!r}: {res.checks}"
+            assert not any(
+                c.claim_type == "price" and abs(c.claimed_value - eps) <= 0.02
+                for c in res.checks
+            ), f"EPS misclassified as spot price in {text!r}: {res.checks}"
+
+    def test_non_ttm_quarterly_forward_and_reported_ccy_eps_stay_unchecked(self):
+        """Quarterly, prior-year, forward/consensus, and HKEX reported-ccy EPS must not hard-fail."""
+        us_analysis = (
+            "NVDA trades at $177.12 on $4.90 TTM EPS [SOURCE: SEC NVDA 10-Q]. "
+            "Q1 EPS of $1.20 beat prior-year EPS of $0.60, and consensus EPS of $7.50 "
+            "or forward EPS of $8.10 implies upside; FY2024 EPS was $1.19."
+        )
+        us_prices = [{"ticker": "NVDA", "price": 177.12, "eps_ttm": 4.90}]
+        us_res = validate_numbers(us_analysis, us_prices, [])
+        assert us_res.status == "PASSED", us_res.checks
+        assert us_res.hard_discrepancy_count == 0
+        assert any(
+            c.claim_type == "eps_ttm" and round(c.claimed_value, 2) == 4.90 and c.status == "VERIFIED"
+            for c in us_res.checks
+        )
+        assert any(c.claim_type == "eps_historical" and c.status == "UNCHECKED" for c in us_res.checks)
+
+        hk_analysis = (
+            "3690.HK trades at HK$75.70 after reporting -3.92 EPS in reported ccy "
+            "(EPS -3.92, -27.09B FCF in reported ccy). "
+            "0700.HK trades at HK$510.00 with CNY 24.15 EPS and CNY 660.00B revenue "
+            "(660.00B (reported ccy))."
+        )
+        hk_prices = [
+            {"ticker": "3690.HK", "price": 75.70, "currency": "HKD", "eps_ttm": None},
+            {"ticker": "0700.HK", "price": 510.00, "currency": "HKD", "eps_ttm": 22.80},
+        ]
+        hk_res = validate_numbers(hk_analysis, hk_prices, [])
+        assert hk_res.status == "PASSED", hk_res.checks
+        assert hk_res.hard_discrepancy_count == 0
+        assert hk_res.discrepancy_count == 0
+
+    def test_macro_levels_sector_etfs_and_billion_million_currency_figures(self):
+        """Macro series (VIX, 10Y yield, DXY), Wave 2 sector ETFs (SOXX/IGV/KWEB/XLV/XLY/3067.HK),
+        and billion/million revenue/FCF/cash/debt figures never create false positives."""
+        analysis = (
+            "NVDA trades at $141.20 (1W: +4.1%, 1M: +11.8%) with $148.51B TTM revenue "
+            "[SOURCE: SEC NVDA 10-Q], $72.50B TTM FCF, $15.23B cash, and $8.46B total debt, "
+            "while VIX 16.77, 10Y yield 4.51%, and DXY 99.19 stay calm and SOXX 1W: +6.5% / "
+            "IGV 1W: +3.2% / XLV 1M: -2.1% / SPY $520.00 rotate.\n"
+            "0700.HK trades at HK$510.00 (HK$4.65T market cap) with CNY 660.00B revenue "
+            "and 174.56B (reported ccy) FCF while 3067.HK 1W: +4.4% and 2800.HK 1M: +5.1%.\n"
+        )
+        prices = [
+            {
+                "ticker": "NVDA",
+                "price": 141.20,
+                "change_1w_pct": 4.10,
+                "change_1m_pct": 11.80,
+                "revenue_ttm": 148.515e9,
+                "currency": "USD",
+            },
+            {
+                "ticker": "0700.HK",
+                "price": 510.00,
+                "market_cap": 4.65e12,
+                "currency": "HKD",
+            },
+        ]
+        res = validate_numbers(analysis, prices, [])
+        assert res.status == "PASSED", res.checks
+        assert res.hard_discrepancy_count == 0
+        assert res.discrepancy_count == 0
+        verified = {(c.ticker, c.claim_type) for c in res.checks if c.status == "VERIFIED"}
+        assert ("NVDA", "price") in verified
+        assert ("NVDA", "change_1w_pct") in verified
+        assert ("NVDA", "change_1m_pct") in verified
+        assert ("NVDA", "revenue") in verified
+        assert ("0700.HK", "price") in verified
+        assert ("0700.HK", "market_cap") in verified
+        # Macro & ETF numbers must never attach to NVDA or 0700.HK
+        nvda_vals = {round(c.claimed_value, 2) for c in res.checks if c.ticker == "NVDA"}
+        for macro_num in (16.77, 4.51, 99.19, 6.5, 3.2, -2.1, 520.0):
+            assert macro_num not in nvda_vals
+
+    def test_wave2_cushion_overhead_trigger_paired_margins_and_pe_yield_regressions(self):
+        """Real Wave 2 Track 1C/1D patterns: overhead, left/hold above, room-to-level,
+        BB offset, support/SMA cushion, beneath/past/exposing/guardrail triggers,
+        paired gross/operating/net/FCF margins, and '328.4x P/E at 5.10% yields'."""
+        analysis = (
+            "MSFT trades at $406.52 with $410.20 resistance only $3.68 overhead, "
+            "keeping stops tight beneath $398.42; breakdown below SMA20 ($398.42) exposing $382.18.\n"
+            "MSFT has virtually zero cushion (**$0.59**) above $382.18 support, "
+            "a $24.34 support cushion, and razor-thin $0.59 hold above $382.18 support.\n"
+            "MSFT shows BB 1.12 at $9.97 above upper band ($412.83) and only $4.59 left above support at $382.18.\n"
+            "Treat $382.18 as a hard downside guardrail until breakout past $410.20 or $382.18 break; "
+            "price falls to $382.18 on bounce off $382.18 or snapback to $398.42.\n"
+            "MSFT delivers 67.9% gross and 46.8% operating margins, 39.3% net and 22.9% FCF margins, "
+            "and low 1.64% vol and 39.3% net margin; invalidated if net margin compresses below 30.0%.\n"
+            "TSLA trades at $354.72 on $1.08 TTM EPS — 328.4x P/E at 5.10% yields, "
+            "with $10.00 room to $364.72 resistance and $4.28 (+1.2%) to SMA50 ($359.00).\n"
+            "9988.HK trades at HK$121.61 below resistance at SMA50 (HK$124.33) and HK$129.58, "
+            "with HK$2.72 to SMA50 (HK$124.33) and HK$7.97 (+6.6%) to HK$129.58 resistance; "
+            "breakdown below SMA20/SMA50 just HK$0.60 above HK$100.97 support.\n"
+        )
+        prices = [
+            {
+                "ticker": "MSFT",
+                "price": 406.52,
+                "gross_margin": 0.679,
+                "operating_margin": 0.468,
+                "profit_margin": 0.393,
+            },
+            {
+                "ticker": "TSLA",
+                "price": 354.72,
+                "eps_ttm": 1.08,
+                "pe_ratio": 328.44,
+            },
+            {
+                "ticker": "9988.HK",
+                "price": 121.61,
+                "currency": "HKD",
+            },
+        ]
+        technicals = [
+            {
+                "ticker": "MSFT",
+                "sma_20": 398.42,
+                "support_level": 382.18,
+                "resistance_level": 410.20,
+                "bb_upper": 412.83,
+            },
+            {
+                "ticker": "TSLA",
+                "sma_50": 359.00,
+                "resistance_level": 364.72,
+            },
+            {
+                "ticker": "9988.HK",
+                "sma_50": 124.33,
+                "support_level": 100.97,
+                "resistance_level": 129.58,
+            },
+        ]
+        res = validate_numbers(analysis, prices, technicals)
+        assert res.status == "PASSED", res.to_markdown()
+        assert res.hard_discrepancy_count == 0
+        assert res.discrepancy_count == 0
+        verified = {(c.ticker, c.claim_type, round(c.claimed_value, 2)) for c in res.checks if c.status == "VERIFIED"}
+        assert ("MSFT", "margin", 67.9) in verified
+        assert ("MSFT", "margin", 46.8) in verified
+        assert ("MSFT", "margin", 39.3) in verified
+        assert ("TSLA", "eps_ttm", 1.08) in verified
+        assert ("TSLA", "pe_ratio", 328.4) in verified
+        assert ("9988.HK", "sma_50", 124.33) in verified
+        assert ("9988.HK", "resistance_level", 129.58) in verified
+
+    @pytest.mark.parametrize(
+        "label,analysis,prices,technicals,expected_status,expected_hard,expected_type",
+        [
+            (
+                "fabricated_post_eps_hard_fails",
+                "NVDA trades at $177.12 (14.2x trailing P/E on $12.50 EPS) [SOURCE: SEC NVDA 10-Q].",
+                [{"ticker": "NVDA", "price": 177.12, "eps_ttm": 4.90}],
+                [],
+                "FAILED", 1, "eps_ttm",
+            ),
+            (
+                "fabricated_post_ttm_eps_hard_fails",
+                "MSFT trades at $406.52 on $29.50 TTM EPS [SOURCE: SEC MSFT 10-Q].",
+                [{"ticker": "MSFT", "price": 406.52, "eps_ttm": 15.98}],
+                [],
+                "FAILED", 1, "eps_ttm",
+            ),
+            (
+                "fabricated_diluted_eps_hard_fails",
+                "LLY trades at $986.02 on $45.00 diluted EPS.",
+                [{"ticker": "LLY", "price": 986.02, "eps_ttm": 22.95}],
+                [],
+                "FAILED", 1, "eps_ttm",
+            ),
+            (
+                "fabricated_pre_eps_of_hard_fails",
+                "NVDA reported EPS of $9.80 [SOURCE: SEC NVDA 10-Q].",
+                [{"ticker": "NVDA", "price": 133.87, "eps_ttm": 2.533}],
+                [],
+                "FAILED", 1, "eps_ttm",
+            ),
+            (
+                "fabricated_ttm_eps_colon_hard_fails",
+                "NVDA TTM EPS: $9.80 supports the rally.",
+                [{"ticker": "NVDA", "price": 177.12, "eps_ttm": 4.90}],
+                [],
+                "FAILED", 1, "eps_ttm",
+            ),
+            (
+                "fabricated_eps_paren_hard_fails",
+                "NVDA EPS ($9.80) expands valuation headroom.",
+                [{"ticker": "NVDA", "price": 177.12, "eps_ttm": 4.90}],
+                [],
+                "FAILED", 1, "eps_ttm",
+            ),
+            (
+                "fabricated_eps_reached_hard_fails",
+                "NVDA TTM EPS reached $14.20 last quarter.",
+                [{"ticker": "NVDA", "price": 221.92, "eps_ttm": 7.91}],
+                [],
+                "FAILED", 1, "eps_ttm",
+            ),
+            (
+                "fabricated_eps_slipping_to_hard_fails",
+                "TSLA revenue slowed with EPS slipping to $4.50.",
+                [{"ticker": "TSLA", "price": 287.21, "eps_ttm": 1.75}],
+                [],
+                "FAILED", 1, "eps_ttm",
+            ),
+            (
+                "fabricated_hkex_hkd_eps_hard_fails",
+                "0700.HK trades at HK$510.00 on HK$45.00 TTM EPS.",
+                [{"ticker": "0700.HK", "price": 510.00, "currency": "HKD", "eps_ttm": 22.80}],
+                [],
+                "FAILED", 1, "eps_ttm",
+            ),
+            (
+                "fabricated_spot_next_to_valid_eps_hard_fails",
+                "NVDA with $4.90 TTM EPS trades at $500.00 [SOURCE: Yahoo Finance OHLCV].",
+                [{"ticker": "NVDA", "price": 177.12, "eps_ttm": 4.90}],
+                [],
+                "FAILED", 1, "price",
+            ),
+            (
+                "fabricated_spot_before_valid_eps_hard_fails",
+                "NVDA trades at $500.00 on $4.90 EPS [SOURCE: SEC NVDA 10-Q].",
+                [{"ticker": "NVDA", "price": 177.12, "eps_ttm": 4.90}],
+                [],
+                "FAILED", 1, "price",
+            ),
+            (
+                "fabricated_past_tense_spot_fell_to_hard_fails",
+                "NVDA fell to $500.00 today on heavy selling.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [],
+                "FAILED", 1, "price",
+            ),
+            (
+                "fabricated_1w_return_with_inline_macro_hard_fails",
+                "NVDA trades at $141.20 (1W: +18.5%) while VIX 16.77, 10Y yield 4.51%, and DXY 99.19 stay calm.",
+                [{"ticker": "NVDA", "price": 141.20, "change_1w_pct": 4.10}],
+                [],
+                "FAILED", 1, "change_1w_pct",
+            ),
+            (
+                "fabricated_pe_ratio_before_yield_warns",
+                "TSLA trades at $354.72 on 95.0x P/E at 5.10% yields.",
+                [{"ticker": "TSLA", "price": 354.72, "pe_ratio": 328.44}],
+                [],
+                "PASSED WITH WARNINGS", 0, "pe_ratio",
+            ),
+            (
+                "fabricated_operating_margin_in_paired_margins_warns",
+                "MSFT delivers 67.9% gross and 20.0% operating margins.",
+                [{"ticker": "MSFT", "price": 406.52, "gross_margin": 0.679, "operating_margin": 0.468}],
+                [],
+                "PASSED WITH WARNINGS", 0, "margin",
+            ),
+            (
+                "fabricated_ttm_revenue_warns",
+                "NVDA reports $500.00B TTM revenue [SOURCE: SEC NVDA 10-Q].",
+                [{"ticker": "NVDA", "price": 141.20, "revenue_ttm": 148.515e9}],
+                [],
+                "PASSED WITH WARNINGS", 0, "revenue",
+            ),
+        ],
+    )
+    def test_wave3_adversarial_hallucinations_caught(
+        self, label, analysis, prices, technicals, expected_status, expected_hard, expected_type
+    ):
+        """Fabricated EPS (all phrasings), spot next to valid EPS, 1W next to macro,
+        P/E next to yield, paired margins, and TTM revenue MUST all be caught."""
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == expected_status, f"{label}: got {result.status}, checks={result.checks}"
+        assert result.hard_discrepancy_count == expected_hard, f"{label}: hard={result.hard_discrepancy_count}, checks={result.checks}"
+        assert any(
+            c.status == "DISCREPANCY" and c.claim_type == expected_type
+            for c in result.checks
+        ), f"{label}: missing discrepancy for {expected_type} in {result.checks}"
+
+
 
 
 

@@ -362,6 +362,8 @@ _FUNDAMENTAL_ABS_SCALE_KEYS = frozenset({
     "cash_and_equivalents",
     "total_debt",
     "ttm_eps",
+    "ttm_eps_unadjusted",
+    "split_factor_to_spot",
     "revenue_ttm",
     "eps_ttm",
     "market_cap",

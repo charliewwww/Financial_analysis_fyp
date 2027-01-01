@@ -362,7 +362,10 @@ def fetch_point_in_time(
                     )
 
         if include_fundamentals:
-            from data_sources.pit_fundamentals import get_pit_fundamentals
+            from data_sources.pit_fundamentals import (
+                get_pit_fundamentals,
+                get_post_cutoff_price_split_factor,
+            )
 
             spot_map: dict[str, float] = {}
             for p in prices:
@@ -374,10 +377,23 @@ def fetch_point_in_time(
 
             fundamentals = []
             for t in tickers:
+                tk_upper = str(t).strip().upper()
+                spot = spot_map.get(tk_upper)
+                # Yahoo history() returns split-adjusted historical prices (divided by
+                # all splits strictly after `as_of_date`). Pass that explicit factor so
+                # US SEC XBRL `ttm_eps` & `pit_pe_ratio` align onto Yahoo's share basis
+                # while keeping standalone `get_pit_fundamentals` strictly PIT.
+                # Skip `.HK` tickers whose yfinance statements are already split-adjusted.
+                price_split_factor = (
+                    get_post_cutoff_price_split_factor(tk_upper, as_of_date)
+                    if (spot is not None and not tk_upper.endswith(".HK"))
+                    else 1.0
+                )
                 row = get_pit_fundamentals(
                     t,
                     as_of_date,
-                    spot_price=spot_map.get(str(t).strip().upper()),
+                    spot_price=spot,
+                    price_split_factor=price_split_factor,
                 )
                 for d_key in ("latest_filing_date", "latest_period_end"):
                     d_str = str(row.get(d_key) or "").strip()

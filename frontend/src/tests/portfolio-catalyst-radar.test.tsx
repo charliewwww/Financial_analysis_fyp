@@ -286,10 +286,23 @@ afterEach(() => {
   clearPortfolioCatalystCache();
 });
 
+function isoDaysFromNow(days: number, baseMs: number = Date.now()): string {
+  return new Date(baseMs + days * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+}
+
 // ── 1. Pure Helper: buildHoldingsCatalystEvents & RFC-5545 .ics Builder ──────
 
 describe("buildHoldingsCatalystEvents pure logic", () => {
   it("matches strictly held tickers case-insensitively, sorts chronologically (earnings prioritized on tie), flags <=14d ambush risk, and computes exact ±8% HK$ & $ stakes", () => {
+    const baseMs = Date.now();
+    const in3d = isoDaysFromNow(3, baseMs);
+    const in8d = isoDaysFromNow(8, baseMs);
+    const in14d = isoDaysFromNow(14, baseMs);
+    const in22d = isoDaysFromNow(22, baseMs);
+    const in50d = isoDaysFromNow(50, baseMs);
+
     const liveQuotes = {
       "0700.HK": 395, // 200 * 395 = HK$79,000 -> ±8% = HK$6,320
       nvda: 150, // 15 * 150 = $2,250 -> ±8% = $180
@@ -300,7 +313,7 @@ describe("buildHoldingsCatalystEvents pure logic", () => {
       // Non-held ticker should be completely excluded
       makeCatalyst({
         ticker: "TSLA",
-        earnings_date: "2026-12-26",
+        earnings_date: in3d,
         days_to_earnings: 3,
         event_risk_level: "imminent",
       }),
@@ -308,18 +321,18 @@ describe("buildHoldingsCatalystEvents pure logic", () => {
       // Plus Earnings in 22d (>14d -> NOT ambush risk)
       makeCatalyst({
         ticker: "0700.HK",
-        earnings_date: "2027-01-14",
+        earnings_date: in22d,
         days_to_earnings: 22,
         is_earnings_estimate: true,
         eps_estimate_avg: 6.42,
-        ex_dividend_date: "2026-12-31",
+        ex_dividend_date: in8d,
         days_to_dividend: 8,
         event_risk_level: "dividend_soon",
       }),
       // Held US ticker: Earnings in 8d (<=14d -> AMBUSH RISK!)
       makeCatalyst({
         ticker: "NVDA",
-        earnings_date: "2026-12-31",
+        earnings_date: in8d,
         days_to_earnings: 8,
         eps_estimate_avg: 0.94,
         event_risk_level: "imminent",
@@ -328,9 +341,9 @@ describe("buildHoldingsCatalystEvents pure logic", () => {
       // plus earnings in 50d (> 45d horizon -> excluded)
       makeCatalyst({
         ticker: "1299.HK",
-        earnings_date: "2027-02-11",
+        earnings_date: in50d,
         days_to_earnings: 50,
-        ex_dividend_date: "2027-01-06",
+        ex_dividend_date: in14d,
         days_to_dividend: 14,
         event_risk_level: "dividend_soon",
       }),
@@ -355,7 +368,7 @@ describe("buildHoldingsCatalystEvents pure logic", () => {
     expect(events[0]).toMatchObject({
       ticker: "NVDA",
       type: "earnings",
-      date: "2026-12-31",
+      date: in8d,
       daysAway: 8,
       isAmbushRisk: true,
       currency: "USD",
@@ -370,7 +383,7 @@ describe("buildHoldingsCatalystEvents pure logic", () => {
     expect(events[1]).toMatchObject({
       ticker: "0700.HK",
       type: "dividend",
-      date: "2026-12-31",
+      date: in8d,
       daysAway: 8,
       isAmbushRisk: false,
       currency: "HKD",
@@ -382,7 +395,7 @@ describe("buildHoldingsCatalystEvents pure logic", () => {
     expect(events[2]).toMatchObject({
       ticker: "1299.HK",
       type: "dividend",
-      date: "2027-01-06",
+      date: in14d,
       daysAway: 14,
       isAmbushRisk: false,
       spotPrice: 68,
@@ -393,7 +406,7 @@ describe("buildHoldingsCatalystEvents pure logic", () => {
     expect(events[3]).toMatchObject({
       ticker: "0700.HK",
       type: "earnings",
-      date: "2027-01-14",
+      date: in22d,
       daysAway: 22,
       isAmbushRisk: false,
       currency: "HKD",
@@ -989,18 +1002,19 @@ describe("PortfolioCatalystRadar component", () => {
 
 describe("PortfolioCatalystRadar integration inside PortfolioCopilotPanel", () => {
   it("stays hidden when empty, mounts right below PortfolioExposureCard when holdings load, and arms stop live via radar button", async () => {
+    const baseMs = Date.now();
     vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
-      as_of: "2026-12-23T00:00:00Z",
+      as_of: new Date(baseMs).toISOString(),
       items: [
         makeCatalyst({
           ticker: "NVDA",
-          earnings_date: "2026-12-31",
+          earnings_date: isoDaysFromNow(8, baseMs),
           days_to_earnings: 8,
           event_risk_level: "imminent",
         }),
         makeCatalyst({
           ticker: "0700.HK",
-          ex_dividend_date: "2027-01-10",
+          ex_dividend_date: isoDaysFromNow(18, baseMs),
           days_to_dividend: 18,
           event_risk_level: "dividend_soon",
         }),
