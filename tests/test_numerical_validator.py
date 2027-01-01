@@ -2384,6 +2384,489 @@ class TestWave6ADollarDistanceToSupportHygiene:
         ), f"{label}: missing hard price discrepancy in {res.checks}"
 
 
+class TestWave9AValidatorV5HygieneAndAdversarialProbes:
+    """Wave 9A validator v5 regressions & adversarial probes:
+    - 1M / 1-month trading-month return alias against change_20d_pct / return_20d / ret_20d
+      (and 1W <-> 5d), while still hard-flagging fabricated 1M returns matching neither;
+    - Relative-strength (RS) / benchmark parenthetical & multi-horizon return scoping;
+    - Bollinger band parenthetical shorthand ('BB position 0.86 (upper $31.22)');
+    - Trailing/TTM earnings EPS ('trailing earnings are $0.52', 'TTM EPS halved to $0.52')
+      without misreading P/E multiples ('7.3x trailing earnings at $25.55 support');
+    - Remaining risk-anchor, stop-discipline, comitative BB offset, predicate support offset,
+      and coordinated breakdown phrasings — with 100% adversarial catch rate."""
+
+    def test_1m_return_verifies_against_20d_trading_month_aliases(self):
+        """1M and 1-month citations matching change_20d_pct / return_20d / ret_20d verify cleanly."""
+        # 1. Track 1I Momentum Analyst format: "1M +9.98% 20d" with change_20d_pct in technicals
+        res_ta = validate_numbers(
+            "ABBV spot is $126.51 (1W +3.15%, 1M +9.98% 20d), hitting its $126.51 52W high.",
+            [{"ticker": "ABBV", "price": 126.51, "change_1w_pct": 3.15, "change_1m_pct": 11.41}],
+            [{"ticker": "ABBV", "change_5d_pct": 3.15, "change_20d_pct": 9.98, "52w_high": 126.51}],
+        )
+        assert res_ta.status == "PASSED", res_ta.to_markdown()
+        assert res_ta.hard_discrepancy_count == 0
+        assert any(
+            c.claim_type == "change_1m_pct"
+            and round(c.claimed_value, 2) == 9.98
+            and c.status == "VERIFIED"
+            and "20d" in c.note
+            for c in res_ta.checks
+        )
+
+        # 2. Post-positional "-12.4% 1M" against return_20d key
+        res_ret20 = validate_numbers(
+            "CRM trades at $143.85 (-12.4% 1M) below SMA50.",
+            [{"ticker": "CRM", "price": 143.85, "change_1m_pct": -15.8}],
+            [{"ticker": "CRM", "return_20d": -12.4}],
+        )
+        assert res_ret20.status == "PASSED", res_ret20.to_markdown()
+        assert any(
+            c.claim_type == "change_1m_pct"
+            and round(c.claimed_value, 2) == -12.4
+            and c.status == "VERIFIED"
+            for c in res_ret20.checks
+        )
+
+        # 3. "1-month: -6.62%" and "1-month return of -6.62%" against ret_20d only (no change_1m_pct)
+        res_ret_alias = validate_numbers(
+            "2628.HK trades at HK$10.26 (1-month: -6.62%) with a 1-month return of -6.62%.",
+            [{"ticker": "2628.HK", "price": 10.26, "ret_20d": -6.62, "currency": "HKD"}],
+            [],
+        )
+        assert res_ret_alias.status == "PASSED", res_ret_alias.to_markdown()
+        assert any(
+            c.claim_type == "change_1m_pct"
+            and round(c.claimed_value, 2) == -6.62
+            and c.status == "VERIFIED"
+            for c in res_ret_alias.checks
+        )
+
+        # 4. Calendar 1M return still verifies directly when exact
+        res_cal = validate_numbers(
+            "NFLX trades at $29.57 (+2.12% 1W, +23.37% 1M).",
+            [{"ticker": "NFLX", "price": 29.57, "change_1w_pct": 2.12, "change_1m_pct": 23.37}],
+            [{"ticker": "NFLX", "change_20d_pct": 25.60}],
+        )
+        assert res_cal.status == "PASSED", res_cal.to_markdown()
+        assert any(
+            c.claim_type == "change_1m_pct"
+            and round(c.claimed_value, 2) == 23.37
+            and c.status == "VERIFIED"
+            for c in res_cal.checks
+        )
+
+    def test_unsigned_1m_drop_inverts_sign_and_verifies_real_decline(self):
+        """Unsigned '15.92% 1-month drop' represents -15.92% and verifies against actual -15.92%."""
+        res = validate_numbers(
+            "2020.HK trades at HK$92.56, leaving no verified anchor after its 15.92% 1-month drop.",
+            [{"ticker": "2020.HK", "price": 92.56, "change_1m_pct": -15.92, "currency": "HKD"}],
+            [{"ticker": "2020.HK", "change_20d_pct": -16.94}],
+        )
+        assert res.status == "PASSED", res.to_markdown()
+        assert res.hard_discrepancy_count == 0
+        assert any(
+            c.claim_type == "change_1m_pct"
+            and round(c.claimed_value, 2) == -15.92
+            and c.status == "VERIFIED"
+            for c in res.checks
+        )
+
+    def test_relative_strength_parenthetical_and_multi_horizon_rs_not_flagged_as_stock_1m(self):
+        """Relative strength / benchmark-excess 1M figures never masquerade as stock 1M returns."""
+        analysis = (
+            "ASSET_01 trades at $30.8579 (1W -1.98%, 1M -2.46%) and posted strong defensive "
+            "relative strength (1W +4.43%, 1M +5.2%, 3M +7.44% vs BENCH_01).\n"
+            "Yet ASSET_01 badly lags BENCH_01 (1W -3.13%, 1M -2.72%, 3M -7.94%).\n"
+            "Persistent negative RS (1M -3.22%, 3M -5.13%) offsets marginal lift above SMA50.\n"
+            "RS shines (+0.41% 5d, +5.01% 1M, +13.67% 3M) as a relative-strength leader "
+            "(+3.94% 1W, +8.74% 1M, +15.57% 3M).\n"
+            "COST closed at $521.38 (+0.4% 1W, +3.5% 1M) and posted +3.32% 1W, +5.98% 1M, "
+            "and +7.01% 3M excess return versus SPY.\n"
+            "0003.HK at HK$6.54 outperformed a plunging ^HSI (-6.57% 5d) by +2.36% 1W and +2.01% 1M.\n"
+        )
+        prices = [
+            {"ticker": "ASSET_01", "price": 30.8579, "change_1w_pct": -1.98, "change_1m_pct": -2.46, "currency": "CCY"},
+            {"ticker": "COST", "price": 521.38, "change_1w_pct": 0.40, "change_1m_pct": 3.47},
+            {"ticker": "0003.HK", "price": 6.54, "change_1w_pct": -4.21, "change_1m_pct": -2.73, "currency": "HKD"},
+        ]
+        res = validate_numbers(analysis, prices, [])
+        assert res.status == "PASSED", res.to_markdown()
+        assert res.hard_discrepancy_count == 0
+        assert res.discrepancy_count == 0
+        verified_1m = {
+            (c.ticker, round(c.claimed_value, 2))
+            for c in res.checks
+            if c.claim_type == "change_1m_pct" and c.status == "VERIFIED"
+        }
+        assert ("ASSET_01", -2.46) in verified_1m
+        assert ("COST", 3.5) in verified_1m
+
+    def test_bollinger_parenthetical_shorthand_verifies_and_catches_fabrication(self):
+        """'BB position 0.86 (upper $31.22)' actively verifies bb_upper and flags wrong bands."""
+        prices = [{"ticker": "NFLX", "price": 29.57}]
+        ta = [{"ticker": "NFLX", "bb_upper": 31.22, "bb_lower": 19.67, "rsi_14": 73.6}]
+
+        ok = validate_numbers(
+            "NFLX trades at $29.57 with RSI 73.6, BB position 0.86 (upper $31.22, lower $19.67).",
+            prices,
+            ta,
+        )
+        assert ok.status == "PASSED", ok.to_markdown()
+        verified = {(c.claim_type, round(c.claimed_value, 2)) for c in ok.checks if c.status == "VERIFIED"}
+        assert ("bb_upper", 31.22) in verified
+        assert ("bb_lower", 19.67) in verified
+
+        bad_bb = validate_numbers(
+            "NFLX trades at $29.57 with BB position 0.86 (upper $45.00).",
+            prices,
+            ta,
+        )
+        assert bad_bb.status == "PASSED WITH WARNINGS"
+        assert any(c.claim_type == "bb_upper" and c.status == "DISCREPANCY" for c in bad_bb.checks)
+
+    def test_trailing_earnings_and_halved_ttm_eps_verify_without_polluting_pe_multiple(self):
+        """'trailing earnings are $0.52' and 'TTM EPS halved to $0.52' verify as eps_ttm,
+        while '7.3x trailing earnings at $25.55 support' stays support_level (not eps_ttm)."""
+        crm = validate_numbers(
+            "CRM at $143.85: TTM EPS halved to $0.52, and trailing earnings are $0.52 with P/E 276.6x.",
+            [{"ticker": "CRM", "price": 143.85, "eps_ttm": 0.52, "pe_ratio": 276.63}],
+            [],
+        )
+        assert crm.status == "PASSED", crm.to_markdown()
+        assert crm.hard_discrepancy_count == 0
+        assert any(
+            c.claim_type == "eps_ttm" and round(c.claimed_value, 2) == 0.52 and c.status == "VERIFIED"
+            for c in crm.checks
+        )
+
+        # Regression guard: "7.3x trailing earnings at $25.55 support" must NOT misread $25.55 as EPS
+        bac = validate_numbers(
+            "BAC key catalyst: Valuation floor check near 7.3x trailing earnings at $25.55 support.",
+            [{"ticker": "BAC", "price": 25.55, "eps_ttm": 3.48, "pe_ratio": 7.34}],
+            [{"ticker": "BAC", "support_level": 25.55}],
+        )
+        assert bac.status == "PASSED", bac.to_markdown()
+        assert bac.hard_discrepancy_count == 0
+        assert any(
+            c.claim_type == "support_level" and round(c.claimed_value, 2) == 25.55 and c.status == "VERIFIED"
+            for c in bac.checks
+        )
+        assert not any(c.claim_type == "eps_ttm" for c in bac.checks)
+
+    def test_wave9a_support_stop_risk_anchor_and_delta_phrasings_clean(self):
+        """All Wave 3/6/7/8 general Risk/Supply/Momentum support, stop, risk-anchor,
+        comitative BB offset, predicate support delta, and coordinated breakdown phrasings pass."""
+        analysis = (
+            "MSFT at $411.17: Weak relative strength drags MSFT back to $387.56.\n"
+            "META at $390.10: Monitor whether META holds $364.89 on pullbacks.\n"
+            "LMT at $397.35 sits on $397.35 support—leaving zero immediate technical cushion before $364.66 (-8.2% lower).\n"
+            "LMT2 at $600.62: With spot $17.58 above the upper Bollinger Band ($583.04), drawdown asymmetry is unfavorable.\n"
+            "0883.HK at HK$16.07: keep risk anchored to HK$14.37 after doubling off HK$8.27.\n"
+            "2318.HK at HK$43.90: Cut size and anchor risk at HK$40.86.\n"
+            "0016.HK at HK$68.04: a close below HK$64.51 opens air down to HK$58.97 with HK$5.83 of air down to HK$62.21 support.\n"
+            "9999.HK at HK$157.37: Avoid chasing RSI 82.3; look for entries consolidating near HK$146.49.\n"
+            "0002.HK at HK$52.28: Drawdown back to HK$48.91 if yield relief fades.\n"
+            "0027.HK at HK$48.74: Pullback to HK$45.96 SMA50 or HK$44.40 in volatile tape.\n"
+            "HD at $299.22: Long-term trend breaks decisively beneath SMA50 and $280.\n"
+            "2020.HK at HK$82.24: Favorable risk-reward with tight HK$77.95 invalidation; anchor risk cleanly at HK$77.95.\n"
+            "2628.HK at HK$9.69: limits severe downside beyond HK$10.54; HK$8.75 support sits HK$0.94 below.\n"
+            "0386.HK at HK$2.72: Tighten risk discipline at HK$2.57 rather than chasing extended highs.\n"
+            "0003.HK at HK$7.38: wait for either a weak bounce into HK$8.35 or a break below HK$7.38.\n"
+            "ASSET_01 at $405.3682: thin $4.69 margin above $400.68 support; "
+            "solid support cushion at SMA50 ($430.5953) and $400.68; defined stop discipline near $400.68.\n"
+        )
+        prices = [
+            {"ticker": "MSFT", "price": 411.17},
+            {"ticker": "META", "price": 390.10},
+            {"ticker": "LMT", "price": 397.35},
+            {"ticker": "LMT2", "price": 600.62},
+            {"ticker": "0883.HK", "price": 16.07, "currency": "HKD"},
+            {"ticker": "2318.HK", "price": 43.90, "currency": "HKD"},
+            {"ticker": "0016.HK", "price": 68.04, "currency": "HKD"},
+            {"ticker": "9999.HK", "price": 157.37, "currency": "HKD"},
+            {"ticker": "0002.HK", "price": 52.28, "currency": "HKD"},
+            {"ticker": "0027.HK", "price": 48.74, "currency": "HKD"},
+            {"ticker": "HD", "price": 299.22},
+            {"ticker": "2020.HK", "price": 82.24, "currency": "HKD"},
+            {"ticker": "2628.HK", "price": 9.69, "currency": "HKD"},
+            {"ticker": "0386.HK", "price": 2.72, "currency": "HKD"},
+            {"ticker": "0003.HK", "price": 7.38, "currency": "HKD"},
+            {"ticker": "ASSET_01", "price": 405.3682, "currency": "CCY"},
+        ]
+        technicals = [
+            {"ticker": "LMT", "support_level": 397.35},
+            {"ticker": "LMT2", "bb_upper": 583.04},
+            {"ticker": "0016.HK", "support_level": 62.21},
+            {"ticker": "0027.HK", "sma_50": 45.96},
+            {"ticker": "2628.HK", "support_level": 8.75},
+            {"ticker": "ASSET_01", "sma_50": 430.5953, "support_level": 400.68},
+        ]
+        res = validate_numbers(analysis, prices, technicals)
+        assert res.status == "PASSED", res.to_markdown()
+        assert res.hard_discrepancy_count == 0
+        assert res.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in res.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("LMT2", "bb_upper", 583.04) in verified
+        assert ("0027.HK", "sma_50", 45.96) in verified
+        assert ("2628.HK", "support_level", 8.75) in verified
+        assert ("ASSET_01", "support_level", 400.68) in verified
+
+    @pytest.mark.parametrize(
+        "label,analysis,prices,technicals,expected_type",
+        [
+            # --- Adversarial fabricated 1M / 1-month returns (match NEITHER 1m NOR 20d) ---
+            (
+                "fabricated_pre_1m_matches_neither_1m_nor_20d",
+                "ABBV spot is $126.51 (1W +3.15%, 1M +24.50% 20d).",
+                [{"ticker": "ABBV", "price": 126.51, "change_1w_pct": 3.15, "change_1m_pct": 11.41}],
+                [{"ticker": "ABBV", "change_20d_pct": 9.98}],
+                "change_1m_pct",
+            ),
+            (
+                "fabricated_post_1m_matches_neither_1m_nor_20d",
+                "CRM trades at $143.85 (-28.5% 1M) below SMA50.",
+                [{"ticker": "CRM", "price": 143.85, "change_1m_pct": -18.33}],
+                [{"ticker": "CRM", "change_20d_pct": -15.47}],
+                "change_1m_pct",
+            ),
+            (
+                "fabricated_1m_wrong_sign_against_20d",
+                "CRM trades at $143.85 (+15.47% 1M).",
+                [{"ticker": "CRM", "price": 143.85, "change_1m_pct": -18.33}],
+                [{"ticker": "CRM", "change_20d_pct": -15.47}],
+                "change_1m_pct",
+            ),
+            (
+                "fabricated_1_month_return_against_return_20d_only",
+                "NVDA posted a 1-month return of +32.0%.",
+                [{"ticker": "NVDA", "price": 130.0}],
+                [{"ticker": "NVDA", "return_20d": 8.5}],
+                "change_1m_pct",
+            ),
+            (
+                "fabricated_unsigned_1m_drop_wrong_magnitude",
+                "2020.HK trades at HK$92.56 after its 42.00% 1-month drop.",
+                [{"ticker": "2020.HK", "price": 92.56, "change_1m_pct": -15.92, "currency": "HKD"}],
+                [{"ticker": "2020.HK", "change_20d_pct": -16.94}],
+                "change_1m_pct",
+            ),
+            (
+                "fabricated_1m_inside_stock_parens_followed_by_lags_spy",
+                "NVDA (1W +2.0%, 1M +45.0%) lags SPY.",
+                [{"ticker": "NVDA", "price": 130.0, "change_1w_pct": 2.0, "change_1m_pct": 4.5}],
+                [{"ticker": "NVDA", "change_20d_pct": 4.1}],
+                "change_1m_pct",
+            ),
+            (
+                "fabricated_1m_before_while_rs_clause",
+                "NVDA is up +45.0% 1M while RS vs SPY is +2.0%.",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": 4.5}],
+                [{"ticker": "NVDA", "change_20d_pct": 4.1}],
+                "change_1m_pct",
+            ),
+            (
+                "fabricated_1m_after_rs_and_new_stock_clause",
+                "NVDA shows strong RS and NVDA posted +45.0% 1M.",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": 4.5}],
+                [{"ticker": "NVDA", "change_20d_pct": 4.1}],
+                "change_1m_pct",
+            ),
+            (
+                "fabricated_1m_after_upside_realized_clause",
+                "NVDA has upside after +45.0% 1M.",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": 4.5}],
+                [{"ticker": "NVDA", "change_20d_pct": 4.1}],
+                "change_1m_pct",
+            ),
+            # --- P1-B audit-gate adversarial 1M repros (outperform/peers/bare RS+and) ---
+            (
+                "p1b_outperformed_expectations_paren_1m",
+                "NVDA outperformed expectations (1M +45.00%).",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": -12.40}],
+                [{"ticker": "NVDA", "change_20d_pct": -15.92}],
+                "change_1m_pct",
+            ),
+            (
+                "p1b_outperformed_consensus_with_1m",
+                "NVDA outperformed consensus with 1M +45.00%.",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": -12.40}],
+                [{"ticker": "NVDA", "change_20d_pct": -15.92}],
+                "change_1m_pct",
+            ),
+            (
+                "p1b_leads_peers_with_1m",
+                "NVDA leads peers with 1M +45.00%.",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": -12.40}],
+                [{"ticker": "NVDA", "change_20d_pct": -15.92}],
+                "change_1m_pct",
+            ),
+            (
+                "p1b_lags_peers_despite_1m",
+                "NVDA lags peers despite 1M +45.00%.",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": -12.40}],
+                [{"ticker": "NVDA", "change_20d_pct": -15.92}],
+                "change_1m_pct",
+            ),
+            (
+                "p1b_bare_outperformed_paren_1m",
+                "NVDA outperformed (1M +45.00%).",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": -12.40}],
+                [{"ticker": "NVDA", "change_20d_pct": -15.92}],
+                "change_1m_pct",
+            ),
+            (
+                "p1b_bare_underperformed_paren_1m",
+                "NVDA underperformed (1M +45.00%).",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": -12.40}],
+                [{"ticker": "NVDA", "change_20d_pct": -15.92}],
+                "change_1m_pct",
+            ),
+            (
+                "p1b_strong_rs_and_bare_post_1m",
+                "NVDA has strong RS and +45.00% 1M.",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": -12.40}],
+                [{"ticker": "NVDA", "change_20d_pct": -15.92}],
+                "change_1m_pct",
+            ),
+            (
+                "p1b_strong_rs_and_pre_1m",
+                "NVDA has strong RS and 1M +45.00%.",
+                [{"ticker": "NVDA", "price": 130.0, "change_1m_pct": -12.40}],
+                [{"ticker": "NVDA", "change_20d_pct": -15.92}],
+                "change_1m_pct",
+            ),
+            # --- Adversarial fabricated trailing earnings / halved TTM EPS ---
+            (
+                "fabricated_trailing_earnings_eps",
+                "CRM looks expensive when trailing earnings are $4.50 and P/E is 276.6x.",
+                [{"ticker": "CRM", "price": 143.85, "eps_ttm": 0.52}],
+                [],
+                "eps_ttm",
+            ),
+            (
+                "fabricated_ttm_eps_halved_to",
+                "CRM TTM EPS halved to $3.25 in the latest 10-Q.",
+                [{"ticker": "CRM", "price": 143.85, "eps_ttm": 0.52}],
+                [],
+                "eps_ttm",
+            ),
+            # --- Adversarial fabricated spot prices adjacent to Wave 9A phrasings ---
+            (
+                "fabricated_spot_with_spot_at_above_bb",
+                "With spot at $750.00 above the upper Bollinger Band ($583.04), LMT looks stretched.",
+                [{"ticker": "LMT", "price": 600.62}],
+                [{"ticker": "LMT", "bb_upper": 583.04}],
+                "price",
+            ),
+            (
+                "fabricated_spot_with_high_risk_at_price",
+                "0883.HK carries high risk at HK$28.00 after doubling off HK$8.27.",
+                [{"ticker": "0883.HK", "price": 16.07, "currency": "HKD"}],
+                [],
+                "price",
+            ),
+            (
+                "fabricated_spot_consolidating_near_without_entries",
+                "9999.HK is consolidating near HK$220.00 on light volume.",
+                [{"ticker": "9999.HK", "price": 157.37, "currency": "HKD"}],
+                [],
+                "price",
+            ),
+            (
+                "fabricated_spot_holds_without_whether",
+                "META holds $520.00 on pullbacks.",
+                [{"ticker": "META", "price": 390.10}],
+                [],
+                "price",
+            ),
+            (
+                "fabricated_spot_before_resistance_sits_at",
+                "NVDA $500.00 resistance sits at $242.06.",
+                [{"ticker": "NVDA", "price": 190.00}],
+                [{"ticker": "NVDA", "resistance_level": 242.06}],
+                "price",
+            ),
+            (
+                "fabricated_spot_before_resistance_sits_higher_at",
+                "NVDA $500.00 resistance sits $10.00 higher at $242.06.",
+                [{"ticker": "NVDA", "price": 190.00}],
+                [{"ticker": "NVDA", "resistance_level": 242.06}],
+                "price",
+            ),
+            (
+                "fabricated_spot_after_beneath_sma50_and_trades_at",
+                "HD breaks beneath SMA50 and trades at $420.00.",
+                [{"ticker": "HD", "price": 299.22}],
+                [{"ticker": "HD", "sma_50": 289.36}],
+                "price",
+            ),
+            (
+                "fabricated_spot_with_bb_parenthetical_shorthand",
+                "NFLX trades at $85.00 with BB position 0.86 (upper $31.22).",
+                [{"ticker": "NFLX", "price": 29.57}],
+                [{"ticker": "NFLX", "bb_upper": 31.22}],
+                "price",
+            ),
+            (
+                "fabricated_spot_is_back_to",
+                "MSFT is back to $550.00 today.",
+                [{"ticker": "MSFT", "price": 411.17}],
+                [],
+                "price",
+            ),
+        ],
+    )
+    def test_wave9a_adversarial_probes_100pct_hard_flagged(
+        self, label, analysis, prices, technicals, expected_type
+    ):
+        """100% of adversarial fabricated 1M/1-month returns, fabricated trailing/TTM EPS,
+        and fabricated spot prices adjacent to Wave 9A phrasings MUST hard-fail."""
+        res = validate_numbers(analysis, prices, technicals)
+        assert res.status == "FAILED", f"{label}: got {res.status}, checks={res.checks}"
+        assert res.hard_discrepancy_count >= 1, f"{label}: hard={res.hard_discrepancy_count}, checks={res.checks}"
+        assert any(
+            c.status == "DISCREPANCY" and c.claim_type == expected_type and c.is_hard_error
+            for c in res.checks
+        ), f"{label}: missing hard {expected_type} discrepancy in {res.checks}"
+
+    @pytest.mark.parametrize(
+        "label,analysis",
+        [
+            ("rs_and_gross_margin", "NVDA shows strong RS and 95.0% gross margin."),
+            ("rs_paren_gross_margin", "NVDA shows positive RS (95.0% gross margin)."),
+            ("outperforms_peers_gross_margin", "NVDA outperforms peers with 95.0% gross margin."),
+            ("underperformed_peers_gross_margin", "NVDA underperformed peers despite 95.0% gross margin."),
+            ("leads_peers_operating_margin", "NVDA leads peers with 95.0% operating margin."),
+            ("lags_peers_net_margin", "NVDA lags peers with 95.0% net margin."),
+            ("outperformance_stems_gross_margin", "NVDA's outperformance stems from 95.0% gross margin."),
+        ],
+    )
+    def test_p1a_fabricated_margins_adjacent_to_rs_or_peers_still_flagged(self, label, analysis):
+        """P1-A regression guard: RS / peer outperformance phrasing must NEVER suppress
+        generic percentage margin claims (gross/operating/net/fcf margin)."""
+        prices = [
+            {
+                "ticker": "NVDA",
+                "price": 130.0,
+                "gross_margin": 0.75,
+                "operating_margin": 0.62,
+                "profit_margin": 0.55,
+            }
+        ]
+        res = validate_numbers(analysis, prices, [])
+        assert res.discrepancy_count >= 1, f"{label}: got {res.status}, checks={res.checks}"
+        assert any(
+            c.claim_type == "margin" and c.status == "DISCREPANCY" and round(c.claimed_value, 1) == 95.0
+            for c in res.checks
+        ), f"{label}: missing margin discrepancy in {res.checks}"
+
+
+
+
 
 
 

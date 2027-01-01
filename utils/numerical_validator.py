@@ -21,6 +21,7 @@ This is DETERMINISTIC — no LLM involved. Numbers either match or they don't.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from config.settings import NUMERICAL_TOLERANCE_PCT
@@ -290,7 +291,7 @@ _PATTERNS = [
             r'|FY\s*20\d{2}E?|20\d{2}E?|quarter|period'
         r'))?'
         r'(?:'
-            r'\s*(?:of|:|is(?:\s+at)?|was(?:\s+at)?|were|at|=|to)\s*(?:[\*_`]+)?'
+            r'\s*(?:of|:|is(?:\s+at)?|are(?:\s+at)?|was(?:\s+at)?|were(?:\s+at)?|at|=|to)\s*(?:[\*_`]+)?'
             r'|\s+(?:reached|reaching|hit|hitting|printed|printing|reported|reporting|posted|posting)\s*(?:[\*_`]+)?'
             r'|\s+(?:down|up|back|lower|higher|climbed|climbing|jumped|jumping|leaped|leaping|rose|rising|fell|falling|'
             r'dropped|dropping|slipped|slipping|slid|sliding|sank|sinking|dipped|dipping|plunged|plunging|'
@@ -298,6 +299,8 @@ _PATTERNS = [
             r'grew|growing|expanded|expanding|compressed|compressing|eased|easing|'
             r'contracted|contracting|rebounded|rebounding|recovered|recovering|'
             r'improved|improving|surged|surging|settled|settling|'
+            r'halved|halving|doubled|doubling|tripled|tripling|cut|slashed|'
+            r'shrank|shrinking|collapsed|collapsing|tumbled|tumbling|soared|soaring|'
             r'stood|stands|sits|came\s+in)\s+(?:to|at)\s*(?:[\*_`]+)?'
             r'|\s*\(\s*(?:[\*_`]+)?'
             r'|\s+(?:[\*_`]+)?'
@@ -305,6 +308,18 @@ _PATTERNS = [
         r'([-+]?(?:(?:HK|US)?\$|(?:CNY|RMB|HKD|USD|EUR|GBP|JPY)\s+)[-+]?\d{1,4}(?:\.\d{1,3})?|[-+]?\d{1,4}\.\d{1,3})'
         r'(?!\d|\.\d|%|x\b|\s*(?:[BTMKbtmk]\b|billion\b|trillion\b|million\b|thousand\b))'
         r'(?:\s*/\s*sh(?:are)?\b(?:\s+(?:diluted|basic))?|\s+per\s+(?:(?:diluted|basic|common)\s+)?share(?:\s*[-–—]\s*(?:diluted|basic))?\b)?',
+        "eps_ttm",
+    ),
+    # Explicit "trailing earnings are $0.52" / "TTM earnings of $4.90" (never matching
+    # P/E multiples like "7.3x trailing earnings at $25.55 support" or $B/$M net income).
+    (
+        r'(?<!x\s)\b(?:TTM|trailing(?:\s+12[- ]month)?|LTM)\s+'
+        r'(?:(?:diluted|basic|GAAP|non-GAAP|adjusted|reported)\s+)?earnings\b'
+        r'(?:[\*_`]+)?'
+        r'\s*(?:of|:|is|are|was|were|=)\s*(?:[\*_`]+)?'
+        r'([-+]?(?:(?:HK|US)?\$|(?:CNY|RMB|HKD|USD|EUR|GBP|JPY)\s+)[-+]?\d{1,4}(?:\.\d{1,3})?)'
+        r'(?!\d|\.\d|%|x\b|\s*(?:[BTMKbtmk]\b|billion\b|trillion\b|million\b|thousand\b|support\b|resistance\b|sma\b|level\b))'
+        r'(?:\s*/\s*sh(?:are)?\b|\s+per\s+(?:(?:diluted|basic|common)\s+)?share\b)?',
         "eps_ttm",
     ),
     # Per-share shorthand ("$4.44/sh", "$1.43/share", "$2.48/share diluted",
@@ -332,11 +347,20 @@ _PATTERNS = [
     # Historical/base-rate typical weekly move — check BEFORE past-1W return
     (r'\b(?:typical|average|avg|median|normal|historical|expected)\s+(?:weekly|1-week|one.week)\s+(?:move|swing|range|change|return)\s*(?:of|:|is|at|=)?\s*([+-]?\d{1,3}\.\d{1,2})%', "typical_weekly_move"),
     # 1W: +5.2% or weekly change patterns
-    (r'\b(?:1W|1w|week(?:ly)?|past\s+week)\s*[:=]?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1w_pct"),
+    (r'\b(?:1W|1w|1-week|one-week|week(?:ly)?|past\s+week)\s*[:=]?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1w_pct"),
     (r'\b(?:weekly|1-week|one.week)\s+(?:change|return|move|gain|loss)\s*(?:of|:)?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1w_pct"),
-    # 1M: +5.2% or monthly change patterns
-    (r'\b(?:1M|1m|month(?:ly)?|past\s+month)\s*[:=]?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1m_pct"),
+    # 1M: +5.2% or monthly change patterns (both pre-positional "1M +5.2%", "1-month: -12.4%"
+    # and post-positional "-12.4% 1M", "-12.4% 1-month" when not relative-strength / vol / forecast)
+    (r'\b(?:1M|1m|1-month|one-month|month(?:ly)?|past\s+month)\s*[:=]?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1m_pct"),
     (r'\b(?:monthly|1-month|one.month)\s+(?:change|return|move|gain|loss)\s*(?:of|:)?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1m_pct"),
+    (
+        r'(?<![A-Za-z0-9])([+-]?\d{1,3}\.\d{1,2})%\s*'
+        r'(?:1M|1m|1-month|one-month)\b'
+        r'(?!\s*(?:rs\b|relative[\s-]+(?:strength|weakness|resilience|lag|lead|return|performance|outperformance|underperformance|momentum)|'
+        r'excess\b|lag\b|lead\b|outperform|underperform|vs\.?\b|versus\b|'
+        r'vol\b|volatility|implied|expected|target|forecast|projected|forward|upside|downside|range))',
+        "change_1m_pct_post",
+    ),
     # P/E ratio patterns — match "328.4x P/E" BEFORE "P/E at X", and forbid trailing '%'
     # so "328.4x P/E at 5.10% yields" captures 328.4x instead of 5.10%.
     (r'\b(\d{1,4}(?:\.\d{1,2})?)x\s*forward\s+(?:P/E|PE(?:\s+(?:ratio|multiple))?)\b', "forward_pe"),
@@ -745,6 +769,13 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                 # while competitor/benchmark/macro clauses are never attributed to solo_ticker.
                 clause = _local_clause(line, match.start(), match.end())
                 subclause = _clip_to_subclause(line, match.start(), match.end(), left_pad=65, right_pad=45)
+                # Keep an in-parentheses return claim from leaking past its closing ')'
+                # into an unrelated benchmark verb ("NVDA (1W +2.0%, 1M +45.0%) lags SPY").
+                if base_claim_type in ("change_1w_pct", "change_1m_pct", "change_1m_pct_post"):
+                    _pbounds = _enclosing_parens_bounds(line, match.start(), match.end())
+                    if _pbounds is not None:
+                        _p_open, _p_close = _pbounds
+                        subclause = line[max(_p_open, match.start() - 65):min(_p_close + 1, match.end() + 45)]
                 local_ticker = _find_local_ticker(line, match.start(), match.end(), known_tickers)
                 if local_ticker is None:
                     if _mentions_untracked_company_or_ticker(clause, known_tickers):
@@ -752,8 +783,13 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                     if _mentions_benchmark_or_macro(subclause, known_tickers):
                         continue
                     if (
-                        base_claim_type in ("change_1w_pct", "change_1m_pct", "percent")
+                        base_claim_type in ("change_1w_pct", "change_1m_pct", "change_1m_pct_post", "percent")
                         and _mentions_benchmark_or_macro(clause, known_tickers)
+                    ):
+                        continue
+                    if (
+                        base_claim_type in ("change_1w_pct", "change_1m_pct", "change_1m_pct_post")
+                        and _is_relative_strength_or_non_spot_return(line, match.start(), match.end(), known_tickers)
                     ):
                         continue
                     claim_ticker = default_line_ticker
@@ -765,13 +801,31 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                         ):
                             continue
                     elif (
-                        base_claim_type in ("change_1w_pct", "change_1m_pct", "percent")
+                        base_claim_type in ("change_1w_pct", "change_1m_pct", "change_1m_pct_post", "percent")
                         and _mentions_benchmark_or_macro(subclause, known_tickers)
+                    ):
+                        continue
+                    if (
+                        base_claim_type in ("change_1w_pct", "change_1m_pct", "change_1m_pct_post")
+                        and _is_relative_strength_or_non_spot_return(line, match.start(), match.end(), known_tickers)
                     ):
                         continue
                     claim_ticker = local_ticker
 
                 claim_type = base_claim_type
+                if claim_type == "change_1m_pct_post":
+                    claim_type = "change_1m_pct"
+                    # Unsigned "15.92% 1-month drop/decline/slide/selloff" carries a negative sign.
+                    raw_num_str = match.group(1).strip()
+                    if not raw_num_str.startswith(("+", "-")) and value > 0:
+                        after_1m = line[match.end():min(len(line), match.end() + 28)]
+                        if re.match(
+                            r'^\s+(?:drop|decline|fall|slide|loss|sell-?off|pullback|drawdown|'
+                            r'retreat|dip|plunge|slump|tumble|correction|contraction|rout|fade|slip)\b',
+                            after_1m,
+                            re.IGNORECASE,
+                        ):
+                            value = -value
 
                 # Adjust for B/T/M suffixes and classify using local context
                 if claim_type in (
@@ -1062,6 +1116,255 @@ def _mentions_benchmark_or_macro(text: str, known_tickers: set[str]) -> bool:
     return _BENCHMARK_MACRO_RE.search(text) is not None
 
 
+_RS_UPPER_TOKEN_RE = re.compile(r'\bRS\b')
+
+# Strictly unambiguous relative-strength / excess-return nouns (NEVER bare
+# "outperformed", "underperformed", "leads peers", or "lags peers" without spread syntax).
+_RS_RETURN_CUE_RE = re.compile(
+    r"(?:"
+    r"\brelative[\s-]+(?:strength|weakness|resilience|lag|lead|return|performance|outperformance|underperformance|momentum)\b"
+    r"|\bexcess\s+(?:return|performance|gain|loss)\b"
+    r"|\b(?:positive|negative|strong|weak|solid|defensive|constructive|improving|deteriorating|"
+    r"persistent|sustained|broad|peer|sector|index|benchmark|1w|1m|3m|5d|10d|20d|21d|63d)\s+rs\b"
+    r"|\brs\s*(?:\(|:|[-+]?\d|vs\.?\b|versus\b|lag\b|lead\b|spread\b|drag\b|tailwind\b|headwind\b)"
+    r")",
+    re.IGNORECASE,
+)
+
+# Relative-performance verbs introducing a spread ONLY when anchored to an explicit
+# benchmark/index ("lags BENCH_01 (...)", "lagged SPY across every lookback: ...",
+# "outperform a plunging ^HSI by +2.36% 1W and +2.01% 1M") or direct numeric lag ("lagged -3.71% 1W").
+_RS_BENCH_TARGET_PAT = (
+    r"(?:(?:the|a|an|plunging|rallying|falling|rising|weak|strong|broader|broad)\s+){0,3}"
+    r"(?:benchmark|index|market|spy|qqq|iwm|hsi|hscei|hstech|spx|s&p\s*500|hang\s+seng|"
+    r"\^[a-z0-9._-]+|bench_\d+|sector_etf)\b"
+)
+
+_RS_PAREN_HEAD_BENCH_VERB_RE = re.compile(
+    r"(?:"
+    r"\b(?:lags?|lagged|lagging|trails?|trailed|trailing|leads?|led|leading|"
+    r"beats?|beating|outperform(?:s|ed|ing)?|underperform(?:s|ed|ing)?)\s+"
+    + _RS_BENCH_TARGET_PAT
+    + r"|\b(?:lags?|lagged|lagging|trails?|trailed|trailing)\s+[+-]?\d+(?:\.\d+)?%"
+    r")",
+    re.IGNORECASE,
+)
+
+_RS_LEFT_SPREAD_VERB_RE = re.compile(
+    r"(?:"
+    # "outperform(ed) <X> by +2.36% 1W and +2.01% 1M" / "lagging SPY by -5.1% 1M"
+    r"\b(?:outperform(?:s|ed|ing)?|underperform(?:s|ed|ing)?|"
+    r"lags?|lagged|lagging|trails?|trailed|trailing|leads?|led|leading|beats?|beating)\b"
+    r"[^.;,]*?\bby\s*(?:[+-]?\d+(?:\.\d+)?%\s*(?:\(?\s*(?:1w|5d|10d|20d|1-week|1-month|1m|3m|63d)\s*\)?)?\s*(?:,\s*(?:and\s+)?|\s+and\s+)?)?$"
+    # "MSFT lagged SPY across every lookback: -0.75% 1W, -5.1% 1M"
+    r"|\b(?:lags?|lagged|lagging|trails?|trailed|trailing|leads?|led|leading|"
+    r"outperform(?:s|ed|ing)?|underperform(?:s|ed|ing)?)\s+"
+    + _RS_BENCH_TARGET_PAT
+    + r"[^.;:]*:\s*(?:[+-]?\d+(?:\.\d+)?%\s*(?:\(?\s*(?:1w|5d|10d|20d|1-week|1-month|1m|3m|63d)\s*\)?)?\s*(?:,\s*(?:and\s+)?|\s+and\s+)?)?$"
+    # "0005.HK lagged -3.71% 1W"
+    r"|\b(?:lags?|lagged|lagging|trails?|trailed|trailing)\s+$"
+    r")",
+    re.IGNORECASE,
+)
+
+_RS_PRIOR_PCT_BEFORE_AND_RE = re.compile(
+    r'[+-]?\d+(?:\.\d+)?%\s*(?:\(?\s*(?:1w|5d|10d|20d|1-week|1-month|1m|3m|63d)\s*\)?)?\s*,?\s*$',
+    re.IGNORECASE,
+)
+
+_RS_COORD_SIBLING_RE = re.compile(
+    r'^(?:,\s*(?:and\s+)?|\s+and\s+|\s*/\s*)[+-]?\d+(?:\.\d+)?%\s*'
+    r'(?:3m|1m|1w|63d|20d|21d|10d|5d|3-month|1-month|1-week)\b',
+    re.IGNORECASE,
+)
+
+_FORWARD_RETURN_CUE_RE = re.compile(
+    r"\b(?:expected|implied|forecast|projected|target(?:ed)?|estimated|est\.?|forward|hypothetical)\s+"
+    r"(?:[a-z0-9-]+\s+){0,2}$",
+    re.IGNORECASE,
+)
+
+
+def _has_rs_cue(text: str) -> bool:
+    return _RS_UPPER_TOKEN_RE.search(text) is not None or _RS_RETURN_CUE_RE.search(text) is not None
+
+
+def _enclosing_parens_bounds(line: str, start: int, end: int) -> tuple[int, int] | None:
+    """Return ``(open_idx, close_idx)`` of the innermost parentheses enclosing ``[start, end)``."""
+    depth = 0
+    open_idx = -1
+    for i in range(start - 1, -1, -1):
+        ch = line[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            if depth == 0:
+                open_idx = i
+                break
+            depth -= 1
+    if open_idx == -1:
+        return None
+    depth = 0
+    close_idx = -1
+    for i in range(end, len(line)):
+        ch = line[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                close_idx = i
+                break
+            depth -= 1
+    if close_idx == -1:
+        return None
+    return open_idx, close_idx
+
+
+def _is_relative_strength_or_non_spot_return(
+    line: str,
+    start: int,
+    end: int,
+    known_tickers: set[str],
+) -> bool:
+    """True when a 1W/1M return percentage refers to benchmark relative strength (RS),
+    a benchmark/macro series inside the same parenthetical, or a forward/hypothetical return
+    rather than the stock's own realized trailing return."""
+    # 1. Enclosing parenthetical: e.g.
+    #    "strong defensive relative strength (1W +4.43%, 1M +5.2%, 3M +7.44% vs BENCH_01)"
+    #    "ASSET_01 badly lags BENCH_01 (1W -3.13%, 1M -2.72%, 3M -7.94%)"
+    #    "Persistent negative RS (1M -3.22%, 3M -5.13%)"
+    #    "RS shines (+0.41% 5d, +5.01% 1M, +13.67% 3M)"
+    #    "relative-strength leader (+3.94% 1W, +8.74% 1M, +15.57% 3M)"
+    #    Contrast: "NVDA outperformed expectations (1M +45.00%)" and
+    #    "NVDA outperformed (1M +45.00%)" are NOT RS parentheticals and stay hard-flagged!
+    bounds = _enclosing_parens_bounds(line, start, end)
+    if bounds is not None:
+        open_idx, close_idx = bounds
+        paren_inner = line[open_idx:close_idx + 1]
+        if (
+            _mentions_benchmark_or_macro(paren_inner, known_tickers)
+            or _has_rs_cue(paren_inner)
+        ):
+            return True
+        paren_head = line[max(0, open_idx - 75):open_idx]
+        for sep in (". ", "; ", ", ", " while ", " whereas ", " but ", " though ", " although ", " — ", " - "):
+            pos = paren_head.lower().rfind(sep)
+            if pos != -1:
+                paren_head = paren_head[pos + len(sep):]
+        if (
+            _mentions_benchmark_or_macro(paren_head, known_tickers)
+            or _has_rs_cue(paren_head)
+            or _RS_PAREN_HEAD_BENCH_VERB_RE.search(paren_head) is not None
+        ):
+            return True
+
+    # 2. Immediate non-parenthesized left/right context (strictly clipped at parens,
+    #    contrast/with/despite prepositions, and clause boundaries so "NVDA is up 1M +50.0%
+    #    while RS vs SPY is +2.0%", "NVDA leads peers with 1M +45.00%", "NVDA lags peers
+    #    despite 1M +45.00%", and "NVDA has strong RS and +45.00% 1M" still hard-flag!).
+    left_raw = line[max(0, start - 90):start]
+    # Strip closed parentheticals on the left so "outperform a plunging ^HSI (-6.57% 5d) by +2.36% 1W and "
+    # stays intact without letting "(1W +2.0%, 1M +50.0%)" cross an unclosed paren.
+    left_ctx = re.sub(r'\([^()]*\)', ' ', left_raw)
+    for sep in (". ", "; ", " while ", " whereas ", " but ", " though ", " although ", " despite ", " with ", " — "):
+        pos = left_ctx.lower().rfind(sep)
+        if pos != -1:
+            left_ctx = left_ctx[pos + len(sep):]
+
+    # On " and ", only keep a preceding RS cue when this return is a bare coordinated
+    # continuation directly after a prior % return (e.g. "by +2.36% 1W and +2.01% 1M"),
+    # NEVER for "NVDA has strong RS and +45.00% 1M" or "NVDA shows strong RS and NVDA posted +45.00% 1M".
+    effective_left = left_ctx
+    and_idx = effective_left.lower().rfind(" and ")
+    if and_idx != -1:
+        before_and_left = effective_left[:and_idx]
+        after_and_left = effective_left[and_idx + 5:]
+        is_coord_pct_cont = (
+            not after_and_left.strip()
+            and _RS_PRIOR_PCT_BEFORE_AND_RE.search(before_and_left) is not None
+        )
+        if not is_coord_pct_cont:
+            effective_left = after_and_left
+
+    if _RS_LEFT_SPREAD_VERB_RE.search(effective_left) is not None:
+        return True
+
+    if _has_rs_cue(effective_left):
+        last_comma = effective_left.rfind(", ")
+        if (
+            last_comma == -1
+            or _has_rs_cue(effective_left[last_comma:])
+            or re.search(
+                r'(?:\bby|\bat|\bto|:)\s+[+-]?\d+(?:\.\d+)?%\s*(?:\(?\s*(?:1w|5d|1-week)\s*\)?)?\s*,\s*$',
+                effective_left[:last_comma + 2],
+                re.IGNORECASE,
+            )
+        ):
+            return True
+
+    # Right context: skip past coordinated sibling return horizons like
+    # ", and +16.53% 3M RS vs ^HSI" or "/ -24.24% 3M lag" without crossing into
+    # unrelated comma/conjunction clauses like ", and SPY rose +2.0%".
+    right_tail = line[end:min(len(line), end + 85)]
+    coord_tail = right_tail
+    consumed = 0
+    while True:
+        sib_m = _RS_COORD_SIBLING_RE.match(coord_tail)
+        if sib_m is None:
+            break
+        consumed += sib_m.end()
+        coord_tail = coord_tail[sib_m.end():]
+    if consumed > 0:
+        # Check the label immediately following the coordinated horizon list
+        after_coord = coord_tail
+        for sep in (". ", "; ", ", ", ")", " while ", " whereas ", " but ", " though ", " although ", " — "):
+            pos = after_coord.lower().find(sep)
+            if pos != -1:
+                after_coord = after_coord[:pos]
+        if (
+            _has_rs_cue(after_coord)
+            or _mentions_benchmark_or_macro(after_coord, known_tickers)
+            or re.match(
+                r'^\s*(?:rs\b|lag\b|lead\b|excess\b|relative[\s-]+|vs\.?\b|versus\b|outperformance\b|underperformance\b)',
+                after_coord,
+                re.IGNORECASE,
+            )
+        ):
+            return True
+
+    right_ctx = right_tail[:50]
+    for sep in (". ", "; ", ", ", ")", " while ", " whereas ", " but ", " though ", " although ", " — "):
+        pos = right_ctx.lower().find(sep)
+        if pos != -1:
+            right_ctx = right_ctx[:pos]
+    if (
+        _has_rs_cue(right_ctx)
+        or _mentions_benchmark_or_macro(right_ctx, known_tickers)
+    ):
+        and_pos = right_ctx.lower().find(" and ")
+        if and_pos == -1:
+            return True
+        before_and = right_ctx[:and_pos]
+        after_and = right_ctx[and_pos + 5:]
+        if (
+            _has_rs_cue(before_and)
+            or _mentions_benchmark_or_macro(before_and, known_tickers)
+            or re.match(r'^\s*[+-]?\d+(?:\.\d+)?%\s*(?:3m|1m|1w|63d|20d|5d|3-month|1-month|1-week)\b', after_and, re.IGNORECASE)
+        ):
+            return True
+
+    # Forward/expected/hypothetical 1M return phrasing (e.g. "expected +5.0% 1-month move")
+    tight_left = left_ctx[-35:]
+    for sep in (", ", " and ", " or ", "(", " after ", " following ", " despite ", " amid ", " given "):
+        pos = tight_left.lower().rfind(sep)
+        if pos != -1:
+            tight_left = tight_left[pos + len(sep):]
+    if _FORWARD_RETURN_CUE_RE.search(tight_left) is not None:
+        return True
+
+    return False
+
+
 def _mentions_untracked_company_or_ticker(line: str, known_tickers: set[str]) -> bool:
     """Avoid assigning another company's numbers to the focus ticker."""
     upper_known = {t.upper() for t in known_tickers}
@@ -1185,17 +1488,22 @@ def company_names_for(ticker: str) -> list[str]:
 _PRICE_LEVEL_CUES = (
     "target", "stop-loss", "stop loss", "stop at", "invalidation", "invalidate",
     "break below", "break above", "break of ", "breach of ", "test of ", "retest of ",
-    "below ", "beneath ", "above ", "under ", "reclaim", "retest",
-    "re-test", "pullback", "dip to", "dips to", "dip near", "dips near",
+    "below ", "beneath ", "above ", "under ", "beyond ", "reclaim", "retest",
+    "re-test", "pullback", "dip to", "dips to", "dip near", "dips near", "dip into", "dips into",
     "buy near", "add near", "accumulate near", "enter near", "entry near", "scale in near",
-    "rally to", "rallies to",
-    "slide to", "slides to", "move toward", "move to ",
-    "bounce to", "bounces to", "bounce back to", "bounce off", "rebound off", "rebounds off",
+    "rally to", "rallies to", "rally into", "rallies into",
+    "slide to", "slides to", "slide into", "move toward", "move to ",
+    "bounce to", "bounces to", "bounce into", "bounces into", "bounce back to",
+    "bounce off", "rebound off", "rebounds off", "rebound into", "rebounds into",
     "snapback to", "melt-up to", "dislocation off",
+    "drawdown to", "drawdown back to", "retreat back to", "retrace to", "retrace back to",
+    "retracement to", "reversion to", "reversion back to",
+    "opens air down to", "opens air to", "opens room down to", "opens room to",
+    "opens downside to", "opens upside to", "air down to",
     "toward ", "towards ", "downside to", "upside to",
     "room to ", "headroom to ", "cushion to ", "buffer to ", "runway to ", "distance to ", "spread to ",
     "gap to ", "cap to ",
-    "drop to", "drops to", "fall to", "falls to", "cut to", "raised to", "implying", "implied",
+    "drop to", "drops to", "drop into", "fall to", "falls to", "cut to", "raised to", "implying", "implied",
     "as low as ", "as high as ",
     "average price", "repurchase", "buyback",
     "versus ", "vs ", "vs. ", "dividend", "asp",
@@ -1279,6 +1587,8 @@ _PRICE_DELTA_AFTER_NOUN_RE = re.compile(
     r'technical|near-term|immediate|remaining|total|extra|additional|thin|tight|'
     r'support|resistance|sma(?:\d+)?|52[\s-]?w(?:eek|k)?|band|bb|bollinger)\s+){0,2}'
     r'(?:cushion|buffer|gap|spread|distance|headroom|room|runway|margin\s+of\s+safety|'
+    r'margin(?=\s+(?:to|above|below|under|over|before|until)\b)|'
+    r'air(?:\s+pocket)?(?=\s+(?:down|up|to|below|above|under|over|before|until|left|remaining)\b)|'
     r'cap(?=\s+(?:to|above|below|under)\b)|'
     r'upside|downside|offset|delta|difference|discount|premium|drop|decline|slide|rally|'
     r'gain|loss|move|swing|pullback|drawdown)\b',
@@ -1492,9 +1802,9 @@ _TECH_PRICE_PATTERNS: list[tuple[str, str]] = [
     (r'(?:200[\s-]?day\s+(?:sma|ma|moving\s+average)|sma(?:\s*\(\s*200\s*\)|[\s_-]?200\b))', "sma_200"),
     (r'(?:50[\s-]?day\s+(?:sma|ma|moving\s+average)|sma(?:\s*\(\s*50\s*\)|[\s_-]?50\b))', "sma_50"),
     (r'(?:20[\s-]?day\s+(?:sma|ma|moving\s+average)|sma(?:\s*\(\s*20\s*\)|[\s_-]?20\b))', "sma_20"),
-    (r'(?:lower\s+bollinger(?:\s+band)?|bollinger\s+lower(?:\s+band)?|\blower\s+bb\b|\bbb[\s_-]?lower\b|\blower\s+band\b)', "bb_lower"),
-    (r'(?:upper\s+bollinger(?:\s+band)?|bollinger\s+upper(?:\s+band)?|\bupper\s+bb\b|\bbb[\s_-]?upper\b|\bupper\s+band\b)', "bb_upper"),
-    (r'(?:middle\s+bollinger(?:\s+band)?|bollinger\s+mid(?:dle)?(?:\s+band)?|\bmiddle\s+bb\b|\bbb[\s_-]?mid(?:dle)?\b)', "bb_middle"),
+    (r'(?:lower\s+bollinger(?:\s+band)?|bollinger\s+lower(?:\s+band)?|\blower\s+bb\b|\bbb[\s_-]?lower\b|\blower\s+band\b|\b(?:bb|bollinger(?:\s+band)?)\s+(?:(?:position|pos|pct|%|reading)\s+)?(?:[-+]?\d+(?:\.\d+)?\s*)?\(\s*lower\b)', "bb_lower"),
+    (r'(?:upper\s+bollinger(?:\s+band)?|bollinger\s+upper(?:\s+band)?|\bupper\s+bb\b|\bbb[\s_-]?upper\b|\bupper\s+band\b|\b(?:bb|bollinger(?:\s+band)?)\s+(?:(?:position|pos|pct|%|reading)\s+)?(?:[-+]?\d+(?:\.\d+)?\s*)?\(\s*upper\b)', "bb_upper"),
+    (r'(?:middle\s+bollinger(?:\s+band)?|bollinger\s+mid(?:dle)?(?:\s+band)?|\bmiddle\s+bb\b|\bbb[\s_-]?mid(?:dle)?\b|\b(?:bb|bollinger(?:\s+band)?)\s+(?:(?:position|pos|pct|%|reading)\s+)?(?:[-+]?\d+(?:\.\d+)?\s*)?\(\s*mid(?:dle)?\b)', "bb_middle"),
     (r'\batr\s*(?:\(\d+\))?', "atr_14"),
     (r'\bsupport\b', "support_level"),
     (r'\bresistance\b', "resistance_level"),
@@ -1559,6 +1869,11 @@ _POST_PRICE_LEVEL_PATTERNS: list[tuple[str, str]] = [
     (r'\btarget\b', "price_level"),
     (r'\bstop[\s-]?loss\b', "price_level"),
     (r'\bstop\b', "price_level"),
+    (r'\binvalidation\b', "price_level"),
+    (r'\bguardrails?\b', "price_level"),
+    (r'\bthresholds?\b', "price_level"),
+    (r'\btriggers?\b', "price_level"),
+    (r'\banchors?\b', "price_level"),
     (r'\bfloor\b', "price_level"),
     (r'\bceiling\b', "price_level"),
     (r'\blevel\b', "price_level"),
@@ -1657,6 +1972,21 @@ _POST_LABEL_BARE_PAREN_DELTA_RE = re.compile(
     r'(?:only\s+|just\s+|roughly\s+|about\s+|approximately\s+|~)?'
     + _PRICE_TOKEN_PAT
     + r'\s*(?:\)|,|/)',
+    re.IGNORECASE,
+)
+
+# Predicate relative offset directly after a bare post-positional level label, e.g.
+# "HK$8.75 support sits HK$0.94 below.", "$410.20 resistance is only $3.68 overhead".
+# Must NOT introduce another level ("higher at $242.06" or "below at $272.60").
+_POST_LABEL_PRED_DELTA_RE = re.compile(
+    r'^\s*(?:[\*_`]+)?(?:\s+(?:level|zone|area|band|line))?'
+    r'\s+(?:is|are|sits|stands|lies|remains)\s+'
+    r'(?:now\s+|still\s+|currently\s+)?'
+    r'(?:only\s+|just\s+|barely\s+|merely\s+|roughly\s+|about\s+|approximately\s+|~)?'
+    + _PRICE_TOKEN_PAT
+    + r'\s*(?:\([^)]*%\s*\)\s*)?'
+    r'(?:below|above|under|over|lower|higher|away|overhead)\b'
+    r'(?!\s+(?:(?:spot|current\s+price)\s+)?(?:(?:at|near|around)\s*~?' + _PRICE_START_PAT + r'|\(\s*~?' + _PRICE_START_PAT + r'))',
     re.IGNORECASE,
 )
 
@@ -1793,20 +2123,21 @@ def _match_post_positional(
                 continue
 
             # Reject if this label actually introduces a FOLLOWING price
-            # (unless it's a bare post-label followed by a parenthetical delta/ATR note)
+            # (unless it's a bare post-label followed by a parenthetical or predicate delta note)
             abs_end = slice_offset + m.end()
             if _INTRODUCES_NEXT_PRICE_RE.match(tail[abs_end:]):
-                is_paren_delta = (
+                is_following_delta = (
                     not is_paren
                     and (
                         _POST_LABEL_PAREN_DELTA_RE.match(tail[abs_end:]) is not None
+                        or _POST_LABEL_PRED_DELTA_RE.match(tail[abs_end:]) is not None
                         or (
                             allow_bare_paren_delta
                             and _POST_LABEL_BARE_PAREN_DELTA_RE.match(tail[abs_end:]) is not None
                         )
                     )
                 )
-                if not is_paren_delta:
+                if not is_following_delta:
                     continue
 
             valid_matches.append((m.start(), m.end(), label))
@@ -1877,6 +2208,26 @@ def _is_price_delta(
         raw_before,
         re.IGNORECASE,
     ) and re.match(r'^\s*(?:above|below|under|over)\s+(?:the\s+)?(?:upper|lower|middle)\s+(?:bollinger|band|bb\b)', tail, re.IGNORECASE):
+        return True
+
+    # Comitative distance clause ("With spot $17.58 above the upper Bollinger Band ($583.04)",
+    # "with price $4.20 below SMA50 ($100.00)") — has NO "at"/"of"/"is"/":"/"=" before the dollar
+    # figure and immediately specifies a relative distance above/below a technical level.
+    if (
+        re.search(r'\bwith\s+(?:the\s+)?(?:spot(?:\s+price)?|price)\s+(?:[\*_`]+)?$', raw_before, re.IGNORECASE)
+        and re.match(
+            r'^\s*(?:\([^)]*%\s*\)\s*)?'
+            r'(?:above|below|under|over|off|from)\s+(?:the\s+|its\s+)?'
+            r'(?:(?:upper|lower|middle)\s+(?:bollinger(?:\s+band)?|band|bb\b)|'
+            r'(?:200|50|20)[\s-]?day\s+(?:sma|ma|moving\s+average)|'
+            r'sma(?:\s*\(\s*(?:200|50|20)\s*\)|[\s_-]?(?:200|50|20)\b)|'
+            r'52[\s-]?w(?:eek|k)?\s+(?:high|low)|'
+            r'(?:(?:immediate|near-term|key|major|primary)\s+)?(?:support|resistance)\b|'
+            + _PRICE_TOKEN_PAT + r')',
+            tail,
+            re.IGNORECASE,
+        )
+    ):
         return True
 
     # 1. Explicit cushion/buffer/gap/spread/move noun directly before or after
@@ -2258,16 +2609,25 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     # Coordinated multi-item support/resistance/invalidation/stop/target lists:
     # e.g. "Support sits firmly below at SMA20 ($164.59), SMA50 ($160.05), and $159.55",
     #      "Support is tightly layered at SMA50 (HK$50.40), SMA20 (HK$50.13), and HK$48.31",
+    #      "solid support cushion at SMA50 ($245.9512) and $235.6068",
     #      "resistance at SMA50 (HK$124.33) and HK$129.58",
     #      "support at $145, $140, and $135", "invalidation at $145 and $138".
     _coord_list_item = (
         r'(?:(?:(?:200|50|20)[\s-]?day\s+)?(?:sma|ma|ema|bb|bollinger)[a-z0-9_-]*\s*\(\s*'
         + _PRICE_TOKEN_PAT + r'\s*\)'
-        r'|' + _PRICE_TOKEN_PAT + r'(?:\s*\([^)]{1,24}\))?)'
+        r'|' + _PRICE_TOKEN_PAT
+        + r'(?:\s*\([^)]{1,24}\)|\s+(?:(?:200|50|20)[\s-]?day\s+(?:sma|ma)|sma\d+|ema\d+|support|resistance|52[\s-]?w(?:eek|k)?\s+(?:high|low)))?)'
+    )
+    _coord_bare_indicator = (
+        r'(?:(?:(?:200|50|20)[\s-]?day\s+)?(?:sma|ma|ema)(?:\s*\(\s*\d+\s*\)|\d+)'
+        r'|52[\s-]?w(?:eek|k)?\s+(?:high|low)'
+        r'|(?:upper|lower|middle)\s+(?:bollinger(?:\s+band)?|band|bb\b)'
+        r'|support|resistance)'
     )
     coord_list_match = re.search(
         r'\b(support|resistance|invalidation|stop(?:-loss|\s+loss)?|target|targets|floor|ceiling)\b'
         r'(?:\s+(?:is|are|sits?|stands?|lies?|holds?|remains?|levels?|zones?|bands?|'
+        r'cushion|buffer|shelves?|anchors?|'
         r'firmly|tightly|cleanly|neatly|layered|stacked|clustered|nested|below|above|'
         r'near|at|of|around|downside|upside|key|major|primary|immediate|near-term|'
         r'secondary|multi-level|tight|clean|clear|well-defined|hard|soft)){0,7}'
@@ -2317,6 +2677,20 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
                 return "resistance_level"
             return "price_level"
 
+    # Secondary Bollinger band inside a multi-band parenthetical, e.g.
+    # "BB position 0.86 (upper $31.22, lower $19.67)"
+    _bb_multi_m = re.search(
+        r'\b(?:bb|bollinger(?:\s+band)?)\b(?:[^.;()]|\.\d){0,25}\([^)]*\b(upper|lower|mid(?:dle)?)\s*(?:at|of|:|=)?\s*~?\s*$',
+        sent_before,
+    )
+    if _bb_multi_m is not None:
+        _band = _bb_multi_m.group(1)
+        if _band == "upper":
+            return "bb_upper"
+        if _band == "lower":
+            return "bb_lower"
+        return "bb_middle"
+
     # Other non-spot levels (targets, stops, buyback avg prices, thresholds, breakouts past X)
     if any(cue in before for cue in _PRICE_LEVEL_CUES):
         return "price_level"
@@ -2331,6 +2705,71 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
         return "price_level"
     if _DIRECT_LEVEL_VERB_BEFORE_RE.search(before):
         return "price_level"
+    # Transitive risk/motion verbs projecting a stock back/down/up to a level
+    # ("drags MSFT back to $387.56", "opens air down to HK$58.97"), without hiding "fell down to $500.00".
+    if re.search(
+        r'\b(?:drag|drags|dragging|pull|pulls|pulling|push|pushes|pushing|'
+        r'send|sends|sending|take|takes|taking|knock|knocks|knocking|'
+        r'drive|drives|driving|press|presses|pressing|open|opens|opening)\s+'
+        r'(?:[a-z0-9._-]+\s+){0,3}(?:back|down|lower|up|higher)\s+to\s+~?\s*$',
+        before,
+    ):
+        return "price_level"
+    # Conditional monitoring thresholds ("Monitor whether META holds $364.89 on pullbacks")
+    if re.search(
+        r'\bwhether\s+(?:[a-z0-9._-]+\s+){0,3}'
+        r'(?:holds?|defends?|sustains?|maintains?|reclaims?|clears?|breaks?|breaches?|loses?|tests?|respects?)\s+'
+        r'(?:the\s+|its\s+)?~?\s*$',
+        before,
+    ):
+        return "price_level"
+    # Next technical shelf/level ("zero immediate technical cushion before $364.66")
+    if re.search(
+        r'\b(?:cushion|buffer|support|floor|resistance|ceiling|barrier|protection|shelf|ledge|anchor|pad|air(?:\s+pocket)?)\s+'
+        r'(?:before|until|till)\s+(?:the\s+|its\s+)?~?\s*$',
+        before,
+    ):
+        return "price_level"
+    # Risk / stop-discipline anchoring ("keep risk anchored to HK$14.37", "anchor risk cleanly at HK$77.95",
+    # "Tighten risk discipline at HK$2.57", "defined stop discipline near $207.0914", "stop near $207.09")
+    if re.search(
+        r'\b(?:'
+            r'(?:anchor|anchors|anchored|anchoring|tighten|tightens|tightening|'
+            r'set|sets|setting|place|places|placing|keep|keeps|keeping|'
+            r'define|defines|defining|enforce|enforces|enforcing|manage|manages|managing)\s+'
+            r'(?:(?:downside|upside|position|core|hard|tight|defined|strict)\s+){0,2}'
+            r'(?:risk|stops?|stop[- ]loss|guardrails?|invalidation)'
+            r'(?:\s+(?:discipline|controls?|management|limits?|anchored|pegged|tied|set|cleanly|firmly|tightly|strictly|closely|conservatively|defensively|prudently)){0,2}'
+            r'|(?:risk|stops?|stop[- ]loss|downside|invalidation)\s+'
+            r'(?:discipline|controls?|guardrails?|anchor|anchored|pegged|tied)'
+            r'|stop\s+(?:discipline|level|line|zone|trigger|order|placement)'
+            r'|(?:tight|hard|defined|protective|trailing|initial|mental)\s+stops?'
+        r')\s+(?:at|to|near|around|below|under|above)\s+(?:the\s+)?~?\s*$',
+        before,
+    ):
+        return "price_level"
+    # Prior base/origin price moved away from ("after doubling off HK$8.27", "rallying off $100")
+    if re.search(
+        r'\b(?:doubl(?:e|es|ed|ing)|tripl(?:e|es|ed|ing)|halv(?:e|es|ed|ing)|'
+        r'rall(?:y|ies|ied|ying)|surg(?:e|es|ed|ing)|jump(?:s|ed|ing)?|'
+        r'climb(?:s|ed|ing)?|ris(?:e|es|ing)|rose|recover(?:s|ed|ing)?|'
+        r'rebound(?:s|ed|ing)?|bounc(?:e|es|ed|ing)?|snap(?:s|ped|ping)?|'
+        r'retreat(?:s|ed|ing)?|fall(?:s|ing)?|fell|drop(?:s|ped|ping)?|'
+        r'slid(?:e|es|ing)?|slid|pull(?:s|ed|ing)?\s+back|sell(?:s|ing)?\s+off)\s+'
+        r'off\s+(?:the\s+|its\s+|a\s+)?~?\s*$',
+        before,
+    ):
+        return "price_level"
+    # Prospective entry/add targets ("look for entries consolidating near HK$146.49")
+    if re.search(
+        r'\b(?:look(?:ing)?\s+for|wait(?:ing)?\s+for|seek(?:ing)?|prefer(?:ring)?|'
+        r'favor(?:ing)?|target(?:ing)?|patient\s+for)\s+'
+        r'(?:(?:better|cleaner|pullback|dip|fresh|new|tactical|staged|phased|staggered|long|short)\s+){0,2}'
+        r'(?:entries|entry|re-?entries|re-?entry|adds?|buys?|exits?|setups?|pullbacks?|dips?)'
+        r'(?:\s+[a-z-]+){0,2}\s+(?:near|around|at|toward|towards|into|below|above)\s+(?:the\s+)?~?\s*$',
+        before,
+    ):
+        return "price_level"
     if re.search(
         r'\b(?:tests?|testing|retests?|retesting|probes?|probing|revisits?|revisiting)'
         r'\s+(?:[a-z0-9-]+\s+){0,3}(?:near|at|around|~)\s*$',
@@ -2341,8 +2780,10 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
         return "price_level"
     if re.search(
         r'\b(?:watch|watching|monitor|monitoring|defend|defending|toward|towards|'
-        r'break\s+of|breach\s+of|test\s+of|retest\s+of|below|above|under|over)\s+'
-        r'(?:the\s+|its\s+)?~?' + _coord_list_item + r'\s+(?:and|or)\s+~?\s*$',
+        r'pullback\s+(?:to|into|toward|towards)|dip\s+(?:to|into)|drop\s+(?:to|into)|'
+        r'fall\s+(?:to|into)|slide\s+(?:to|into)|retreat\s+(?:to|into)|bounce\s+(?:to|into)|'
+        r'break\s+of|breach\s+of|test\s+of|retest\s+of|below|beneath|above|under|over|beyond)\s+'
+        r'(?:the\s+|its\s+)?~?(?:' + _coord_list_item + r'|' + _coord_bare_indicator + r')\s+(?:and|or)\s+~?\s*$',
         raw_before,
     ):
         return "price_level"
@@ -2487,6 +2928,70 @@ def _check_unspecified_money(claim: ClaimCheck, real_data: dict, tolerance_pct: 
     claim.note = "Matched the only field within tolerance"
 
 
+def _first_numeric(*sources: tuple[dict, tuple[str, ...]]) -> float | None:
+    """Return the first finite numeric (non-bool) value found across ``(mapping, keys)`` pairs."""
+    for mapping, keys in sources:
+        if not isinstance(mapping, dict):
+            continue
+        for key in keys:
+            val = mapping.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                return float(val)
+    return None
+
+
+def _check_return_claim_with_alias(
+    claim: ClaimCheck,
+    primary_actual: float | None,
+    alias_actual: float | None,
+    tolerance_pct: float,
+    *,
+    alias_note: str,
+) -> None:
+    """Verify a trailing return claim against its calendar-period value OR its
+    equivalent trading-day alias (e.g. 1M ↔ 20 trading days, 1W ↔ 5 trading days).
+    Still hard-flags any fabricated return that matches neither within tolerance."""
+    if primary_actual is None and alias_actual is None:
+        claim.status = "UNCHECKED"
+        claim.note = f"No {claim.claim_type} data available for {claim.ticker}"
+        return
+
+    def _eval(actual_val: float) -> tuple[bool, float]:
+        if actual_val == 0:
+            dev = 0.0 if claim.claimed_value == 0 else 100.0
+        else:
+            dev = ((claim.claimed_value - actual_val) / abs(actual_val)) * 100.0
+        ok = abs(dev) <= tolerance_pct or abs(claim.claimed_value - actual_val) <= 0.15
+        return ok, dev
+
+    if primary_actual is not None:
+        ok, dev = _eval(primary_actual)
+        if ok:
+            claim.actual_value = primary_actual
+            claim.deviation_pct = dev
+            claim.status = "VERIFIED"
+            claim.note = "Within tolerance"
+            return
+
+    if alias_actual is not None:
+        ok_alias, dev_alias = _eval(alias_actual)
+        if ok_alias:
+            claim.actual_value = alias_actual
+            claim.deviation_pct = dev_alias
+            claim.status = "VERIFIED"
+            claim.note = alias_note
+            return
+
+    # Neither primary nor trading-period alias matched -> HARD DISCREPANCY
+    ref_actual = primary_actual if primary_actual is not None else alias_actual
+    assert ref_actual is not None
+    _, ref_dev = _eval(ref_actual)
+    claim.actual_value = ref_actual
+    claim.deviation_pct = ref_dev
+    claim.status = "DISCREPANCY"
+    claim.note = f"Exceeds {tolerance_pct}% tolerance"
+
+
 def _match_excerpt_eps(
     claimed_value: float,
     excerpt_eps: list[float],
@@ -2584,9 +3089,39 @@ def _check_claim(
     elif claim.claim_type == "typical_weekly_move":
         actual = ta_data.get("typical_week_move_pct")
     elif claim.claim_type == "change_1w_pct":
-        actual = real_data.get("change_1w_pct")
+        primary_1w = _first_numeric(
+            (real_data, ("change_1w_pct", "week_change_pct", "return_1w", "return_1w_pct", "ret_1w")),
+            (ta_data, ("change_1w_pct", "week_change_pct", "return_1w", "return_1w_pct", "ret_1w")),
+        )
+        alias_5d = _first_numeric(
+            (ta_data, ("change_5d_pct", "return_5d", "return_5d_pct", "ret_5d")),
+            (real_data, ("change_5d_pct", "return_5d", "return_5d_pct", "ret_5d")),
+        )
+        _check_return_claim_with_alias(
+            claim,
+            primary_1w,
+            alias_5d,
+            tolerance_pct,
+            alias_note="Within tolerance (5d trading-week alias)",
+        )
+        return
     elif claim.claim_type == "change_1m_pct":
-        actual = real_data.get("change_1m_pct")
+        primary_1m = _first_numeric(
+            (real_data, ("change_1m_pct", "month_change_pct", "return_1m", "return_1m_pct", "ret_1m")),
+            (ta_data, ("change_1m_pct", "month_change_pct", "return_1m", "return_1m_pct", "ret_1m")),
+        )
+        alias_20d = _first_numeric(
+            (ta_data, ("change_20d_pct", "return_20d", "return_20d_pct", "ret_20d")),
+            (real_data, ("change_20d_pct", "return_20d", "return_20d_pct", "ret_20d")),
+        )
+        _check_return_claim_with_alias(
+            claim,
+            primary_1m,
+            alias_20d,
+            tolerance_pct,
+            alias_note="Within tolerance (20d trading-month alias)",
+        )
+        return
     elif claim.claim_type == "market_cap":
         actual = real_data.get("market_cap")
     elif claim.claim_type == "forward_pe":
