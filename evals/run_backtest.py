@@ -456,8 +456,12 @@ def anonymize_pit_snapshot(
     if m_yr:
         cutoff_year = int(m_yr.group(1))
 
-    # Build ordered case-insensitive scrub patterns (longest first)
+    # Build ordered case-insensitive scrub patterns (longest first).
+    # Keep bare 4+ digit HKEX numeric stems separate so they run AFTER ISO-date
+    # shifting and carry an ISO-date/decimal/currency guard (preventing e.g.
+    # 2020.HK from corrupting 2020-06-11 into ASSET_01-06-11).
     raw_terms: list[str] = []
+    bare_hk_stems: list[str] = []
     clean_ticker = str(ticker or "").strip()
     if clean_ticker:
         raw_terms.append(clean_ticker)
@@ -470,7 +474,10 @@ def anonymize_pit_snapshot(
         if unpadded != stem:
             raw_terms.append(f"{unpadded}.HK")
         if len(stem) >= 4:
-            raw_terms.append(stem)
+            if stem.isdigit():
+                bare_hk_stems.append(stem)
+            else:
+                raw_terms.append(stem)
 
     name_sources: list[str] = []
     clean_company = str(company or "").strip()
@@ -479,13 +486,18 @@ def anonymize_pit_snapshot(
     name_sources.extend(_known_company_names(canonical_ticker or clean_ticker))
 
     for name in name_sources:
-        raw_terms.append(name)
+        if not name.isdigit():
+            raw_terms.append(name)
         for token in re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]+", name):
             is_cjk = any(ord(ch) > 127 for ch in token)
             if is_cjk:
                 if len(token) >= 2:
                     raw_terms.append(token)
-            elif len(token) >= 3 and token.lower() not in _COMPANY_STOPWORDS:
+            elif (
+                len(token) >= 3
+                and not token.isdigit()
+                and token.lower() not in _COMPANY_STOPWORDS
+            ):
                 raw_terms.append(token)
 
     # Deduplicate longest-first so full names match before shorter tokens
@@ -502,6 +514,12 @@ def anonymize_pit_snapshot(
         if any(ord(ch) > 127 for ch in t)
         else re.compile(rf"(?<![A-Za-z0-9]){re.escape(t)}(?![A-Za-z0-9])", re.IGNORECASE)
         for t in ordered_terms
+    ]
+    bare_stem_patterns = [
+        re.compile(
+            rf"(?<![A-Za-z0-9$.])(?<!\d-){re.escape(s)}(?![A-Za-z0-9%]|\.\d|-\d{{2}}-\d{{2}}(?!\d)|年)"
+        )
+        for s in sorted(set(bare_hk_stems), key=len, reverse=True)
     ]
 
     def _scrub_text(text: str) -> str:
@@ -557,6 +575,8 @@ def anonymize_pit_snapshot(
 
         out = _PROPER_NOUN_SPAN_RE.sub(_mask_proper_noun, out)
         out = _shift_iso_dates_and_years(out, cutoff_year=cutoff_year, years=date_shift_years)
+        for pat in bare_stem_patterns:
+            out = pat.sub(alias, out)
         return out
 
     def _transform(obj: Any, parent_key: str = "") -> Any:
@@ -1320,15 +1340,90 @@ def run_full_desk_cell(
     return rec
 
 
-def _serialize_single_llm_snapshot(
-    snapshot: dict[str, Any], *, max_chars: int = 12000
-) -> str:
-    """Serialize PIT snapshot for `single-llm` with `prices` and `technicals`
-    guaranteed intact (never truncated by verbose `news` items)."""
-    if not isinstance(snapshot, dict):
-        return json.dumps(snapshot, indent=2, default=str)[:max_chars]
+def _cap_strings_recursive(obj: Any, max_str_len: int) -> Any:
+    """Return a copy of `obj` with string leaves capped to `max_str_len`."""
+    if isinstance(obj, str):
+        if len(obj) <= max_str_len:
+            return obj
+        if max_str_len <= 3:
+            return obj[:max_str_len]
+        return obj[: max_str_len - 3] + "..."
+    if isinstance(obj, list):
+        return [_cap_strings_recursive(item, max_str_len) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _cap_strings_recursive(v, max_str_len) for k, v in obj.items()}
+    return obj
 
-    # Put core market data FIRST so news can never push prices/technicals out.
+
+def _fit_json_string(text: str, max_chars: int) -> str:
+    """Encode `text` as a valid JSON string strictly <= `max_chars`."""
+    encoded = json.dumps(text, default=str)
+    if len(encoded) <= max_chars:
+        return encoded
+    suffix = "..." if max_chars >= 5 else ""
+    lo, hi = 0, len(text)
+    best = '""'
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        piece = text[:mid] + (suffix if mid < len(text) else "")
+        cand = json.dumps(piece, default=str)
+        if len(cand) <= max_chars:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _serialize_non_dict_json(value: Any, max_chars: int) -> str:
+    """Serialize any non-dict value into syntactically valid JSON <= `max_chars`."""
+    pretty = json.dumps(value, indent=2, default=str)
+    if len(pretty) <= max_chars:
+        return pretty
+    compact = json.dumps(value, separators=(",", ":"), default=str)
+    if len(compact) <= max_chars:
+        return compact
+
+    if isinstance(value, str):
+        return _fit_json_string(value, max_chars)
+
+    if isinstance(value, (list, tuple)):
+        items = list(value)
+        for str_cap in (500, 160, 48):
+            capped = [_cap_strings_recursive(it, str_cap) for it in items]
+            full_cand = json.dumps(capped, separators=(",", ":"), default=str)
+            if len(full_cand) <= max_chars:
+                return full_cand
+            lo, hi = 0, len(capped)
+            best_list: str | None = None
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                cand = json.dumps(capped[:mid], separators=(",", ":"), default=str)
+                if len(cand) <= max_chars:
+                    best_list = cand
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            if best_list is not None and best_list != "[]":
+                return best_list
+        return "[]"
+
+    return _fit_json_string(str(value), max_chars)
+
+
+def _serialize_single_llm_snapshot(
+    snapshot: Any, *, max_chars: int = 12000
+) -> str:
+    """Serialize PIT snapshot for `single-llm` strictly <= `max_chars` and ALWAYS
+    syntactically valid JSON, keeping `prices` and `technicals` intact whenever
+    they fit (never truncated by verbose `news` or oversized `filings`)."""
+    if max_chars < 2:
+        raise ValueError(f"max_chars must be >= 2 for valid JSON, got {max_chars}")
+
+    if not isinstance(snapshot, dict):
+        return _serialize_non_dict_json(snapshot, max_chars)
+
+    # Put core market data FIRST so news/filings can never push prices/technicals out.
     ordered: dict[str, Any] = {}
     for key in ("prices", "technicals", "macro", "context", "filings"):
         if key in snapshot:
@@ -1353,31 +1448,141 @@ def _serialize_single_llm_snapshot(
         if entry:
             compact_news.append(entry)
 
-    # Greedily add compact news items while staying strictly inside `max_chars`
-    # and producing syntactically valid JSON.
-    included_news: list[dict[str, Any]] = []
-    ordered["news"] = included_news
-    candidate_json = json.dumps(ordered, indent=2, default=str)
-    for article in compact_news:
-        trial = included_news + [article]
-        ordered["news"] = trial
-        trial_json = json.dumps(ordered, indent=2, default=str)
-        if len(trial_json) <= max_chars:
-            included_news = trial
-            candidate_json = trial_json
-        else:
-            break
-    ordered["news"] = included_news
+    def _fill_news(container: dict[str, Any], *, compact: bool) -> str:
+        included: list[dict[str, Any]] = []
+        container["news"] = included
+        dump_kw: dict[str, Any] = (
+            {"separators": (",", ":"), "default": str}
+            if compact
+            else {"indent": 2, "default": str}
+        )
+        best = json.dumps(container, **dump_kw)
+        if len(best) > max_chars:
+            return best
+        for article in compact_news:
+            trial = included + [article]
+            container["news"] = trial
+            trial_json = json.dumps(container, **dump_kw)
+            if len(trial_json) <= max_chars:
+                included = trial
+                best = trial_json
+            else:
+                break
+        container["news"] = included
+        return best
 
-    # If even non-news sections (e.g. huge filings) exceed max_chars, retry with
-    # compact separators while preserving prices & technicals in full.
-    if len(candidate_json) > max_chars:
-        ordered["news"] = included_news[:5]
-        candidate_json = json.dumps(ordered, separators=(",", ":"), default=str)
-    if len(candidate_json) > max_chars and isinstance(ordered.get("filings"), list):
-        ordered["filings"] = ordered["filings"][:3]
-        candidate_json = json.dumps(ordered, separators=(",", ":"), default=str)
-    return candidate_json
+    # 1. Preferred readable JSON with indent=2
+    candidate_json = _fill_news(ordered, compact=False)
+    if len(candidate_json) <= max_chars:
+        return candidate_json
+
+    # 2. Retry with compact separators while preserving all sections
+    candidate_json = _fill_news(ordered, compact=True)
+    if len(candidate_json) <= max_chars:
+        return candidate_json
+
+    # 3. Shrink/drop low-priority non-core sections before touching prices/technicals
+    ordered["news"] = []
+    extra_keys = [
+        k for k in ordered
+        if k not in {"prices", "technicals", "macro", "context", "filings", "news"}
+    ]
+    trim_order = ["filings", "context", *extra_keys, "macro"]
+
+    def _dump_compact() -> str:
+        return json.dumps(ordered, separators=(",", ":"), default=str)
+
+    for key in trim_order:
+        if key not in ordered:
+            continue
+        val = ordered[key]
+        if isinstance(val, list):
+            fitted = False
+            for str_cap in (500, 160, 48):
+                capped = [_cap_strings_recursive(item, str_cap) for item in val]
+                ordered[key] = capped
+                cand = _dump_compact()
+                if len(cand) <= max_chars:
+                    fitted = True
+                    break
+                # Binary search maximum prefix of capped entries that fits
+                lo, hi = 0, len(capped)
+                best_mid = 0
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    ordered[key] = capped[:mid]
+                    if len(_dump_compact()) <= max_chars:
+                        best_mid = mid
+                        lo = mid + 1
+                    else:
+                        hi = mid - 1
+                if best_mid > 0:
+                    ordered[key] = capped[:best_mid]
+                    fitted = True
+                    break
+            if not fitted:
+                ordered[key] = []
+        elif isinstance(val, dict):
+            fitted = False
+            for str_cap in (500, 160, 48):
+                ordered[key] = _cap_strings_recursive(val, str_cap)
+                if len(_dump_compact()) <= max_chars:
+                    fitted = True
+                    break
+            if not fitted:
+                ordered[key] = {}
+        elif isinstance(val, str):
+            fitted = False
+            for str_cap in (500, 160, 48, 0):
+                ordered[key] = _cap_strings_recursive(val, str_cap)
+                if len(_dump_compact()) <= max_chars:
+                    fitted = True
+                    break
+            if not fitted:
+                ordered[key] = ""
+        else:
+            ordered[key] = None
+
+        if len(_dump_compact()) <= max_chars:
+            return _fill_news(ordered, compact=True)
+
+    # 4. Pathological case: even prices/technicals alone exceed max_chars
+    for key in list(ordered.keys()):
+        if key not in {"prices", "technicals"}:
+            ordered.pop(key, None)
+            cand = _dump_compact()
+            if len(cand) <= max_chars:
+                return cand
+
+    for str_cap in (320, 120, 40, 12, 0):
+        ordered = _cap_strings_recursive(ordered, str_cap)
+        cand = _dump_compact()
+        if len(cand) <= max_chars:
+            return cand
+
+    for key in ("technicals", "prices"):
+        val = ordered.get(key)
+        if isinstance(val, list):
+            lo, hi = 0, len(val)
+            best_mid = 0
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                ordered[key] = val[:mid]
+                if len(_dump_compact()) <= max_chars:
+                    best_mid = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            ordered[key] = val[:best_mid]
+            cand = _dump_compact()
+            if len(cand) <= max_chars:
+                return cand
+        ordered.pop(key, None)
+        cand = _dump_compact()
+        if len(cand) <= max_chars:
+            return cand
+
+    return "{}"
 
 
 def run_single_llm_cell(

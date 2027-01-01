@@ -1327,3 +1327,152 @@ def test_judge_extra_body_reset_on_exception(monkeypatch: pytest.MonkeyPatch) ->
     rec = rb.run_part_b(model, temperature=0.0)
     assert "error" in rec
     assert llm_client.get_call_extra_body() is None
+
+
+# ── Test 11: Round 3 P2-A & P2-C regressions ────────────────────────────────
+
+
+def test_serialize_single_llm_snapshot_enforces_max_chars_and_valid_json_on_huge_filings_and_non_dict() -> None:
+    """Round 3 P2-A: _serialize_single_llm_snapshot always enforces <= max_chars AND valid JSON."""
+    from evals import run_backtest as rb
+
+    # Case 1: Dict with huge non-PIT filings (>35 KB via long text)
+    huge_text_filings = {
+        "prices": [{"ticker": "NVDA", "price": 141.20, "change_1w_pct": 4.1}],
+        "technicals": [{"ticker": "NVDA", "current_price": 141.20, "rsi_14": 63.4}],
+        "filings": [
+            {"form": "10-K", "date": "2026-03-01", "summary": ("F" * 8000) + f"_{i}"}
+            for i in range(5)
+        ],
+        "news": [{"title": "NVDA earnings note", "summary": "Demand remains robust."}],
+    }
+    before_copy = copy.deepcopy(huge_text_filings)
+    out_1 = rb._serialize_single_llm_snapshot(huge_text_filings, max_chars=12000)
+    assert huge_text_filings == before_copy  # must not mutate caller snapshot
+    assert len(out_1) <= 12000
+    parsed_1 = json.loads(out_1)
+    assert parsed_1["prices"] == before_copy["prices"]
+    assert parsed_1["technicals"] == before_copy["technicals"]
+
+    # Case 2: Dict with 600 compact filing entries (>30 KB by count)
+    many_filings = {
+        "prices": [{"ticker": "NVDA", "price": 141.20}],
+        "technicals": [{"ticker": "NVDA", "rsi_14": 63.4}],
+        "filings": [{"id": i, "form": "8-K", "note": f"item_{i:04d}_details_here"} for i in range(600)],
+        "news": [],
+    }
+    out_2 = rb._serialize_single_llm_snapshot(many_filings, max_chars=4000)
+    assert len(out_2) <= 4000
+    parsed_2 = json.loads(out_2)
+    assert parsed_2["prices"] == many_filings["prices"]
+    assert parsed_2["technicals"] == many_filings["technicals"]
+    assert isinstance(parsed_2["filings"], list)
+
+    # Case 3: Tight budget (even when prices/technicals themselves are oversized)
+    out_tight = rb._serialize_single_llm_snapshot(
+        {"prices": [{"ticker": "NVDA", "note": "P" * 5000}], "technicals": [{"rsi": 55}]},
+        max_chars=150,
+    )
+    assert len(out_tight) <= 150
+    assert isinstance(json.loads(out_tight), dict)
+
+    # Case 4: Huge non-dict inputs (list, str, tuple, custom object) — NEVER mid-JSON sliced!
+    for non_dict in (
+        ["X" * 5000 for _ in range(8)],
+        "Y" * 20000,
+        tuple({"k": "Z" * 1000} for _ in range(25)),
+        object(),
+    ):
+        for budget in (2000, 120):
+            res = rb._serialize_single_llm_snapshot(non_dict, max_chars=budget)
+            assert len(res) <= budget, f"Exceeded budget {budget}: len={len(res)}"
+            # Must parse cleanly as valid JSON
+            json.loads(res)
+
+
+def test_anonymize_pit_snapshot_skips_digit_tokens_and_protects_iso_dates_for_numeric_hkex_stems() -> None:
+    """Round 3 P2-C: skip pure-digit name tokens & keep ISO dates intact for 2020.HK / 2030.HK while scrubbing 0700.HK."""
+    from evals import run_backtest as rb
+    from vectordb.hybrid_retriever import parse_date
+
+    # Case 1: 2020.HK (ANTA Sports) with 2020-06-11 ISO dates + bare 2020 mention + company containing "2020"
+    snap_2020 = {
+        "prices": [{"ticker": "2020.HK", "name": "ANTA Sports 2020", "price": 85.0, "currency": "HKD"}],
+        "technicals": [{"ticker": "2020.HK", "current_price": 85.0, "benchmark": "^HSI"}],
+        "news": [
+            {
+                "title": "ANTA Sports 2020 (2020.HK) review since 2020-06-11 through 2026-06-11",
+                "published": "2020-06-11T14:00:00Z",
+                "summary": "SEHK: 2020 traded at HK$85.00 on 2026-06-11 after its 2020-06-11 launch.",
+                "source": "AAStocks",
+                "link": "https://example.com/2020",
+            }
+        ],
+    }
+    b_2020 = rb._strip_anonymization_metadata(
+        rb.anonymize_pit_snapshot(snap_2020, "2020.HK", "ANTA Sports 2020", "2026-06-11")
+    )
+    news_2020 = b_2020["news"][0]
+    assert "ASSET_01-06-11" not in json.dumps(b_2020)
+    assert news_2020["published"] == "2030-06-11T14:00:00Z"
+    assert parse_date(news_2020["published"]) is not None
+    assert "2030-06-11" in news_2020["title"]
+    assert "2036-06-11" in news_2020["title"]
+    assert "2030-06-11" in news_2020["summary"]
+    assert "2036-06-11" in news_2020["summary"]
+    assert "2020.HK" not in json.dumps(b_2020)
+    assert "SEHK: 2020" not in news_2020["summary"]
+    assert "[EXCHANGE]: ASSET_01" in news_2020["summary"]
+
+    # Case 2: 2030.HK where shifting 2020-06-11 produces 2030-06-11 — bare stem guard MUST protect 2030-06-11!
+    snap_2030 = {
+        "prices": [{"ticker": "2030.HK", "price": 50.0, "currency": "HKD"}],
+        "news": [
+            {
+                "title": "Ticker 2030.HK compared to 2020-06-11 baseline; code 2030 update",
+                "published": "2020-06-11",
+                "summary": "Filed on 2020-06-11T09:30:00Z; bare 2030 ref.",
+            }
+        ],
+    }
+    b_2030 = rb._strip_anonymization_metadata(
+        rb.anonymize_pit_snapshot(snap_2030, "2030.HK", "2030.HK", "2026-06-11")
+    )
+    assert b_2030["news"][0]["published"] == "2030-06-11"
+    assert "2030-06-11T09:30:00Z" in b_2030["news"][0]["summary"]
+    assert "ASSET_01-06-11" not in json.dumps(b_2030)
+    assert "code ASSET_01" in b_2030["news"][0]["title"]
+    assert "bare ASSET_01" in b_2030["news"][0]["summary"]
+
+    # Case 3: Pure-digit token in company name ("NVIDIA 2026 Holdings") must not corrupt 2026-06-11
+    snap_nvda = {
+        "prices": [{"ticker": "NVDA", "price": 140.0}],
+        "news": [{"title": "NVIDIA 2026 Holdings report on 2026-06-11", "published": "2026-06-11"}],
+    }
+    b_nvda = rb._strip_anonymization_metadata(
+        rb.anonymize_pit_snapshot(snap_nvda, "NVDA", "NVIDIA 2026 Holdings", "2026-06-11")
+    )
+    assert b_nvda["news"][0]["published"] == "2036-06-11"
+    assert "2036-06-11" in b_nvda["news"][0]["title"]
+    assert "ASSET_01-06-11" not in json.dumps(b_nvda)
+    assert "NVIDIA" not in json.dumps(b_nvda)
+
+    # Case 4: 0700.HK / 700.HK / bare 0700 / Tencent / 騰訊 still scrubbed 100% completely
+    snap_0700 = {
+        "prices": [{"ticker": "0700.HK", "price": 400.0, "currency": "HKD"}],
+        "news": [
+            {
+                "title": "Tencent (騰訊) 0700.HK / 700.HK / SEHK: 0700 on 2026-06-11",
+                "published": "2026-06-11",
+                "summary": "騰訊 (0700) rallied on 2026-06-11.",
+            }
+        ],
+    }
+    b_0700 = rb._strip_anonymization_metadata(
+        rb.anonymize_pit_snapshot(snap_0700, "0700.HK", "0700.HK", "2026-06-11")
+    )
+    blob_0700 = json.dumps(b_0700, ensure_ascii=False)
+    for forbidden in ("0700.HK", "700.HK", "0700", "Tencent", "騰訊", "2026-06-11"):
+        assert forbidden not in blob_0700, f"Leaked {forbidden!r} in {blob_0700}"
+    assert b_0700["news"][0]["published"] == "2036-06-11"
+    assert "ASSET_01" in blob_0700

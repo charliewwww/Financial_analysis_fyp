@@ -1289,6 +1289,88 @@ class TestTrackR1PriceHorizonBenchmarkAndChromaTs:
         assert fwd_fallback["benchmark_ticker"] == "^HSI"
         assert fwd_fallback["benchmark_return_pct"] == 1.0
 
+    def test_close_at_horizon_falls_back_to_hsi_when_2800hk_raises_exception(self):
+        """Round 3 P2-B: exception fetching 2800.HK must fall back cleanly to ^HSI (matching forward_return)."""
+        pre_dates = pd.bdate_range(end="2026-06-12", periods=25)
+        post_dates = pd.bdate_range(start="2026-06-15", periods=6)
+        all_dates = pre_dates.append(post_dates)
+
+        hk_vals = np.full(len(all_dates), 400.0)
+        hk_vals[24] = 400.0
+        hk_vals[25] = 400.0
+        hk_vals[29] = 420.0  # +5.0% in close mode
+        hk_vals[30] = 420.0  # +5.0% in next_open mode
+        hk_df = pd.DataFrame(
+            {"Open": hk_vals, "Close": hk_vals, "High": hk_vals + 1, "Low": hk_vals - 1},
+            index=all_dates,
+        )
+
+        hsi_vals = np.full(len(all_dates), 18000.0)
+        hsi_vals[24] = 18000.0
+        hsi_vals[25] = 18000.0
+        hsi_vals[29] = 18180.0  # +1.0% in close mode
+        hsi_vals[30] = 18180.0  # +1.0% in next_open mode
+        hsi_df = pd.DataFrame(
+            {"Open": hsi_vals, "Close": hsi_vals, "High": hsi_vals + 50, "Low": hsi_vals - 50},
+            index=all_dates,
+        )
+
+        def _ticker_2800_raises(symbol: str):
+            m = MagicMock()
+            if symbol == "0700.HK":
+                m.history.return_value = hk_df.copy()
+            elif symbol == "2800.HK":
+                m.history.side_effect = RuntimeError("Yahoo 2800.HK fetch failure")
+            else:
+                m.history.return_value = hsi_df.copy()
+            return m
+
+        with patch("yfinance.Ticker", side_effect=_ticker_2800_raises):
+            res_next_open = close_at_horizon(
+                "0700.HK",
+                "2026-06-12",
+                trading_days=5,
+                execution="next_open",
+                use_hk_total_return_bench=True,
+            )
+            res_close = close_at_horizon(
+                "0700.HK",
+                "2026-06-12",
+                trading_days=5,
+                execution="close",
+                use_hk_total_return_bench=True,
+            )
+            fwd_ref = forward_return("0700.HK", "2026-06-12", trading_days=5)
+
+        for res in (res_next_open, res_close, fwd_ref):
+            assert res is not None
+            assert res["benchmark_ticker"] == "^HSI"
+            assert res["change_pct"] == 5.0
+            assert res["benchmark_return_pct"] == 1.0
+            assert res["excess_return_pct"] == 4.0
+
+        # If ALL benchmark candidates raise, stock outcome still resolves with None benchmark/excess
+        def _ticker_all_benches_raise(symbol: str):
+            m = MagicMock()
+            if symbol == "0700.HK":
+                m.history.return_value = hk_df.copy()
+            else:
+                m.history.side_effect = RuntimeError(f"Yahoo {symbol} unavailable")
+            return m
+
+        with patch("yfinance.Ticker", side_effect=_ticker_all_benches_raise):
+            res_no_bench = close_at_horizon(
+                "0700.HK",
+                "2026-06-12",
+                trading_days=5,
+                execution="next_open",
+                use_hk_total_return_bench=True,
+            )
+        assert res_no_bench is not None
+        assert res_no_bench["change_pct"] == 5.0
+        assert res_no_bench["benchmark_return_pct"] is None
+        assert res_no_bench["excess_return_pct"] is None
+
     def test_chroma_ingest_articles_preserves_full_iso_and_stores_integer_published_ts(self):
         """ingest_articles must preserve >20-char ISO timestamps and store integer published_ts."""
         from datetime import datetime, timezone

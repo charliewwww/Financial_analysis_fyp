@@ -325,7 +325,16 @@ def close_at_horizon(
             if cand.upper() == ticker_upper:
                 bench_symbol = cand
                 break
-            bhist = _history(cand, start, end)
+            try:
+                bhist = _history(cand, start, end)
+            except Exception as exc:
+                logger.warning(
+                    "close_at_horizon: benchmark %s fetch failed for %s: %s",
+                    cand,
+                    ticker,
+                    exc,
+                )
+                bhist = None
             if bhist is None or bhist.empty:
                 continue
             aligned_close = _align_series(bhist, "Close", dates, exact_dates=True)
