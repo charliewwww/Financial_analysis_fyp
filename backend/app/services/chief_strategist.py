@@ -48,6 +48,11 @@ from app.services.horizon import (
     round_trip_cost_bps,
 )
 from app.services.prediction_resolver import _canonicalize_ticker, _is_valid_price
+from app.services.probability_calibration import (
+    MAX_TEMPERATURE,
+    MIN_TEMPERATURE,
+    calibrate_probability,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -2056,6 +2061,7 @@ def evaluate_live_alpha_risk_overlay(
     policy: AlphaRiskOverlayPolicy | None = None,
     weights: dict[Any, float] | None = None,
     expected_move_pct: float | None = None,
+    calibration_temperature: float | None = None,
 ) -> dict[str, Any]:
     """Production telemetry helper for the Alpha-Desk + Risk-Overlay verdict engine.
 
@@ -2069,6 +2075,11 @@ def evaluate_live_alpha_risk_overlay(
       3. Runs ``alpha_risk_overlay_verdict(...)`` and returns a structured,
          strictly JSON-safe (no NaN/Inf) decision + ``overlay_metadata`` dict
          ready for live API responses and prospective ledger runs.
+      4. Optionally, when ``calibration_temperature`` is a finite positive scalar,
+         applies 1-parameter Platt temperature scaling to ``probability_up`` and
+         records ``calibrated_probability_up`` (``None`` when ``NO_EDGE`` or when
+         raw ``probability_up`` is absent) and ``calibration_temperature`` inside
+         ``overlay_metadata`` without mutating existing fields.
     """
     canonical_symbol = _canonicalize_ticker(ticker) or str(ticker or "").strip().upper()
     market = market_of(canonical_symbol)
@@ -2092,6 +2103,19 @@ def evaluate_live_alpha_risk_overlay(
         expected_move_pct=expected_move_pct,
     )
     meta = dict(verdict.overlay_metadata)
+    if calibration_temperature is not None:
+        parsed_tau = _optional_float(calibration_temperature)
+        if parsed_tau is not None and parsed_tau > 0.0:
+            clamped_tau = max(MIN_TEMPERATURE, min(MAX_TEMPERATURE, parsed_tau))
+            cal_prob = (
+                None
+                if verdict.action == "NO_EDGE" or verdict.probability_up is None
+                else calibrate_probability(verdict.probability_up, clamped_tau)
+            )
+            meta["calibration_temperature"] = round(clamped_tau, 6)
+            meta["calibrated_probability_up"] = (
+                round(cal_prob, 4) if cal_prob is not None else None
+            )
     return {
         "policy": "alpha_risk_overlay",
         "ticker": verdict.ticker,
