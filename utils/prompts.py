@@ -21,12 +21,16 @@ DECISION_JSON_CONTRACT = """
 ## DECISION JSON
 End the response with one fenced json object and nothing after it:
 ```json
-{"signal": "BULLISH", "conviction": 3, "probability_up": 0.62, "expected_move_pct": 1.5, "horizon_days": 5, "catalyst": "one cited catalyst", "risk": "what would break the call", "invalidation_price": null, "horizons": {"short": {"window": "5 trading days", "stance": "BUY", "conviction": 3, "why": "price, momentum and a near catalyst", "invalidated_if": "the near catalyst fails"}, "medium": {"window": "1-3 months", "stance": "HOLD", "conviction": 2, "why": "earnings, revisions and relative strength", "invalidated_if": "estimates are cut"}, "long": {"window": "6-12 months", "stance": "NO_EDGE", "conviction": 1, "why": "valuation, margins, cash flow and the balance sheet are mixed", "invalidated_if": "the balance sheet weakens"}}}
+{"signal": "BULLISH", "conviction": 3, "probability_up": 0.62, "expected_move_pct": 1.5, "horizon_days": 5, "catalyst": "one cited catalyst", "risk": "what would break the call", "invalidation_price": null, "horizons": {"short": {"window": "5 trading days", "stance": "BUY", "conviction": 3, "why": "price, momentum and a near catalyst", "invalidated_if": "the near catalyst fails"}, "medium": {"window": "20 trading days", "stance": "HOLD", "conviction": 2, "why": "structural trend, relative strength, fundamentals and macro regime", "invalidated_if": "relative strength or fundamental trend breaks"}, "long": {"window": "6-12 months", "stance": "NO_EDGE", "conviction": 1, "why": "valuation, margins, cash flow and the balance sheet are mixed", "invalidated_if": "the balance sheet weakens"}}}
 ```
-Keep the 5-day signal. Also fill horizons. short uses price, momentum and near catalysts (5 trading days). medium uses earnings, revisions and relative strength (1-3 months). long uses valuation, margins, cash flow and the balance sheet (6-12 months). Each stance is BUY, HOLD, AVOID, or NO_EDGE. Do not copy one stance or rationale across all three windows. Use NO_EDGE when that window has no edge.
+Keep the 5-day signal (BULLISH, BEARISH, NEUTRAL, or NO_EDGE when no clear 5-day edge exists — an honest NO_EDGE is preferred over a low-conviction guess). Also fill horizons:
+- `horizons.short` (`"5 trading days"`): anchor on price action, volume confirmation, near-term catalyst, macro/sector-ETF alignment, and short-term RSI/Bollinger mean-reversion risk. Include `"probability_up"` (0.0-1.0) and `"expected_move_pct"` (5-day %) alongside `window`, `stance`, `conviction`, `why`, and `invalidated_if` when issuing a forecast; set `stance` to `"NO_EDGE"` when no clear 5-day edge exists.
+- `horizons.medium` (`"20 trading days"` / ~1 month): anchor on structural trend (`SMA50`), 1M/3M relative strength vs sector ETF & benchmark, PIT SEC fundamentals (revenue growth, margins, trailing P/E, FCF, balance sheet), recent SEC filing catalysts (10-K/10-Q/8-K), and cross-asset macro regime (`VIX`, 10Y yields, `DXY`). Include `"probability_up"` (0.0-1.0) and `"expected_move_pct"` (20-day %) alongside `window`, `stance`, `conviction`, `why`, and `invalidated_if` (sign-consistent with `stance`, or `"NO_EDGE"` when medium-horizon evidence is missing or conflicting).
+- `horizons.long` (`"6-12 months"`): anchor on valuation, margins, cash flow, and balance-sheet durability.
+Each horizon stance is BUY, HOLD, AVOID, or NO_EDGE. Do not copy one stance or rationale across all three windows. Use NO_EDGE whenever a window lacks a verified edge.
 Quantitative & sign coherence rules:
-- probability_up MUST stay coherent with signal: >= 0.56 when BULLISH, <= 0.44 when BEARISH, and 0.45-0.55 when NEUTRAL.
-- expected_move_pct MUST stay sign-consistent with signal (> 0 for BULLISH, < 0 for BEARISH) and bounded by realistic 5-trading-day volatility from the provided snapshot.
+- probability_up MUST stay coherent with signal: >= 0.56 when BULLISH, <= 0.44 when BEARISH, and 0.45-0.55 when NEUTRAL (or near 0.50 when NO_EDGE).
+- expected_move_pct MUST stay sign-consistent with signal (> 0 for BULLISH, < 0 for BEARISH, ~0.0 for NO_EDGE) and bounded by realistic 5-trading-day volatility from the provided snapshot (and 20-trading-day volatility for horizons.medium.expected_move_pct).
 - invalidation_price MUST be anchored to a concrete technical or valuation price level from today's snapshot (e.g., 20d/50d SMA, recent support/resistance) and strictly below spot for BULLISH or strictly above spot for BEARISH (verify it does not contradict the current price).
 """
 
@@ -76,9 +80,11 @@ Apply your specialty (defined above) to the evidence. This is where the four ana
 ## 5-TRADING-DAY PRICE VIEW
 The horizon is the next 5 trading sessions (about one calendar week).
 For the ticker: [BULLISH / BEARISH / NEUTRAL] | expected move [range, e.g. -3% to +1%] | one-line reasoning citing this week's data.
-- Pick BULLISH when the directional edge favors a positive 5-session close (probability_up >= 0.56).
-- Pick BEARISH when the directional edge favors a negative 5-session close (probability_up <= 0.44).
-- Pick NEUTRAL ONLY when you expect range-bound consolidation inside the stock's typical weekly volatility band — and set `horizons.short.stance` to `NO_EDGE` if evidence is too conflicting to justify an active trade (never over-use NEUTRAL as a default hedge).
+- Short-horizon discipline (5 trading days): DO NOT blindly extrapolate a prior 5-day price move into the next 5 sessions without confirming catalyst, volume expansion, and supportive macro/sector-ETF regime. Explicitly weigh short-term overbought/oversold mean-reversion risk at Bollinger Band extremes (position near 1.0 or 0.0) and RSI(14) extremes (>70 overbought / <30 oversold).
+- Pick BULLISH when the directional edge favors a positive 5-session close (probability_up >= 0.56) with verified confirmation.
+- Pick BEARISH when the directional edge favors a negative 5-session close (probability_up <= 0.44) with verified downside risk or breakdown.
+- Pick NEUTRAL when you expect range-bound consolidation inside the stock's typical weekly volatility band, and explicitly reward **NO_EDGE** (in `DECISION JSON` `signal` and/or `horizons.short.stance`) whenever signals conflict, verified evidence is thin, or no clear 5-day edge exists — abstaining on low-conviction noise beats forcing a directional call.
+- Separate Medium Horizon (20 trading days / ~1 month) in `horizons.medium`: anchor on structural trend (`SMA50`), 1M/3M relative strength vs sector ETF & benchmark, PIT SEC fundamentals (revenue growth, margins, trailing P/E, FCF, balance sheet), recent SEC filing catalysts (10-K/10-Q/8-K), and cross-asset macro regime (`VIX`, 10Y yields, `DXY`).
 - Anchor expected_move_pct to the stock's typical weekly move and realized 5d volatility band when shown in QUANTITATIVE REGIME ANCHORS.
 
 ## CONFIDENCE SCORE
@@ -190,9 +196,15 @@ For each key ticker in this sector, provide a directional prediction:
   - Reasoning: [2-3 sentences citing specific catalysts from this week's data]
   - Key risk: [What could invalidate this prediction]
 
-Base predictions on the combination of technical signals (RSI, MACD, support/resistance),
-recent news catalysts, fundamental data, and the macro environment.
-Say NEUTRAL when there is no clear directional signal — honesty over conviction.
+Base predictions on the combination of technical signals (RSI, MACD, Bollinger position, support/resistance),
+recent news/filing catalysts, fundamental data, and the cross-asset macro & sector-ETF regime.
+- Short Horizon (5 trading days): NEVER blindly extrapolate a prior 5-day price move without confirming
+  catalyst, volume, or macro/sector confirmation; weigh short-term mean-reversion risk at RSI (>70 / <30)
+  and Bollinger extremes (position near 1.0 / 0.0). Prefer NEUTRAL or `NO_EDGE` (in `DECISION JSON`) when
+  there is no clear 5-day edge — disciplined abstention beats low-conviction noise.
+- Medium Horizon (20 trading days / ~1 month, in `horizons.medium`): anchor on structural `SMA50` trend,
+  1M/3M relative strength vs sector ETF & benchmark, PIT SEC fundamentals (revenue growth, margins, trailing
+  P/E, FCF, balance sheet), recent SEC filing catalysts, and cross-asset rate/VIX regime.
 
 ## CONFIDENCE SCORE
 Rate 1-10, with a one-sentence justification. 
@@ -241,23 +253,472 @@ def _currency_prefix(ticker: object, row: dict | None = None) -> str:
     return "$"
 
 
+def _is_finite_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and abs(float(value)) != float("inf")
+
+
+def _fmt_compact_money(value: object, ccy: str) -> str | None:
+    if not _is_finite_number(value):
+        return None
+    num = float(value)
+    sign = "-" if num < 0 else ""
+    mag = abs(num)
+    if mag >= 1e12:
+        return f"{sign}{ccy}{mag / 1e12:.2f}T"
+    if mag >= 1e9:
+        return f"{sign}{ccy}{mag / 1e9:.2f}B"
+    if mag >= 1e6:
+        return f"{sign}{ccy}{mag / 1e6:.1f}M"
+    return f"{sign}{ccy}{mag:,.2f}"
+
+
+def format_pit_macro_section(
+    macro: dict | None,
+    *,
+    blinded: bool = False,
+) -> str:
+    """Format PIT cross-asset macro & sector-ETF regime into a prompt section.
+
+    Accepts the schema emitted by ``data_sources.pit_macro.get_pit_macro_snapshot``
+    (keys ``VIXCLS``, ``DGS10``, ``DXY``, ``SPY``, ``HSI``, ``SECTOR_ETF``,
+    ``_regime``, ``_meta``) as well as partial dicts. When ``blinded=True``,
+    scrubs region/index/ETF identifiers and currency codes while keeping
+    dimensionless returns, volatility, and macro regime signals intact.
+    """
+    if not isinstance(macro, dict) or not macro:
+        return ""
+    meta = macro.get("_meta") if isinstance(macro.get("_meta"), dict) else {}
+    if meta.get("api_status") in {"unavailable", "error"}:
+        return ""
+    indicator_keys = [
+        k for k, v in macro.items() if not str(k).startswith("_") and isinstance(v, dict)
+    ]
+    if not indicator_keys:
+        return ""
+
+    regime = macro.get("_regime") if isinstance(macro.get("_regime"), dict) else {}
+    as_of = meta.get("as_of_date") or meta.get("fetched_at") or ""
+    risk_regime = str(regime.get("risk_regime") or "neutral").upper()
+    source_label = "PIT Cross-Asset Macro" if blinded else "Yahoo Finance Macro"
+    header = "## CROSS-ASSET MACRO & SECTOR REGIME"
+    sub = f"Source: [SOURCE: {source_label}]"
+    if as_of:
+        sub += f" (as of <= {as_of})"
+    sub += f" | Risk Regime: {risk_regime}"
+    lines = [header, sub, ""]
+
+    vix = macro.get("VIXCLS")
+    if isinstance(vix, dict):
+        spot = vix.get("spot", vix.get("value"))
+        parts: list[str] = []
+        if _is_finite_number(spot):
+            reg = vix.get("regime")
+            reg_s = f" ({reg} regime)" if reg else ""
+            parts.append(f"spot {float(spot):.2f}{reg_s}")
+        if _is_finite_number(vix.get("change_5d")):
+            parts.append(f"5d {float(vix['change_5d']):+.2f} pts")
+        if _is_finite_number(vix.get("change_20d")):
+            parts.append(f"20d {float(vix['change_20d']):+.2f} pts")
+        if parts:
+            label = "Volatility Index (VIX)" if blinded else "VIX (^VIX)"
+            date_s = f" [as of {vix.get('date')}]" if vix.get("date") else ""
+            lines.append(f"- {label}{date_s}: " + " | ".join(parts))
+
+    tnx = macro.get("DGS10")
+    if isinstance(tnx, dict):
+        spot = tnx.get("spot", tnx.get("value"))
+        parts = []
+        if _is_finite_number(spot):
+            reg = tnx.get("regime")
+            reg_s = f" ({reg})" if reg else ""
+            parts.append(f"yield {float(spot):.2f}%{reg_s}")
+        if _is_finite_number(tnx.get("change_5d_bps")):
+            parts.append(f"5d {float(tnx['change_5d_bps']):+.1f} bps")
+        if _is_finite_number(tnx.get("change_20d_bps")):
+            parts.append(f"20d {float(tnx['change_20d_bps']):+.1f} bps")
+        if parts:
+            label = "10Y Sovereign Yield" if blinded else "US 10Y Treasury (^TNX)"
+            date_s = f" [as of {tnx.get('date')}]" if tnx.get("date") else ""
+            lines.append(f"- {label}{date_s}: " + " | ".join(parts))
+
+    dxy = macro.get("DXY")
+    if isinstance(dxy, dict):
+        spot = dxy.get("spot", dxy.get("value"))
+        parts = []
+        if _is_finite_number(spot) and not blinded:
+            reg = dxy.get("regime")
+            reg_s = f" ({reg})" if reg else ""
+            parts.append(f"level {float(spot):.2f}{reg_s}")
+        elif dxy.get("regime"):
+            parts.append(f"regime {dxy.get('regime')}")
+        if _is_finite_number(dxy.get("change_5d_pct")):
+            parts.append(f"5d {float(dxy['change_5d_pct']):+.2f}%")
+        if _is_finite_number(dxy.get("change_20d_pct")):
+            parts.append(f"20d {float(dxy['change_20d_pct']):+.2f}%")
+        if parts:
+            label = "FX Trade-Weighted Index" if blinded else "US Dollar Index (DXY)"
+            date_s = f" [as of {dxy.get('date')}]" if dxy.get("date") else ""
+            lines.append(f"- {label}{date_s}: " + " | ".join(parts))
+
+    idx_specs = (
+        (("SPY", "Broad Benchmark A"), ("HSI", "Broad Benchmark B"))
+        if blinded
+        else (("SPY", "S&P 500 (SPY)"), ("HSI", "Hang Seng (HSI)"))
+    )
+    for key, label in idx_specs:
+        idx = macro.get(key)
+        if not isinstance(idx, dict):
+            continue
+        parts = []
+        spot = idx.get("spot", idx.get("value"))
+        if _is_finite_number(spot) and not blinded:
+            parts.append(f"spot {float(spot):.2f}")
+        if _is_finite_number(idx.get("return_5d_pct")):
+            parts.append(f"5d {float(idx['return_5d_pct']):+.2f}%")
+        if _is_finite_number(idx.get("return_20d_pct")):
+            parts.append(f"20d {float(idx['return_20d_pct']):+.2f}%")
+        if idx.get("above_sma_50") is not None:
+            pos = "above" if idx["above_sma_50"] else "below"
+            dist = idx.get("dist_sma_50_pct")
+            dist_s = f" ({float(dist):+.1f}%)" if _is_finite_number(dist) else ""
+            parts.append(f"{pos} 50d SMA{dist_s}")
+        if _is_finite_number(idx.get("realized_vol_20d_pct")):
+            parts.append(f"20d ann. vol {float(idx['realized_vol_20d_pct']):.1f}%")
+        if parts:
+            date_s = f" [as of {idx.get('date')}]" if idx.get("date") else ""
+            lines.append(f"- {label}{date_s}: " + " | ".join(parts))
+
+    sec = macro.get("SECTOR_ETF")
+    if isinstance(sec, dict):
+        sym = "SECTOR_ETF" if blinded else str(sec.get("symbol") or "ETF")
+        bench = "BENCH_01" if blinded else str(sec.get("benchmark") or "BENCH")
+        s_label = "Sector Peer Basket" if blinded else str(sec.get("sector_label") or "Sector")
+        parts = []
+        spot = sec.get("spot", sec.get("value"))
+        if _is_finite_number(spot) and not blinded:
+            parts.append(f"spot {float(spot):.2f}")
+        if _is_finite_number(sec.get("return_5d_pct")):
+            ex5 = sec.get("excess_5d_pct")
+            ex5_s = f" (RS {float(ex5):+.2f}% vs {bench})" if _is_finite_number(ex5) else ""
+            parts.append(f"5d {float(sec['return_5d_pct']):+.2f}%{ex5_s}")
+        if _is_finite_number(sec.get("return_20d_pct")):
+            ex20 = sec.get("excess_20d_pct")
+            ex20_s = f" (RS {float(ex20):+.2f}% vs {bench})" if _is_finite_number(ex20) else ""
+            parts.append(f"20d {float(sec['return_20d_pct']):+.2f}%{ex20_s}")
+        if sec.get("above_sma_50") is not None:
+            parts.append("above 50d SMA" if sec["above_sma_50"] else "below 50d SMA")
+        if _is_finite_number(sec.get("realized_vol_20d_pct")):
+            parts.append(f"20d ann. vol {float(sec['realized_vol_20d_pct']):.1f}%")
+        if parts:
+            date_s = f" [as of {sec.get('date')}]" if sec.get("date") else ""
+            lines.append(f"- Sector ETF ({sym} — {s_label}){date_s}: " + " | ".join(parts))
+
+    if len(lines) <= 3:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def _fmt_fundamental_money(value: object, currency: object) -> str | None:
+    """Format a fundamental currency amount strictly by explicit reporting currency.
+
+    Never infers ``HK$`` from a ``.HK`` ticker because HKEX issuers frequently
+    report financial statements in CNY or USD (``HKEX_REPORTED``).
+    """
+    if not _is_finite_number(value):
+        return None
+    curr = str(currency or "").strip().upper()
+    num = float(value)
+    sign = "-" if num < 0 else ""
+    mag = abs(num)
+    if mag >= 1e12:
+        mag_s = f"{mag / 1e12:.2f}T"
+    elif mag >= 1e9:
+        mag_s = f"{mag / 1e9:.2f}B"
+    elif mag >= 1e6:
+        mag_s = f"{mag / 1e6:.1f}M"
+    else:
+        mag_s = f"{mag:,.2f}"
+
+    if curr == "USD":
+        return f"{sign}${mag_s}"
+    if curr == "HKD":
+        return f"{sign}HK${mag_s}"
+    if curr in {"", "HKEX_REPORTED", "REPORTED", "UNKNOWN"}:
+        return f"{sign}{mag_s} (reported ccy)"
+    return f"{sign}{curr} {mag_s}"
+
+
+def _fmt_fundamental_eps(value: object, currency: object) -> str | None:
+    """Format fundamental EPS strictly by explicit reporting currency."""
+    if not _is_finite_number(value):
+        return None
+    curr = str(currency or "").strip().upper()
+    num = float(value)
+    sign = "-" if num < 0 else ""
+    mag_s = f"{abs(num):.2f}"
+    if curr == "USD":
+        return f"{sign}${mag_s}"
+    if curr == "HKD":
+        return f"{sign}HK${mag_s}"
+    if curr in {"", "HKEX_REPORTED", "REPORTED", "UNKNOWN"}:
+        return f"{sign}{mag_s} (reported ccy)"
+    return f"{sign}{curr} {mag_s}"
+
+
+def _is_sec_fundamental_row(row: dict) -> bool:
+    """Return True iff the fundamental row originates from SEC EDGAR/XBRL."""
+    src = str(row.get("source") or "").strip().lower()
+    form = str(row.get("latest_filing_form") or "").strip().upper()
+    if "hkex" in src or form.startswith("HKEX"):
+        return False
+    if "sec" in src or "edgar" in src or "xbrl" in src:
+        return True
+    if form in {"10-K", "10-Q", "20-F", "6-K", "8-K"}:
+        return True
+    return not _is_hk_ticker(row.get("ticker"))
+
+
+def format_pit_fundamentals_section(
+    fundamentals: list[dict] | None,
+    *,
+    blinded: bool = False,
+) -> str:
+    """Format PIT fundamentals (SEC XBRL or lagged HKEX statements) into a prompt section.
+
+    Accepts the list schema emitted by ``data_sources.pit_fundamentals``.
+    When ``blinded=True``, emits only dimensionless growth, margin, and
+    multiple ratios (omitting absolute currency amounts, company names, and
+    exchange identifiers) to prevent size fingerprinting.
+    """
+    if not isinstance(fundamentals, list) or not fundamentals:
+        return ""
+
+    ok_rows = [
+        r for r in fundamentals
+        if isinstance(r, dict) and str(r.get("availability") or "ok").strip().lower() == "ok"
+    ]
+    all_sec = bool(ok_rows) and all(_is_sec_fundamental_row(r) for r in ok_rows)
+    heading = (
+        "## POINT-IN-TIME FUNDAMENTALS (SEC XBRL)"
+        if (not blinded and all_sec)
+        else "## POINT-IN-TIME FUNDAMENTALS"
+    )
+    lines = [heading]
+
+    for row in fundamentals:
+        if not isinstance(row, dict):
+            continue
+        ticker = str(row.get("ticker") or "ASSET").strip()
+        avail = str(row.get("availability") or "ok").strip().lower()
+        if avail != "ok":
+            reason = "unavailable in point-in-time archive" if blinded else avail
+            lines.append(
+                f"- {ticker}: Point-in-time fundamentals unavailable ({reason}). "
+                f"Do not fabricate valuation ratios; prefer NO_EDGE for fundamentals-dependent horizons."
+            )
+            continue
+
+        is_sec = _is_sec_fundamental_row(row)
+        raw_curr = str(row.get("currency") or ("USD" if is_sec else "HKEX_REPORTED")).strip().upper()
+        header_line = f"### {ticker}"
+        if not blinded and row.get("latest_filing_form") and row.get("latest_filing_date"):
+            days_s = (
+                f", {row['days_since_filing']}d prior"
+                if _is_finite_number(row.get("days_since_filing"))
+                else ""
+            )
+            if is_sec:
+                header_line += (
+                    f" [SOURCE: SEC {ticker} {row['latest_filing_form']}, "
+                    f"filed {row['latest_filing_date']}{days_s}]"
+                )
+            else:
+                src_label = str(row.get("source") or "PIT Statements").strip()
+                header_line += (
+                    f" [SOURCE: {src_label} {ticker} {row['latest_filing_form']}, "
+                    f"as of {row['latest_filing_date']}{days_s}]"
+                )
+        elif not blinded and row.get("source"):
+            header_line += f" [SOURCE: {str(row['source']).strip()}]"
+        elif blinded and _is_finite_number(row.get("days_since_filing")):
+            header_line += f" [SOURCE: PIT Filing, {int(row['days_since_filing'])}d prior]"
+        lines.append(header_line)
+
+        if not blinded and raw_curr == "HKEX_REPORTED":
+            lines.append(
+                "- Currency Note: Statement totals are in issuer reporting currency "
+                "(HKEX_REPORTED — may be CNY, USD, or HKD; do not assume HK$ for statement totals)."
+            )
+        elif not blinded and raw_curr in {"REPORTED", "UNKNOWN"}:
+            lines.append(
+                "- Currency Note: Statement totals are in issuer reporting currency "
+                "(exact reporting currency code unspecified)."
+            )
+
+        # Growth & scale
+        scale_parts: list[str] = []
+        if not blinded:
+            rev_s = _fmt_fundamental_money(row.get("ttm_revenue"), raw_curr)
+            if rev_s:
+                scale_parts.append(f"TTM Revenue: {rev_s}")
+        if _is_finite_number(row.get("yoy_revenue_growth_pct")):
+            scale_parts.append(f"YoY Revenue Growth: {float(row['yoy_revenue_growth_pct']):+.1f}%")
+        if scale_parts:
+            lines.append("- Scale & Growth: " + " | ".join(scale_parts))
+
+        # Profitability margins (dimensionless — safe in both unblinded & blinded)
+        margin_parts: list[str] = []
+        for label, key in (
+            ("Gross", "gross_margin_pct"),
+            ("Operating", "operating_margin_pct"),
+            ("Net", "net_margin_pct"),
+            ("FCF", "fcf_margin_pct"),
+        ):
+            if _is_finite_number(row.get(key)):
+                margin_parts.append(f"{label}: {float(row[key]):.1f}%")
+        if margin_parts:
+            lines.append("- Margins (TTM): " + " | ".join(margin_parts))
+
+        # Earnings & PIT trailing valuation
+        val_parts: list[str] = []
+        if not blinded:
+            eps_s = _fmt_fundamental_eps(row.get("ttm_eps"), raw_curr)
+            if eps_s:
+                val_parts.append(f"TTM EPS: {eps_s}")
+        if _is_finite_number(row.get("pit_pe_ratio")) and float(row["pit_pe_ratio"]) > 0:
+            val_parts.append(f"PIT Trailing P/E: {float(row['pit_pe_ratio']):.1f}x")
+        if val_parts:
+            lines.append("- Valuation: " + " | ".join(val_parts))
+
+        # Cash flow & balance sheet
+        bs_parts: list[str] = []
+        if not blinded:
+            fcf_s = _fmt_fundamental_money(row.get("free_cash_flow_ttm"), raw_curr)
+            cash_s = _fmt_fundamental_money(row.get("cash_and_equivalents"), raw_curr)
+            debt_s = _fmt_fundamental_money(row.get("total_debt"), raw_curr)
+            if fcf_s:
+                bs_parts.append(f"TTM FCF: {fcf_s}")
+            if cash_s:
+                bs_parts.append(f"Cash: {cash_s}")
+            if debt_s:
+                bs_parts.append(f"Total Debt: {debt_s}")
+        else:
+            cash = row.get("cash_and_equivalents")
+            debt = row.get("total_debt")
+            if _is_finite_number(cash) and _is_finite_number(debt) and float(debt) > 0:
+                bs_parts.append(f"Cash/Debt Ratio: {float(cash) / float(debt):.2f}x")
+            elif _is_finite_number(cash) and _is_finite_number(debt) and float(debt) == 0:
+                bs_parts.append("Balance Sheet: zero reported debt")
+        if bs_parts:
+            lines.append("- Cash Flow & Balance Sheet: " + " | ".join(bs_parts))
+
+        if not blinded and row.get("latest_period_end"):
+            lines.append(f"- Latest Period End: {row['latest_period_end']}")
+        lines.append("")
+
+    if len(lines) <= 1:
+        return ""
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def format_pit_filings_section(
+    filings: list[dict] | None,
+    *,
+    blinded: bool = False,
+) -> str:
+    """Format PIT SEC filing metadata (10-K/10-Q/8-K) or delegate live filings."""
+    if not isinstance(filings, list) or not filings:
+        heading = "## RECENT FILINGS" if blinded else "## RECENT SEC FILINGS"
+        return f"{heading}\nNo recent filings data available.\n"
+
+    is_pit = any(
+        isinstance(f, dict)
+        and (
+            f.get("point_in_time")
+            or f.get("filing_date")
+            or f.get("items") is not None
+            or f.get("item_descriptions") is not None
+        )
+        and not f.get("text_sections")
+        for f in filings
+    )
+    if not is_pit:
+        from data_sources.sec_edgar import format_filings_for_prompt
+
+        return format_filings_for_prompt(filings)
+
+    heading = "## RECENT FILINGS" if blinded else "## RECENT SEC FILINGS"
+    lines = [heading, ""]
+    for f in filings:
+        if not isinstance(f, dict):
+            continue
+        if f.get("error"):
+            lines.append(f"- {f['error']}")
+            continue
+        ticker = str(f.get("ticker") or ("ASSET" if blinded else f.get("company") or "?")).strip()
+        form = str(f.get("form") or f.get("type") or "?").strip()
+        fdate = str(f.get("filing_date") or f.get("date") or "?").strip()
+        rdate = str(f.get("report_date") or "").strip()
+        days_ago = f.get("days_since_filing")
+        meta_bits = [f"filed {fdate}"]
+        if rdate:
+            meta_bits.append(f"period {rdate}")
+        if _is_finite_number(days_ago):
+            meta_bits.append(f"{int(days_ago)}d prior")
+        if blinded:
+            src_tag = "[SOURCE: PIT Filing]"
+        else:
+            f_src = str(f.get("source") or "").strip()
+            if not f_src or "sec" in f_src.lower() or "edgar" in f_src.lower():
+                src_tag = f"[SOURCE: SEC {ticker} {form}]"
+            else:
+                src_tag = f"[SOURCE: {f_src} {ticker} {form}]"
+        lines.append(f"### {ticker}: {form} ({', '.join(meta_bits)}) {src_tag}")
+
+        item_descs = f.get("item_descriptions")
+        items = f.get("items")
+        if isinstance(item_descs, list) and item_descs:
+            lines.append(f"- Disclosed Items: {', '.join(str(x) for x in item_descs)}")
+        elif isinstance(items, list) and items:
+            lines.append(f"- Disclosed Items: {', '.join(str(x) for x in items)}")
+
+        desc = str(f.get("description") or "").strip()
+        if desc:
+            lines.append(f"- Description: {desc}")
+
+        note = str(f.get("text_extraction_note") or "").strip()
+        if note and not blinded:
+            lines.append(f"- Note: {note}")
+        lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def build_analysis_prompt(
     sector: dict,
     news: list[dict],
     prices: list[dict],
     filings: list[dict],
     technicals: list[dict] | None = None,
+    macro: dict | None = None,
+    fundamentals: list[dict] | None = None,
+    *,
+    blinded: bool = False,
 ) -> str:
     """
     Assemble the full analysis prompt with real data injected.
 
     This is what gets sent to the LLM along with SYSTEM_PROMPT_ANALYST.
-    Now includes technical analysis indicators alongside price data.
+    Now includes technical analysis indicators, optional PIT cross-asset macro
+    regime, optional PIT SEC XBRL fundamentals, and PIT/live SEC filings.
     """
     has_hk_tickers = (
-        any(_is_hk_ticker(t) for t in (sector.get("tickers") or []))
-        or any(_is_hk_ticker(p.get("ticker")) for p in (prices or []) if isinstance(p, dict))
-        or any(_is_hk_ticker(ta.get("ticker")) for ta in (technicals or []) if isinstance(ta, dict))
+        not blinded
+        and (
+            any(_is_hk_ticker(t) for t in (sector.get("tickers") or []))
+            or any(_is_hk_ticker(p.get("ticker")) for p in (prices or []) if isinstance(p, dict))
+            or any(_is_hk_ticker(ta.get("ticker")) for ta in (technicals or []) if isinstance(ta, dict))
+        )
     )
 
     # Format news — use condensed_summary (from summarize node) when
@@ -284,7 +745,7 @@ def build_analysis_prompt(
         if p.get("error"):
             prices_text += f"- {p['ticker']}: Error fetching data — {p['error']}\n"
             continue
-        ccy = _currency_prefix(p.get("ticker"), p)
+        ccy = "$" if blinded else _currency_prefix(p.get("ticker"), p)
         prices_text += (
             f"- {p['ticker']}: {ccy}{p['price']} "
             f"(1W: {p['change_1w_pct']:+.1f}%, 1M: {p['change_1m_pct']:+.1f}%) "
@@ -307,7 +768,7 @@ def build_analysis_prompt(
             if ta.get("error"):
                 ta_text += f"- {ta['ticker']}: {ta['error']}\n"
                 continue
-            ccy = _currency_prefix(ta.get("ticker"), ta)
+            ccy = "$" if blinded else _currency_prefix(ta.get("ticker"), ta)
             ta_text += f"### {ta['ticker']}\n"
             ta_text += f"- Price: {ccy}{ta.get('current_price', 'N/A')}\n"
             ta_text += f"- RSI(14): {ta.get('rsi_14', 'N/A')}"
@@ -361,10 +822,13 @@ def build_analysis_prompt(
         supplies_to = ", ".join(info.get("supplies_to", []))
         chain_text += f"- {ticker} ({info['role']}) → supplies to: {supplies_to}\n"
 
-    # Format filings — now includes actual text sections (MD&A, Risk Factors)
-    # when available, not just one-liner descriptions
-    from data_sources.sec_edgar import format_filings_for_prompt
-    filings_text = format_filings_for_prompt(filings) if filings else "## RECENT SEC FILINGS\nNo recent filings data available.\n"
+    # Format filings — supports both live SEC filings (with MD&A/Risk text)
+    # and PIT SEC filing metadata (10-K/10-Q/8-K strictly filed <= cutoff).
+    filings_text = format_pit_filings_section(filings, blinded=blinded)
+
+    # Format optional PIT cross-asset macro regime & PIT SEC XBRL fundamentals
+    macro_text = format_pit_macro_section(macro, blinded=blinded)
+    fundamentals_text = format_pit_fundamentals_section(fundamentals, blinded=blinded)
 
     # Quantitative regime anchor summary (helps calibrate direction & expected move)
     regime_lines = ["## QUANTITATIVE REGIME ANCHORS"]
@@ -377,8 +841,10 @@ def build_analysis_prompt(
             sma50 = ta.get("sma_50")
             vol20 = ta.get("volatility_20d")
             rsi = ta.get("rsi_14")
+            bb = ta.get("bb_position")
             ex5 = ta.get("excess_5d_pct")
             ex21 = ta.get("excess_21d_pct")
+            ex63 = ta.get("excess_63d_pct")
             parts = [f"- {tk}:"]
             if isinstance(px, (int, float)) and isinstance(sma50, (int, float)) and sma50 > 0:
                 dist = (px - sma50) / sma50 * 100.0
@@ -386,6 +852,11 @@ def build_analysis_prompt(
             if isinstance(rsi, (int, float)):
                 zone = "overbought" if rsi > 70 else ("oversold" if rsi < 30 else "neutral-band")
                 parts.append(f"RSI {rsi:.1f} ({zone})")
+            if isinstance(bb, (int, float)):
+                if bb >= 0.85:
+                    parts.append(f"BB {bb:.2f} (upper-extreme mean-reversion risk)")
+                elif bb <= 0.15:
+                    parts.append(f"BB {bb:.2f} (lower-extreme mean-reversion risk)")
             if isinstance(vol20, (int, float)) and vol20 > 0:
                 band_5d = round(min(3.0, max(0.5, 0.5 * vol20 * (5 ** 0.5))), 2)
                 parts.append(f"est. 5d vol ~{vol20 * (5 ** 0.5):.1f}% (neutral band ±{band_5d:.1f}%)")
@@ -393,8 +864,24 @@ def build_analysis_prompt(
                 parts.append(f"5d rel. strength {ex5:+.1f}%")
             if isinstance(ex21, (int, float)):
                 parts.append(f"1m rel. strength {ex21:+.1f}%")
+            if isinstance(ex63, (int, float)):
+                parts.append(f"3m rel. strength {ex63:+.1f}%")
             if len(parts) > 1:
                 regime_lines.append(" | ".join(parts))
+    if isinstance(macro, dict) and isinstance(macro.get("_regime"), dict):
+        reg = macro["_regime"]
+        macro_bits: list[str] = []
+        if reg.get("risk_regime"):
+            macro_bits.append(f"macro regime {str(reg['risk_regime']).upper()}")
+        if _is_finite_number(reg.get("vix_spot")):
+            macro_bits.append(f"VIX {float(reg['vix_spot']):.1f} ({reg.get('vix_regime', 'n/a')})")
+        if _is_finite_number(reg.get("treasury_10y_20d_bps")):
+            macro_bits.append(f"10Y 20d {float(reg['treasury_10y_20d_bps']):+.1f} bps")
+        if _is_finite_number(reg.get("sector_excess_20d_pct")):
+            sec_lbl = "Sector ETF" if blinded else str(reg.get("sector_etf_symbol") or "Sector ETF")
+            macro_bits.append(f"{sec_lbl} 20d RS {float(reg['sector_excess_20d_pct']):+.1f}%")
+        if macro_bits:
+            regime_lines.append("- Cross-Asset Context: " + " | ".join(macro_bits))
     regime_text = "\n".join(regime_lines) + "\n" if len(regime_lines) > 1 else ""
 
     resolved_tickers = list(dict.fromkeys(
@@ -417,6 +904,22 @@ def build_analysis_prompt(
     )
     hk_guardrail_line = f"\n- {HKEX_CURRENCY_GUARDRAIL}" if has_hk_tickers else ""
 
+    source_examples = (
+        "[SOURCE: PIT OHLCV/Technicals], [SOURCE: PIT Cross-Asset Macro], [SOURCE: PIT Filing], or the archive headline source"
+        if blinded
+        else "[SOURCE: Yahoo Finance OHLCV/Technicals], [SOURCE: Yahoo Finance Macro], [SOURCE: FRED DGS10], [SOURCE: SEC <ticker> 10-Q], or the exact news publisher"
+    )
+    filing_reminder = (
+        "When filing or point-in-time fundamental ratios are available, reference margins, growth, and valuation — cite as [SOURCE: PIT Filing]; when unavailable, do NOT fabricate ratios and prefer NO_EDGE"
+        if blinded
+        else "When SEC filing or PIT fundamental data is available, reference management disclosures and margins/growth/valuation — cite as [SOURCE: SEC <ticker> 10-K] etc.; when unavailable, do NOT fabricate ratios and prefer NO_EDGE"
+    )
+    header_data_note = (
+        "including technical indicators, cross-asset macro regime, fundamentals, and filing disclosures when provided"
+        if blinded
+        else "including technical indicators, macro regime, fundamentals, and SEC filing content when provided"
+    )
+
     # Assemble the full prompt
     prompt = f"""Analyze the **{sector['name']}** sector for this week's report.
 
@@ -428,22 +931,21 @@ def build_analysis_prompt(
 {prices_text}
 ---
 {ta_text}
-{("---\n" + regime_text) if regime_text else ""}---
+{("---\n" + macro_text) if macro_text else ""}{("---\n" + fundamentals_text) if fundamentals_text else ""}{("---\n" + regime_text) if regime_text else ""}---
 {chain_text}
 ---
 {filings_text}
 ---
 
-Using ALL the data above (including technical indicators and SEC filing content), produce a 
+Using ALL the data above ({header_data_note}), produce a 
 comprehensive weekly analysis report following the exact format specified in your instructions.
 
 Remember:
-- Cite sources for EVERY factual claim using specific provider/series tags (e.g., [SOURCE: Yahoo Finance OHLCV/Technicals], [SOURCE: FRED DGS10], [SOURCE: SEC <ticker> 10-Q], or the exact news publisher)
+- Cite sources for EVERY factual claim using specific provider/series tags (e.g., {source_examples})
 - Trace supply chain effects to at least the SECOND order
-- Include specific numbers from the stock data AND technical indicators
-- Reference technical signals (RSI, MACD, volume anomalies) when they support or contradict your thesis
-- When SEC filing text is available, reference management's own commentary (MD&A, Risk Factors)
-  to support or challenge your thesis — cite as [SOURCE: SEC <ticker> 10-K] etc.
+- Include specific numbers from the stock data, fundamentals, macro regime, AND technical indicators
+- Reference technical signals (RSI, MACD, Bollinger extremes, volume anomalies) and distinguish 5-trading-day short-horizon mean-reversion risk from 20-trading-day structural trend & relative strength
+- {filing_reminder}
 - Verify every invalidation condition is NOT already breached by today's data
 - Be honest about what you DON'T know{single_ticker_line}{hk_guardrail_line}
 """

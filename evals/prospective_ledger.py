@@ -102,6 +102,8 @@ DEFAULT_MODEL_ID = "gemini-helium-medium"
 DEFAULT_TEMPERATURE = 0.0
 DEFAULT_EXECUTION = "next_open"
 DEFAULT_HORIZON_DAYS = horizon_svc.HORIZON_TRADING_DAYS  # 5 trading sessions
+MEDIUM_HORIZON_DAYS = 20  # 20 trading sessions (~1 month medium horizon)
+SUPPORTED_MULTI_HORIZONS: tuple[int, ...] = (DEFAULT_HORIZON_DAYS, MEDIUM_HORIZON_DAYS)
 
 DEFAULT_UNIVERSE: tuple[tuple[str, str, str], ...] = (
     ("NVDA", "NVIDIA", "Semiconductors / AI"),
@@ -300,6 +302,71 @@ def _parse_utc_timestamp(value: Any) -> datetime | None:
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _validate_horizon_days(value: Any, *, field_name: str = "horizon_days") -> int:
+    """Validate that a trading-day horizon is a finite positive integer."""
+    if isinstance(value, bool) or not horizon_svc._is_finite_real(value):
+        raise ValueError(f"{field_name} must be a positive integer, got {value!r}")
+    as_float = float(value)
+    as_int = int(round(as_float))
+    if abs(as_float - as_int) > 1e-9 or as_int < 1:
+        raise ValueError(f"{field_name} must be a positive integer >= 1, got {value!r}")
+    return as_int
+
+
+def _normalize_horizon_stance(raw_val: Any) -> str | None:
+    text = str(raw_val or "").strip().upper().replace("-", "_")
+    text = re.sub(r"\s+", "_", text)
+    if text in {"BUY", "SELL", "HOLD", "AVOID", "NO_EDGE", "BULLISH", "BEARISH", "NEUTRAL", "LONG", "SHORT"}:
+        return text
+    if text in {"ABSTAIN", "INSUFFICIENT", "PASS"}:
+        return "NO_EDGE"
+    return None
+
+
+def _prediction_direction_for_horizon(
+    pred: dict[str, Any], target_horizon_days: int
+) -> str | None:
+    """Resolve the recorded directional call for ``target_horizon_days``.
+
+    - For the prediction's primary recorded horizon (default ``5``), returns
+      ``pred.get("predicted_direction")`` verbatim (100% Week 1 compatible).
+    - For medium horizons (``>= 15`` trading days, e.g. ``20``), reads
+      ``house_horizons.medium.stance`` (full-desk) or
+      ``single_llm_detail.horizons.medium.stance`` (single-llm), returning
+      ``None`` when no medium-horizon stance was recorded (never fabricating a
+      20d call from a 5d call).
+    - For non-primary short horizons (``< 15``), reads ``horizons.short.stance``
+      when present, falling back to ``predicted_direction``.
+    """
+    primary_h = int(pred.get("horizon_days") or DEFAULT_HORIZON_DAYS)
+    if target_horizon_days == primary_h:
+        return pred.get("predicted_direction")
+
+    if pred.get("unparsed"):
+        return None
+
+    house_h = pred.get("house_horizons") if isinstance(pred.get("house_horizons"), dict) else {}
+    single_detail = pred.get("single_llm_detail") if isinstance(pred.get("single_llm_detail"), dict) else {}
+    single_h = single_detail.get("horizons") if isinstance(single_detail.get("horizons"), dict) else {}
+
+    if target_horizon_days >= 15:
+        for h_container in (house_h, single_h):
+            med = h_container.get("medium")
+            if isinstance(med, dict):
+                stance = _normalize_horizon_stance(med.get("stance") or med.get("action") or med.get("signal"))
+                if stance is not None:
+                    return stance
+        return None
+
+    for h_container in (house_h, single_h):
+        short_b = h_container.get("short")
+        if isinstance(short_b, dict):
+            stance = _normalize_horizon_stance(short_b.get("stance") or short_b.get("action") or short_b.get("signal"))
+            if stance is not None:
+                return stance
+    return pred.get("predicted_direction")
 
 
 # ── Provenance & Prompt Builders ────────────────────────────────────
@@ -672,6 +739,7 @@ def freeze_week(
     model_id: str = DEFAULT_MODEL_ID,
     temperature: float = DEFAULT_TEMPERATURE,
     execution: str = DEFAULT_EXECUTION,
+    horizon_days: int = DEFAULT_HORIZON_DAYS,
     ledger_dir: Path | str = DEFAULT_LEDGER_DIR,
     packet_out: Path | str | None = None,
     overwrite: bool = False,
@@ -686,6 +754,7 @@ def freeze_week(
     mode_exec = str(execution or DEFAULT_EXECUTION).strip().lower()
     if mode_exec not in _VALID_EXECUTIONS:
         raise ValueError(f"Unsupported execution {execution!r}: expected 'next_open' or 'close'")
+    resolved_horizon_days = _validate_horizon_days(horizon_days)
     if not horizon_svc._is_finite_real(temperature) or float(temperature) < 0.0:
         raise ValueError(f"temperature must be a finite number >= 0.0, got {temperature!r}")
     clean_model_id = str(model_id or DEFAULT_MODEL_ID).strip()
@@ -789,7 +858,7 @@ def freeze_week(
         "model_id": clean_model_id,
         "temperature": float(temperature),
         "execution": mode_exec,
-        "horizon_days": DEFAULT_HORIZON_DAYS,
+        "horizon_days": resolved_horizon_days,
         "use_lessons": False,
         "use_hk_total_return_bench": True,
     }
@@ -1319,6 +1388,17 @@ def _build_single_llm_record_fields(
             val_status = ""
 
     raw_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+    single_detail: dict[str, Any] = {
+        "catalyst": parsed["catalyst"],
+        "risk": parsed["risk"],
+        "invalidation_price": parsed["invalidation_price"],
+        "one_line": parsed["one_line"],
+        "validation_status": val_status,
+        "validation_discrepancies": val_discrepancies,
+        "error": str(item.get("error") or ""),
+    }
+    if parsed.get("horizons"):
+        single_detail["horizons"] = parsed["horizons"]
     return {
         "predicted_direction": parsed["direction"],
         "conviction": parsed["conviction"],
@@ -1329,15 +1409,7 @@ def _build_single_llm_record_fields(
         "house_verdict": None,
         "house_horizons": None,
         "specialist_votes": [],
-        "single_llm_detail": {
-            "catalyst": parsed["catalyst"],
-            "risk": parsed["risk"],
-            "invalidation_price": parsed["invalidation_price"],
-            "one_line": parsed["one_line"],
-            "validation_status": val_status,
-            "validation_discrepancies": val_discrepancies,
-            "error": str(item.get("error") or ""),
-        },
+        "single_llm_detail": single_detail,
         "raw_response_sha256": raw_hash,
     }
 
@@ -1348,6 +1420,7 @@ def record_predictions(
     ledger_dir: Path | str = DEFAULT_LEDGER_DIR,
     model_id_override: str | None = None,
     recorded_at_utc: str | None = None,
+    horizon_days: int | None = None,
 ) -> dict[str, Any]:
     """Validate and append hash-chained prediction records into `ledger.jsonl`.
 
@@ -1416,6 +1489,18 @@ def record_predictions(
         temperature = snap_prov.get("temperature", DEFAULT_TEMPERATURE)
     if not horizon_svc._is_finite_real(temperature) or float(temperature) < 0.0:
         raise LedgerError(f"Invalid temperature: {temperature!r}")
+
+    raw_horizon = (
+        horizon_days
+        if horizon_days is not None
+        else payload.get("horizon_days")
+        if payload.get("horizon_days") is not None
+        else snap_prov.get("horizon_days", DEFAULT_HORIZON_DAYS)
+    )
+    try:
+        resolved_record_horizon = _validate_horizon_days(raw_horizon)
+    except ValueError as exc:
+        raise LedgerError(str(exc)) from exc
 
     rec_ts = recorded_at_utc or _utc_now_iso()
     rec_dt = _parse_utc_timestamp(rec_ts)
@@ -1492,7 +1577,7 @@ def record_predictions(
             "model_id": model_id,
             "temperature": float(temperature),
             "execution": snap_execution,
-            "horizon_days": int(snap_prov.get("horizon_days") or DEFAULT_HORIZON_DAYS),
+            "horizon_days": resolved_record_horizon,
             "use_lessons": False,
             "git_sha": str(snap_prov.get("git_sha") or get_git_sha()),
             "prompt_sha256": mode_prompt_hash,
@@ -1630,7 +1715,7 @@ def verify_integrity(*, ledger_dir: Path | str = DEFAULT_LEDGER_DIR) -> dict[str
     # 3. Verify settlements.jsonl hash chain and prediction bindings
     settlements_head = GENESIS_HASH
     settlements_checked = 0
-    seen_settled_shas: set[str] = set()
+    seen_settled_keys: set[tuple[str, int]] = set()
 
     spath = _settlements_path(ledger_root)
     if spath.exists():
@@ -1668,10 +1753,21 @@ def verify_integrity(*, ledger_dir: Path | str = DEFAULT_LEDGER_DIR) -> dict[str
             expected_prev_stored = stored_sha if _SHA256_HEX_RE.match(stored_sha) else computed_sha
             settlements_head = expected_prev_stored
 
+            raw_h_days = row.get("horizon_days", DEFAULT_HORIZON_DAYS)
+            try:
+                row_horizon_days = _validate_horizon_days(raw_h_days)
+            except ValueError as exc:
+                errors.append(f"{label}: invalid horizon_days ({exc})")
+                row_horizon_days = DEFAULT_HORIZON_DAYS
+
             pred_sha = str(row.get("prediction_entry_sha256") or "")
-            if pred_sha in seen_settled_shas:
-                errors.append(f"{label}: duplicate settlement for prediction_entry_sha256={pred_sha[:16]}...")
-            seen_settled_shas.add(pred_sha)
+            settle_key = (pred_sha, row_horizon_days)
+            if settle_key in seen_settled_keys:
+                errors.append(
+                    f"{label}: duplicate settlement for prediction_entry_sha256={pred_sha[:16]}... "
+                    f"(horizon_days={row_horizon_days})"
+                )
+            seen_settled_keys.add(settle_key)
 
             pred = predictions_by_sha.get(pred_sha)
             if pred is None:
@@ -1679,12 +1775,19 @@ def verify_integrity(*, ledger_dir: Path | str = DEFAULT_LEDGER_DIR) -> dict[str
                     f"{label}: references unknown prediction_entry_sha256={pred_sha[:16]}..."
                 )
             else:
-                for field_name in ("as_of_date", "ticker", "mode", "model_id", "predicted_direction"):
+                for field_name in ("as_of_date", "ticker", "mode", "model_id"):
                     if row.get(field_name) != pred.get(field_name):
                         errors.append(
                             f"{label}: field {field_name!r} mismatch vs prediction "
                             f"({row.get(field_name)!r} != {pred.get(field_name)!r})"
                         )
+                expected_dir = _prediction_direction_for_horizon(pred, row_horizon_days)
+                if row.get("predicted_direction") != expected_dir:
+                    errors.append(
+                        f"{label}: field 'predicted_direction' mismatch vs prediction "
+                        f"for horizon_days={row_horizon_days} "
+                        f"({row.get('predicted_direction')!r} != {expected_dir!r})"
+                    )
                 if row.get("prediction_entry_id") != pred.get("entry_id"):
                     errors.append(f"{label}: prediction_entry_id mismatch vs prediction")
 
@@ -1705,6 +1808,11 @@ def verify_integrity(*, ledger_dir: Path | str = DEFAULT_LEDGER_DIR) -> dict[str
                     if settled_d <= entry_d:
                         errors.append(
                             f"{label}: settled_on ({settled_d}) must be strictly > entry_date ({entry_d})"
+                        )
+                    elif (settled_d - entry_d).days < row_horizon_days:
+                        errors.append(
+                            f"{label}: premature settlement span {(settled_d - entry_d).days}d "
+                            f"< horizon_days={row_horizon_days}"
                         )
                 except ValueError as exc:
                     errors.append(f"{label}: invalid settlement dates ({exc})")
@@ -1728,8 +1836,9 @@ def verify_integrity(*, ledger_dir: Path | str = DEFAULT_LEDGER_DIR) -> dict[str
                             f"{label}: round_trip_cost_bps mismatch "
                             f"(expected={cost_expected}, got={row.get('round_trip_cost_bps')!r})"
                         )
-                    h_days = int(row.get("horizon_days") or DEFAULT_HORIZON_DAYS)
-                    band_expected = horizon_svc.neutral_band(row.get("realized_vol_pct"), horizon_days=h_days)
+                    band_expected = horizon_svc.neutral_band(
+                        row.get("realized_vol_pct"), horizon_days=row_horizon_days
+                    )
                     corr_expected = horizon_svc.is_correct(
                         row.get("predicted_direction"),
                         float(row["change_pct"]),
@@ -1758,16 +1867,33 @@ def settle(
     *,
     ledger_dir: Path | str = DEFAULT_LEDGER_DIR,
     settled_at_utc: str | None = None,
+    horizon_days: int | None = None,
+    horizons: list[int] | tuple[int, ...] | None = None,
 ) -> dict[str, Any]:
     """Settle all matured unsettled predictions into append-only `settlements.jsonl`.
 
     - Never mutates `ledger.jsonl`.
-    - Uses `close_at_horizon(ticker, as_of_date, trading_days=5, execution="next_open",
-      use_hk_total_return_bench=True)` (preserving each prediction's recorded execution
-      mode and horizon_days).
+    - Supports multi-horizon settlement (`horizon_days=5` default, plus optional
+      `horizon_days=20` or `horizons=(5, 20)` medium-horizon tracking) keyed by
+      `(prediction_entry_sha256, horizon_days)` without altering existing Week 1
+      ledger records.
+    - Uses `close_at_horizon(ticker, as_of_date, trading_days=target_h,
+      execution="next_open", use_hk_total_return_bench=True)`.
     - Leaves unfinished horizons strictly `pending` (never truncating).
-    - Idempotent: re-running on already-settled entries writes 0 rows.
+    - Idempotent: re-running on already-settled `(prediction, horizon)` writes 0 rows.
     """
+    if horizon_days is not None and horizons is not None:
+        raise ValueError("Specify either horizon_days or horizons, not both")
+
+    explicit_horizons: list[int] | None = None
+    if horizons is not None:
+        parsed_h = [_validate_horizon_days(h, field_name="horizons") for h in horizons]
+        if not parsed_h:
+            raise ValueError("horizons must be non-empty when specified")
+        explicit_horizons = sorted(set(parsed_h))
+    elif horizon_days is not None:
+        explicit_horizons = [_validate_horizon_days(horizon_days)]
+
     ledger_root = Path(ledger_dir)
     integrity = verify_integrity(ledger_dir=ledger_root)
     if not integrity["ok"]:
@@ -1778,7 +1904,13 @@ def settle(
     predictions = _read_jsonl_strict(_ledger_path(ledger_root))
     existing_settlements = _read_jsonl_strict(_settlements_path(ledger_root))
 
-    settled_pred_shas = {str(s["prediction_entry_sha256"]) for s in existing_settlements}
+    settled_keys: set[tuple[str, int]] = {
+        (
+            str(s["prediction_entry_sha256"]),
+            int(s.get("horizon_days") or DEFAULT_HORIZON_DAYS),
+        )
+        for s in existing_settlements
+    }
     prev_hash = existing_settlements[-1]["entry_sha256"] if existing_settlements else GENESIS_HASH
     next_seq = len(existing_settlements) + 1
 
@@ -1789,160 +1921,186 @@ def settle(
 
     outcome_cache: dict[tuple[str, str, int, str], dict[str, Any] | None] = {}
     new_settlements: list[dict[str, Any]] = []
+    already_settled_targeted = 0
     still_pending = 0
+    by_horizon_counts: dict[str, dict[str, int]] = {}
+    horizons_seen: set[int] = set()
+
+    def _bump_h(h_val: int, field: str) -> None:
+        hk = f"{h_val}d"
+        bucket = by_horizon_counts.setdefault(
+            hk, {"already_settled": 0, "newly_settled": 0, "still_pending": 0}
+        )
+        bucket[field] += 1
 
     for pred in predictions:
         pred_sha = str(pred["entry_sha256"])
-        if pred_sha in settled_pred_shas:
-            continue
+        pred_primary_h = int(pred.get("horizon_days") or DEFAULT_HORIZON_DAYS)
+        target_list = explicit_horizons if explicit_horizons is not None else [pred_primary_h]
 
-        ticker = canonicalize_ticker(str(pred["ticker"]))
-        as_of_date = str(pred["as_of_date"])
-        horizon_days = int(pred.get("horizon_days") or DEFAULT_HORIZON_DAYS)
-        execution = str(pred.get("execution") or DEFAULT_EXECUTION).strip().lower()
+        for target_h in target_list:
+            horizons_seen.add(target_h)
+            s_key = (pred_sha, target_h)
+            if s_key in settled_keys:
+                already_settled_targeted += 1
+                _bump_h(target_h, "already_settled")
+                continue
 
-        cache_key = (ticker, as_of_date, horizon_days, execution)
-        if cache_key not in outcome_cache:
-            outcome_cache[cache_key] = close_at_horizon(
-                ticker,
-                as_of_date,
-                trading_days=horizon_days,
-                execution=execution,
-                use_hk_total_return_bench=True,
-            )
-        outcome = outcome_cache[cache_key]
-        if not isinstance(outcome, dict) or outcome.get("resolution_status") != "resolved":
-            still_pending += 1
-            continue
+            ticker = canonicalize_ticker(str(pred["ticker"]))
+            as_of_date = str(pred["as_of_date"])
+            execution = str(pred.get("execution") or DEFAULT_EXECUTION).strip().lower()
 
-        # Defensive zero-lookahead validation on the returned outcome window
-        raw_change = outcome.get("change_pct")
-        raw_p0 = outcome.get("price_at")
-        raw_p1 = outcome.get("price")
-        if (
-            not horizon_svc._is_finite_real(raw_change)
-            or not horizon_svc._is_finite_real(raw_p0)
-            or not horizon_svc._is_finite_real(raw_p1)
-            or float(raw_p0) <= 0
-            or float(raw_p1) <= 0
-        ):
-            still_pending += 1
-            continue
-        try:
-            as_of_d = _parse_cutoff_date(as_of_date)
-            entry_d = _parse_cutoff_date(str(outcome.get("entry_date") or ""))
-            settled_d = _parse_cutoff_date(str(outcome.get("settled_on") or ""))
-        except ValueError:
-            still_pending += 1
-            continue
-        if execution == "next_open" and entry_d <= as_of_d:
-            still_pending += 1
-            continue
-        if execution == "close" and entry_d < as_of_d:
-            still_pending += 1
-            continue
-        if settled_d <= entry_d:
-            still_pending += 1
-            continue
-
-        # Reject backdated settlement timestamps explicitly
-        pred_dt = _parse_utc_timestamp(pred.get("recorded_at_utc"))
-        if pred_dt is not None and ts_now_dt < pred_dt:
-            if settled_at_utc is not None:
-                raise LedgerError(
-                    f"Backdated settlement rejected: settled_at_utc ({ts_now}) precedes "
-                    f"prediction recorded_at_utc ({pred.get('recorded_at_utc')})"
+            cache_key = (ticker, as_of_date, target_h, execution)
+            if cache_key not in outcome_cache:
+                outcome_cache[cache_key] = close_at_horizon(
+                    ticker,
+                    as_of_date,
+                    trading_days=target_h,
+                    execution=execution,
+                    use_hk_total_return_bench=True,
                 )
-            row_settled_ts = pred["recorded_at_utc"]
-        else:
-            row_settled_ts = ts_now
+            outcome = outcome_cache[cache_key]
+            if not isinstance(outcome, dict) or outcome.get("resolution_status") != "resolved":
+                still_pending += 1
+                _bump_h(target_h, "still_pending")
+                continue
 
-        change_pct = round(float(raw_change), 4)
-        bench_ret_raw = outcome.get("benchmark_return_pct")
-        bench_ret = round(float(bench_ret_raw), 4) if horizon_svc._is_finite_real(bench_ret_raw) else None
-        raw_excess_raw = outcome.get("excess_return_pct")
-        raw_excess = round(float(raw_excess_raw), 4) if horizon_svc._is_finite_real(raw_excess_raw) else None
-        vol_raw = outcome.get("realized_vol_pct")
-        realized_vol = round(float(vol_raw), 4) if horizon_svc._is_finite_real(vol_raw) else None
+            # Defensive zero-lookahead validation on the returned outcome window
+            raw_change = outcome.get("change_pct")
+            raw_p0 = outcome.get("price_at")
+            raw_p1 = outcome.get("price")
+            if (
+                not horizon_svc._is_finite_real(raw_change)
+                or not horizon_svc._is_finite_real(raw_p0)
+                or not horizon_svc._is_finite_real(raw_p1)
+                or float(raw_p0) <= 0
+                or float(raw_p1) <= 0
+            ):
+                still_pending += 1
+                _bump_h(target_h, "still_pending")
+                continue
+            try:
+                as_of_d = _parse_cutoff_date(as_of_date)
+                entry_d = _parse_cutoff_date(str(outcome.get("entry_date") or ""))
+                settled_d = _parse_cutoff_date(str(outcome.get("settled_on") or ""))
+            except ValueError:
+                still_pending += 1
+                _bump_h(target_h, "still_pending")
+                continue
+            if execution == "next_open" and entry_d <= as_of_d:
+                still_pending += 1
+                _bump_h(target_h, "still_pending")
+                continue
+            if execution == "close" and entry_d < as_of_d:
+                still_pending += 1
+                _bump_h(target_h, "still_pending")
+                continue
+            if settled_d <= entry_d or (settled_d - entry_d).days < target_h:
+                still_pending += 1
+                _bump_h(target_h, "still_pending")
+                continue
 
-        band = horizon_svc.neutral_band(realized_vol, horizon_days=horizon_days)
-        direction = pred.get("predicted_direction")
-        correct = horizon_svc.is_correct(direction, change_pct, band=band)
+            # Reject backdated settlement timestamps explicitly
+            pred_dt = _parse_utc_timestamp(pred.get("recorded_at_utc"))
+            if pred_dt is not None and ts_now_dt < pred_dt:
+                if settled_at_utc is not None:
+                    raise LedgerError(
+                        f"Backdated settlement rejected: settled_at_utc ({ts_now}) precedes "
+                        f"prediction recorded_at_utc ({pred.get('recorded_at_utc')})"
+                    )
+                row_settled_ts = pred["recorded_at_utc"]
+            else:
+                row_settled_ts = ts_now
 
-        mkt = horizon_svc.market_of(ticker)
-        cost_bps = horizon_svc.round_trip_cost_bps(mkt)
-        cost_pct = cost_bps / 100.0
+            change_pct = round(float(raw_change), 4)
+            bench_ret_raw = outcome.get("benchmark_return_pct")
+            bench_ret = round(float(bench_ret_raw), 4) if horizon_svc._is_finite_real(bench_ret_raw) else None
+            raw_excess_raw = outcome.get("excess_return_pct")
+            raw_excess = round(float(raw_excess_raw), 4) if horizon_svc._is_finite_real(raw_excess_raw) else None
+            vol_raw = outcome.get("realized_vol_pct")
+            realized_vol = round(float(vol_raw), 4) if horizon_svc._is_finite_real(vol_raw) else None
 
-        gross_strat = horizon_svc.strategy_return(direction, change_pct)
-        if gross_strat is not None:
-            gross_strat = round(gross_strat, 4)
-            net_strat = (
-                round(gross_strat - cost_pct, 4)
-                if horizon_svc.is_directional(direction)
-                else gross_strat
+            band = horizon_svc.neutral_band(realized_vol, horizon_days=target_h)
+            direction = _prediction_direction_for_horizon(pred, target_h)
+            correct = horizon_svc.is_correct(direction, change_pct, band=band)
+
+            mkt = horizon_svc.market_of(ticker)
+            cost_bps = horizon_svc.round_trip_cost_bps(mkt)
+            cost_pct = cost_bps / 100.0
+
+            gross_strat = horizon_svc.strategy_return(direction, change_pct)
+            if gross_strat is not None:
+                gross_strat = round(gross_strat, 4)
+                net_strat = (
+                    round(gross_strat - cost_pct, 4)
+                    if horizon_svc.is_directional(direction)
+                    else gross_strat
+                )
+            else:
+                net_strat = None
+
+            excess_strat = (
+                horizon_svc.excess_strategy_return(direction, change_pct, bench_ret)
+                if bench_ret is not None
+                else None
             )
-        else:
-            net_strat = None
+            if excess_strat is not None:
+                excess_strat = round(excess_strat, 4)
+                net_excess_strat = round(excess_strat - cost_pct, 4)
+            else:
+                net_excess_strat = None
 
-        excess_strat = (
-            horizon_svc.excess_strategy_return(direction, change_pct, bench_ret)
-            if bench_ret is not None
-            else None
-        )
-        if excess_strat is not None:
-            excess_strat = round(excess_strat, 4)
-            net_excess_strat = round(excess_strat - cost_pct, 4)
-        else:
-            net_excess_strat = None
-
-        body: dict[str, Any] = {
-            "schema_version": SCHEMA_VERSION,
-            "record_type": "settlement",
-            "seq": next_seq,
-            "prediction_entry_id": pred["entry_id"],
-            "prediction_entry_sha256": pred_sha,
-            "as_of_date": as_of_date,
-            "ticker": ticker,
-            "market": mkt,
-            "mode": pred["mode"],
-            "model_id": pred["model_id"],
-            "execution": execution,
-            "horizon_days": horizon_days,
-            "predicted_direction": direction,
-            "entry_date": entry_d.isoformat(),
-            "settled_on": settled_d.isoformat(),
-            "price_at": outcome.get("price_at"),
-            "price_after": outcome.get("price"),
-            "change_pct": change_pct,
-            "benchmark_ticker": outcome.get("benchmark_ticker"),
-            "benchmark_return_pct": bench_ret,
-            "raw_excess_return_pct": raw_excess,
-            "realized_vol_pct": realized_vol,
-            "neutral_band_pct": band,
-            "correct": correct,
-            "round_trip_cost_bps": cost_bps,
-            "gross_strategy_return_pct": gross_strat,
-            "net_strategy_return_pct": net_strat,
-            "excess_strategy_return_pct": excess_strat,
-            "net_excess_strategy_return_pct": net_excess_strat,
-            "settled_at_utc": row_settled_ts,
-            "prev_hash": prev_hash,
-        }
-        entry_sha = sha256_canonical(body)
-        record = {**body, "entry_sha256": entry_sha}
-        new_settlements.append(record)
-        settled_pred_shas.add(pred_sha)
-        prev_hash = entry_sha
-        next_seq += 1
+            body: dict[str, Any] = {
+                "schema_version": SCHEMA_VERSION,
+                "record_type": "settlement",
+                "seq": next_seq,
+                "prediction_entry_id": pred["entry_id"],
+                "prediction_entry_sha256": pred_sha,
+                "as_of_date": as_of_date,
+                "ticker": ticker,
+                "market": mkt,
+                "mode": pred["mode"],
+                "model_id": pred["model_id"],
+                "execution": execution,
+                "horizon_days": target_h,
+                "predicted_direction": direction,
+                "entry_date": entry_d.isoformat(),
+                "settled_on": settled_d.isoformat(),
+                "price_at": outcome.get("price_at"),
+                "price_after": outcome.get("price"),
+                "change_pct": change_pct,
+                "benchmark_ticker": outcome.get("benchmark_ticker"),
+                "benchmark_return_pct": bench_ret,
+                "raw_excess_return_pct": raw_excess,
+                "realized_vol_pct": realized_vol,
+                "neutral_band_pct": band,
+                "correct": correct,
+                "round_trip_cost_bps": cost_bps,
+                "gross_strategy_return_pct": gross_strat,
+                "net_strategy_return_pct": net_strat,
+                "excess_strategy_return_pct": excess_strat,
+                "net_excess_strategy_return_pct": net_excess_strat,
+                "settled_at_utc": row_settled_ts,
+                "prev_hash": prev_hash,
+            }
+            entry_sha = sha256_canonical(body)
+            record = {**body, "entry_sha256": entry_sha}
+            new_settlements.append(record)
+            settled_keys.add(s_key)
+            _bump_h(target_h, "newly_settled")
+            prev_hash = entry_sha
+            next_seq += 1
 
     _append_jsonl_lines(_settlements_path(ledger_root), new_settlements)
 
     return {
         "total_predictions": len(predictions),
-        "already_settled": len(existing_settlements),
+        "already_settled": already_settled_targeted,
         "newly_settled": len(new_settlements),
         "total_settled": len(existing_settlements) + len(new_settlements),
         "still_pending": still_pending,
+        "horizons_evaluated": sorted(horizons_seen) if horizons_seen else (explicit_horizons or [DEFAULT_HORIZON_DAYS]),
+        "by_horizon": by_horizon_counts,
         "settlements_head_hash": prev_hash,
         "settled_entry_ids": [r["prediction_entry_id"] for r in new_settlements],
     }
@@ -1953,6 +2111,8 @@ def settle(
 def _compute_cohort_scorecard(
     preds: list[dict[str, Any]],
     settlement_by_pred_sha: dict[str, dict[str, Any]],
+    *,
+    horizon_days: int | None = None,
 ) -> dict[str, Any]:
     """Compute statistical scorecard for one `(model_id, mode)` cohort."""
     total = len(preds)
@@ -1961,7 +2121,12 @@ def _compute_cohort_scorecard(
     unparsed_total = 0
 
     for pred in preds:
-        if pred.get("unparsed") or not pred.get("predicted_direction"):
+        pred_dir = (
+            _prediction_direction_for_horizon(pred, horizon_days)
+            if horizon_days is not None
+            else pred.get("predicted_direction")
+        )
+        if pred.get("unparsed") or not pred_dir:
             unparsed_total += 1
         st = settlement_by_pred_sha.get(str(pred["entry_sha256"]))
         if st is None:
@@ -1983,7 +2148,7 @@ def _compute_cohort_scorecard(
     settled_unparsed = 0
 
     for pred, st in settled_pairs:
-        direction = pred.get("predicted_direction")
+        direction = st.get("predicted_direction")
         change_pct = st.get("change_pct")
         correct = st.get("correct")
         if pred.get("unparsed") or not direction:
@@ -2014,11 +2179,15 @@ def _compute_cohort_scorecard(
         if horizon_svc._is_finite_real(st.get("net_excess_strategy_return_pct")):
             net_excess.append(float(st["net_excess_strategy_return_pct"]))
 
-        prob = pred.get("probability_up")
+        use_primary_prob = (
+            horizon_days is None
+            or horizon_days == int(pred.get("horizon_days") or DEFAULT_HORIZON_DAYS)
+        )
+        prob = pred.get("probability_up") if use_primary_prob else None
         if horizon_svc._is_finite_real(prob) and horizon_svc._is_finite_real(change_pct):
             brier_pairs.append((float(prob), 1 if float(change_pct) > 0 else 0))
 
-        exp_move = pred.get("expected_move_pct")
+        exp_move = pred.get("expected_move_pct") if use_primary_prob else None
         if horizon_svc._is_finite_real(exp_move) and horizon_svc._is_finite_real(change_pct):
             ic_pred.append(float(exp_move))
             ic_actual.append(float(change_pct))
@@ -2117,7 +2286,20 @@ def generate_report(
     except IntegrityError:
         settlements = []
 
-    settlement_by_pred_sha = {str(s["prediction_entry_sha256"]): s for s in settlements}
+    settlements_by_horizon: dict[int, dict[str, dict[str, Any]]] = {}
+    for s in settlements:
+        h_val = int(s.get("horizon_days") or DEFAULT_HORIZON_DAYS)
+        settlements_by_horizon.setdefault(h_val, {})[str(s["prediction_entry_sha256"])] = s
+
+    # Primary settlement lookup matches each prediction's own recorded horizon_days (default 5)
+    settlement_by_pred_sha: dict[str, dict[str, Any]] = {}
+    for p in predictions:
+        p_sha = str(p.get("entry_sha256"))
+        p_h = int(p.get("horizon_days") or DEFAULT_HORIZON_DAYS)
+        st = (settlements_by_horizon.get(p_h) or {}).get(p_sha)
+        if st is not None:
+            settlement_by_pred_sha[p_sha] = st
+
     settled_count = sum(1 for p in predictions if str(p.get("entry_sha256")) in settlement_by_pred_sha)
     pending_count = len(predictions) - settled_count
 
@@ -2130,6 +2312,24 @@ def generate_report(
         key: _compute_cohort_scorecard(rows, settlement_by_pred_sha)
         for key, rows in sorted(cohorts.items())
     }
+
+    # Multi-horizon scorecards (e.g. 5d + 20d) keyed by "{h}d"
+    all_horizons_present = sorted(
+        set(settlements_by_horizon.keys())
+        | {int(p.get("horizon_days") or DEFAULT_HORIZON_DAYS) for p in predictions}
+    )
+    by_horizon_scorecards: dict[str, dict[str, Any]] = {}
+    for h_val in all_horizons_present:
+        h_map = settlements_by_horizon.get(h_val) or {}
+        by_horizon_scorecards[f"{h_val}d"] = {
+            "horizon_days": h_val,
+            "settled": sum(1 for p in predictions if str(p.get("entry_sha256")) in h_map),
+            "pending": sum(1 for p in predictions if str(p.get("entry_sha256")) not in h_map),
+            "cohorts": {
+                f"{m}::{mode}": _compute_cohort_scorecard(rows, h_map, horizon_days=h_val)
+                for (m, mode), rows in sorted(cohorts.items())
+            },
+        }
 
     max_eff_n = max((sc["effective_n"] for sc in cohort_scorecards.values()), default=0.0)
     min_samples = horizon_svc.MIN_MEANINGFUL_SAMPLES
@@ -2289,6 +2489,31 @@ def generate_report(
             )
         A("")
 
+    secondary_horizons = [
+        h_val for h_val in sorted(settlements_by_horizon.keys())
+        if h_val != DEFAULT_HORIZON_DAYS and settlements_by_horizon[h_val]
+    ]
+    if secondary_horizons:
+        A("## Multi-Horizon Prospective Scorecard\n")
+        for h_val in secondary_horizons:
+            h_sc = by_horizon_scorecards.get(f"{h_val}d") or {}
+            A(f"### {h_val}-Trading-Day Horizon (Settled: {h_sc.get('settled', 0)}, Pending: {h_sc.get('pending', 0)})\n")
+            A("| Model | Mode | Settled | Graded | Dir. Hit Rate | Coverage | Net Avg Ret | Net Excess Alpha |")
+            A("|---|---|---:|---:|---|---:|---:|---:|")
+            for ck, sc in (h_sc.get("cohorts") or {}).items():
+                m_id, m_mode = ck.split("::", 1) if "::" in ck else (ck, "")
+                dhr = (
+                    f"{sc['directional_hit_rate']:.1%} ({sc['directional_correct']}/{sc['directional_scored']})"
+                    if sc["directional_hit_rate"] is not None
+                    else "n/a"
+                )
+                A(
+                    f"| `{m_id}` | `{m_mode}` | {sc['settled']} | {sc['graded']} | {dhr} | "
+                    f"{_fmt_pct(sc['coverage_rate'], digits=0)} | {_fmt_pp(sc['avg_net_return_pct'])} | "
+                    f"{_fmt_pp(sc['avg_net_excess_pct'])} |"
+                )
+            A("")
+
     A("## Ledger Audit Trail\n")
     if predictions:
         A("| Seq | As-Of | Ticker | Mode | Model | Signal | Conv | P(up) | Status | Entry -> Settle | Stock Ret | Bench Ret | Net Excess | Correct | Hash |")
@@ -2337,6 +2562,7 @@ def generate_report(
         "pending": pending_count,
         "max_effective_n": max_eff_n,
         "cohorts": {f"{m}::{mode}": sc for (m, mode), sc in cohort_scorecards.items()},
+        "by_horizon": by_horizon_scorecards,
     }
 
 
@@ -2358,6 +2584,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_freeze.add_argument("--model-id", default=DEFAULT_MODEL_ID, help=f"Target model ID (default: {DEFAULT_MODEL_ID}).")
     p_freeze.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE, help="Sampling temperature provenance (default: 0.0).")
     p_freeze.add_argument("--execution", choices=sorted(_VALID_EXECUTIONS), default=DEFAULT_EXECUTION, help="Execution timing provenance (default: next_open).")
+    p_freeze.add_argument("--horizon-days", type=int, default=DEFAULT_HORIZON_DAYS, help=f"Primary trading-day horizon (default: {DEFAULT_HORIZON_DAYS}; e.g. 5 or 20).")
     p_freeze.add_argument("--ledger-dir", default=str(DEFAULT_LEDGER_DIR), help="Ledger root directory.")
     p_freeze.add_argument("--packet-out", default=None, help="Optional output path for inference-ready prompt packet JSON.")
     p_freeze.add_argument("--overwrite", action="store_true", help="Overwrite an existing snapshot ONLY if no predictions exist for that week.")
@@ -2379,9 +2606,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_set = sub.add_parser(
         "settle",
-        help="Settle matured 5-trading-day horizons into append-only settlements.jsonl.",
+        help="Settle matured horizons (default 5d; optional --horizon-days 20 or --horizons 5,20) into settlements.jsonl.",
     )
     p_set.add_argument("--ledger-dir", default=str(DEFAULT_LEDGER_DIR), help="Ledger root directory.")
+    p_set.add_argument("--horizon-days", type=int, default=None, help="Specific trading-day horizon to settle (e.g. 5 or 20).")
+    p_set.add_argument("--horizons", default="", help="Comma-separated trading-day horizons to settle (e.g. '5,20').")
     p_set.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output.")
 
     p_rep = sub.add_parser(
@@ -2410,6 +2639,7 @@ def main(argv: list[str] | None = None) -> int:
             model_id=args.model_id,
             temperature=args.temperature,
             execution=args.execution,
+            horizon_days=args.horizon_days,
             ledger_dir=Path(args.ledger_dir),
             packet_out=Path(args.packet_out) if args.packet_out else None,
             overwrite=bool(args.overwrite),
@@ -2443,7 +2673,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res["ok"] else 1
 
     if args.command == "settle":
-        res = settle(ledger_dir=Path(args.ledger_dir))
+        horizons_arg = (
+            [int(h.strip()) for h in args.horizons.split(",") if h.strip()]
+            if args.horizons.strip()
+            else None
+        )
+        res = settle(
+            ledger_dir=Path(args.ledger_dir),
+            horizon_days=args.horizon_days,
+            horizons=horizons_arg,
+        )
         if args.as_json:
             print(json.dumps(res, indent=2))
         else:

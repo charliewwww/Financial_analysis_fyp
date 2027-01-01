@@ -44,8 +44,16 @@ if str(BACKEND_DIR) in sys.path:
     sys.path.remove(str(BACKEND_DIR))
 sys.path.insert(0, str(BACKEND_DIR))
 
-from app.schemas.analysis import ChiefVerdictAnalystView  # noqa: E402
-from app.services.chief_strategist import _normalize_action, _rule_based_verdict  # noqa: E402
+from app.schemas.analysis import ChiefVerdictAnalystView, ChiefVerdictResponse  # noqa: E402
+from app.services.chief_strategist import (  # noqa: E402
+    DEFAULT_QUORUM_POLICY,
+    QuorumPolicy,
+    _clamp_conviction,
+    _normalize_action,
+    _rule_based_verdict,
+    calibrated_horizon_verdict,
+    calibrated_rule_based_verdict,
+)
 from app.services.horizon import (  # noqa: E402
     DEFAULT_NEUTRAL_BAND_PCT,
     HKEX_ROUND_TRIP_COST_BPS,
@@ -69,6 +77,7 @@ from app.services.horizon import (  # noqa: E402
     is_flat,
     market_of,
     median,
+    neutral_band,
     round_trip_cost_bps,
     strategy_return,
     wilson_interval,
@@ -92,6 +101,32 @@ from utils.structured_call import (  # noqa: E402
 DEFAULT_BOOTSTRAP_RESAMPLES = 5000
 DEFAULT_RNG_SEED = 42
 DEFAULT_BLOCK_LENGTH = 2
+DEFAULT_VERDICT_POLICY = "baseline"
+VALID_VERDICT_POLICIES = frozenset({"baseline", "quorum", "both"})
+DEFAULT_CONVICTION_THRESHOLDS: tuple[int, ...] = (2, 3, 4)
+DEFAULT_FRICTION_MULTIPLIERS: tuple[float, ...] = (0.0, 1.0, 2.0)
+VIX_HIGH_THRESHOLD = 20.0
+QUORUM_MIN_ACTIVE_SPECIALISTS = 2
+QUORUM_MIN_AVG_CONVICTION = 3.0
+QUORUM_MAX_OPPOSITION_RATIO = 0.65
+
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+_FUNDAMENTAL_NUMERIC_KEYS = frozenset({
+    "ttm_revenue",
+    "revenue_ttm",
+    "yoy_revenue_growth_pct",
+    "gross_margin_pct",
+    "operating_margin_pct",
+    "net_margin_pct",
+    "fcf_margin_pct",
+    "ttm_eps",
+    "eps_ttm",
+    "pit_pe_ratio",
+    "pe_ratio",
+    "free_cash_flow_ttm",
+    "cash_and_equivalents",
+    "total_debt",
+})
 
 _VALID_SIGNALS = frozenset({
     "BULLISH", "BEARISH", "NEUTRAL",
@@ -167,6 +202,250 @@ def _clean_conviction(raw: Any) -> int | None:
     return max(1, min(5, val))
 
 
+def _clean_prob(raw: Any) -> float | None:
+    prob = _safe_float(raw)
+    if prob is None:
+        return None
+    if 1.0 < prob <= 100.0:
+        prob = prob / 100.0
+    if not (0.0 <= prob <= 1.0):
+        return None
+    return prob
+
+
+def _extract_raw_json_dict(text: str) -> dict[str, Any]:
+    """Extract the last fenced (or balanced-brace) JSON dict from raw text."""
+    if not isinstance(text, str) or not text.strip():
+        return {}
+    matches = list(_FENCED_JSON_RE.finditer(text))
+    for m in reversed(matches):
+        try:
+            parsed = json.loads(m.group(1))
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+    candidates: list[dict[str, Any]] = []
+    depth = 0
+    start = -1
+    in_str = False
+    esc = False
+    for idx, ch in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = idx
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    try:
+                        parsed = json.loads(text[start : idx + 1])
+                        if isinstance(parsed, dict):
+                            candidates.append(parsed)
+                    except json.JSONDecodeError:
+                        pass
+                    start = -1
+    return candidates[-1] if candidates else {}
+
+
+def _merge_horizon_metadata(raw_text: str, base_horizons: dict[str, Any]) -> dict[str, Any]:
+    """Enrich parsed ``horizons`` blocks with optional ``probability_up`` and
+    ``expected_move_pct`` fields emitted inside ``horizons.short`` / ``horizons.medium``."""
+    raw_obj = _extract_raw_json_dict(raw_text)
+    raw_h = raw_obj.get("horizons") if isinstance(raw_obj, dict) else None
+    merged: dict[str, Any] = {
+        k: dict(v) for k, v in (base_horizons or {}).items() if isinstance(v, dict)
+    }
+    if not isinstance(raw_h, dict):
+        return merged
+    for key in ("short", "medium", "long"):
+        item = raw_h.get(key)
+        if not isinstance(item, dict):
+            continue
+        entry = dict(merged.get(key) or {})
+        if not entry.get("stance"):
+            st = _clean_direction(item.get("stance") or item.get("signal") or item.get("action"))
+            if st:
+                entry["stance"] = st
+        if entry.get("conviction") is None:
+            conv = _clean_conviction(item.get("conviction"))
+            if conv is not None:
+                entry["conviction"] = conv
+        prob = _clean_prob(item.get("probability_up"))
+        if prob is not None:
+            entry["probability_up"] = round(prob, 4)
+        exp = _safe_float(item.get("expected_move_pct"))
+        if exp is None:
+            exp = _safe_float(midpoint_pct(item.get("expected_move")))
+        if exp is not None:
+            entry["expected_move_pct"] = round(exp, 4)
+        if entry.get("stance") or entry.get("probability_up") is not None or entry.get("expected_move_pct") is not None:
+            merged[key] = entry
+    return merged
+
+
+def _extract_vix_from_macro_obj(macro: Any) -> float | None:
+    if isinstance(macro, (int, float)) and not isinstance(macro, bool):
+        val = _safe_float(macro)
+        return val if (val is not None and val >= 0.0) else None
+    if not isinstance(macro, dict):
+        return None
+    for direct_key in ("VIXCLS", "vix", "^VIX", "VIX", "vix_spot", "vix_level", "vix_close"):
+        if direct_key not in macro:
+            continue
+        cand = macro.get(direct_key)
+        if isinstance(cand, dict):
+            for sub_key in ("spot", "value", "close", "price", "level", "current", "last"):
+                val = _safe_float(cand.get(sub_key))
+                if val is not None and val >= 0.0:
+                    return val
+        else:
+            val = _safe_float(cand)
+            if val is not None and val >= 0.0:
+                return val
+    for nested_key in ("_regime", "risk", "indicators", "series", "market_regime", "volatility", "indices"):
+        nested = macro.get(nested_key)
+        if isinstance(nested, dict):
+            val = _extract_vix_from_macro_obj(nested)
+            if val is not None:
+                return val
+    return None
+
+
+def _extract_vix_level(cell: dict[str, Any], gt_rec: dict[str, Any] | None = None) -> float | None:
+    """Extract point-in-time VIX level from cell metadata or PIT macro snapshot."""
+    sources: list[dict[str, Any]] = [cell]
+    if isinstance(cell.get("regime_meta"), dict):
+        sources.append(cell["regime_meta"])
+    if isinstance(gt_rec, dict):
+        sources.append(gt_rec)
+
+    for src in sources:
+        for key in ("vix", "vix_level", "vix_spot"):
+            val = _safe_float(src.get(key))
+            if val is not None and val >= 0.0:
+                return val
+        for macro_key in ("macro", "pit_macro"):
+            val = _extract_vix_from_macro_obj(src.get(macro_key))
+            if val is not None:
+                return val
+        for snap_key in ("pit_snapshot_raw", "pit_snapshot"):
+            snap = src.get(snap_key)
+            if isinstance(snap, dict):
+                val = _extract_vix_from_macro_obj(snap.get("macro"))
+                if val is not None:
+                    return val
+        actual = src.get("actual") or src.get("forward_return")
+        if isinstance(actual, dict):
+            val = _safe_float(actual.get("vix"))
+            if val is not None and val >= 0.0:
+                return val
+    return None
+
+
+def _vix_regime_label(vix: float | None) -> str:
+    if vix is None or not _is_finite_real(vix):
+        return "unknown_vix"
+    return "high_vix" if float(vix) >= VIX_HIGH_THRESHOLD else "calm_vix"
+
+
+def _fundamentals_payload_present(obj: Any, ticker: str = "") -> bool:
+    """Return True iff ``obj`` contains real PIT SEC XBRL / verified fundamental metrics."""
+    if obj is None or isinstance(obj, bool):
+        return False
+    norm_tk = str(ticker or "").strip().upper()
+    if isinstance(obj, list):
+        dict_items = [item for item in obj if isinstance(item, dict)]
+        if norm_tk and any(str(it.get("ticker") or "").strip() for it in dict_items):
+            matched = [
+                it
+                for it in dict_items
+                if str(it.get("ticker") or "").strip().upper() in {norm_tk, norm_tk.lstrip("0")}
+            ]
+            if matched:
+                return any(_fundamentals_payload_present(it, ticker="") for it in matched)
+            return False
+        return any(_fundamentals_payload_present(item, ticker=norm_tk) for item in obj)
+    if not isinstance(obj, dict) or not obj:
+        return False
+
+    avail = str(obj.get("availability") or obj.get("status") or "").strip().lower()
+    if avail.startswith("unavailable") or avail in {"none", "missing", "error", "disabled"}:
+        return False
+
+    # Check direct numeric fundamental metrics
+    for k in _FUNDAMENTAL_NUMERIC_KEYS:
+        if _safe_float(obj.get(k)) is not None:
+            return True
+
+    # Check nested metrics block or ticker-keyed mapping (e.g. {"NVDA": {...}})
+    if isinstance(obj.get("metrics"), dict) and _fundamentals_payload_present(obj["metrics"], ticker=norm_tk):
+        return True
+    if norm_tk:
+        for cand_k in (norm_tk, ticker):
+            sub = obj.get(cand_k)
+            if isinstance(sub, dict) and _fundamentals_payload_present(sub, ticker=""):
+                return True
+    for val in obj.values():
+        if isinstance(val, dict) and _fundamentals_payload_present(val, ticker=""):
+            return True
+
+    # Explicit positive availability with no error
+    if not obj.get("error") and avail in {"available", "ok", "sec_xbrl", "pit_sec_xbrl", "verified"}:
+        return True
+    return False
+
+
+def _has_pit_fundamentals(cell: dict[str, Any], gt_rec: dict[str, Any] | None = None) -> bool:
+    """Determine whether a cell has PIT SEC XBRL / verified fundamental enrichment."""
+    ticker = str(
+        cell.get("ticker") or (gt_rec.get("ticker") if isinstance(gt_rec, dict) else "") or ""
+    ).strip().upper()
+
+    for container in (cell, cell.get("regime_meta"), gt_rec):
+        if not isinstance(container, dict):
+            continue
+        for flag_key in ("has_fundamentals", "fundamental_enriched"):
+            val = container.get(flag_key)
+            if isinstance(val, bool):
+                return val
+
+    for container in (cell, gt_rec):
+        if not isinstance(container, dict):
+            continue
+        for fkey in ("fundamentals", "pit_fundamentals"):
+            if _fundamentals_payload_present(container.get(fkey), ticker=ticker):
+                return True
+        for snap_key in ("pit_snapshot_raw", "pit_snapshot"):
+            snap = container.get(snap_key)
+            if isinstance(snap, dict):
+                if _fundamentals_payload_present(snap.get("fundamentals"), ticker=ticker):
+                    return True
+                # Also detect SEC XBRL enriched fields backfilled onto matching prices row
+                for prow in snap.get("prices") or []:
+                    if not isinstance(prow, dict):
+                        continue
+                    ptk = str(prow.get("ticker") or "").strip().upper()
+                    if ticker and ptk and ptk != ticker:
+                        continue
+                    if any(
+                        _safe_float(prow.get(mk)) is not None
+                        for mk in ("revenue_ttm", "eps_ttm", "gross_margin", "operating_margin", "pe_ratio", "profit_margin")
+                    ):
+                        return True
+    return False
+
+
 def _cell_cutoff(cell: dict[str, Any]) -> str:
     for key in ("cutoff", "as_of_date", "as_of", "decision_date", "created_at"):
         raw = cell.get(key)
@@ -185,6 +464,17 @@ def _cell_actual(cell: dict[str, Any]) -> dict[str, Any]:
         or cell.get("realized")
         or {}
     )
+    if not isinstance(raw_actual, dict) or not raw_actual:
+        for map_key in ("forward_returns", "forward_return_multi_horizon", "multi_horizon_returns"):
+            fmap = cell.get(map_key)
+            if isinstance(fmap, dict):
+                for hkey in ("5d", 5, "5", "short"):
+                    cand = fmap.get(hkey)
+                    if isinstance(cand, dict):
+                        raw_actual = cand
+                        break
+            if isinstance(raw_actual, dict) and raw_actual:
+                break
     if not isinstance(raw_actual, dict):
         raw_actual = {}
 
@@ -255,7 +545,112 @@ def _cell_actual(cell: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _normalize_cell(cell: dict[str, Any]) -> dict[str, Any]:
+def _cell_actual_20d(cell: dict[str, Any]) -> dict[str, Any] | None:
+    """Extract optional 20-trading-day realized ground-truth return dict, or None."""
+    raw_actual: Any = None
+    for direct_key in ("actual_20d", "forward_return_20d"):
+        cand = cell.get(direct_key)
+        if isinstance(cand, dict):
+            raw_actual = cand
+            break
+    if raw_actual is None:
+        for map_key in ("forward_returns", "forward_return_multi_horizon", "multi_horizon_returns"):
+            fmap = cell.get(map_key)
+            if isinstance(fmap, dict):
+                for hkey in ("20d", 20, "20", "medium"):
+                    cand = fmap.get(hkey)
+                    if isinstance(cand, dict):
+                        raw_actual = cand
+                        break
+            if raw_actual is not None:
+                break
+    if not isinstance(raw_actual, dict):
+        return None
+
+    change_pct = _safe_float(raw_actual.get("change_pct"))
+    if change_pct is None:
+        return None
+
+    bench_ret = _safe_float(
+        raw_actual.get("benchmark_return_pct")
+        if raw_actual.get("benchmark_return_pct") is not None
+        else raw_actual.get("benchmark_return")
+    )
+    excess_ret = _safe_float(
+        raw_actual.get("excess_return_pct")
+        if raw_actual.get("excess_return_pct") is not None
+        else raw_actual.get("excess_return")
+    )
+    if excess_ret is None and bench_ret is not None:
+        excess_ret = round(change_pct - bench_ret, 6)
+
+    band = _safe_float(raw_actual.get("neutral_band_pct"))
+    if band is None or band <= 0:
+        rvol = _safe_float(raw_actual.get("realized_vol_pct") or raw_actual.get("realized_vol_20d"))
+        band = neutral_band(rvol, horizon_days=20) if rvol is not None else DEFAULT_NEUTRAL_BAND_PCT
+
+    ticker = str(cell.get("ticker") or "").strip().upper()
+    bench_ticker = (
+        raw_actual.get("benchmark_ticker")
+        or cell.get("benchmark_ticker")
+        or (benchmark_for(ticker) if ticker else None)
+    )
+
+    return {
+        "change_pct": change_pct,
+        "benchmark_return_pct": bench_ret,
+        "excess_return_pct": excess_ret,
+        "benchmark_ticker": bench_ticker,
+        "neutral_band_pct": band,
+        "actual_direction": raw_actual.get("actual_direction"),
+        "entry_date": raw_actual.get("entry_date"),
+        "settled_on": raw_actual.get("settled_on"),
+        "horizon_days": int(_safe_float(raw_actual.get("horizon_days")) or 20),
+    }
+
+
+def _extract_20d_prediction_fields(
+    cell: dict[str, Any], *, has_error: bool
+) -> tuple[str | None, int | None, float | None, float | None]:
+    """Extract ``(direction_20d, conviction_20d, prob_up_20d, exp_move_20d)``."""
+    if has_error:
+        return None, None, None, None
+
+    med_block: dict[str, Any] = {}
+    for h_container in (cell.get("house_horizons"), cell.get("horizons")):
+        if isinstance(h_container, dict) and isinstance(h_container.get("medium"), dict):
+            med_block = h_container["medium"]
+            break
+
+    raw_dir_20d = cell.get("predicted_direction_20d")
+    if raw_dir_20d is None:
+        raw_dir_20d = cell.get("direction_20d")
+    if raw_dir_20d is None and med_block:
+        raw_dir_20d = med_block.get("stance") or med_block.get("direction") or med_block.get("signal")
+    dir_20d = _clean_direction(raw_dir_20d)
+
+    conv_20d = _clean_conviction(cell.get("conviction_20d"))
+    if conv_20d is None and med_block:
+        conv_20d = _clean_conviction(med_block.get("conviction"))
+
+    prob_20d = _clean_prob(cell.get("probability_up_20d"))
+    if prob_20d is None and med_block:
+        prob_20d = _clean_prob(med_block.get("probability_up"))
+
+    exp_20d = _safe_float(cell.get("expected_move_pct_20d"))
+    if exp_20d is None and med_block:
+        exp_20d = _safe_float(med_block.get("expected_move_pct"))
+        if exp_20d is None:
+            exp_20d = _safe_float(midpoint_pct(med_block.get("expected_move")))
+
+    return dir_20d, conv_20d, prob_20d, exp_20d
+
+
+def _normalize_cell(
+    cell: dict[str, Any],
+    *,
+    friction_multiplier: float = 1.0,
+) -> dict[str, Any]:
     """Normalize a cell dict without mutating the caller's object."""
     ticker = str(cell.get("ticker") or "").strip().upper()
     cutoff = _cell_cutoff(cell)
@@ -276,7 +671,12 @@ def _normalize_cell(cell: dict[str, Any]) -> dict[str, Any]:
     if not has_error and direction is not None and change_pct is not None:
         hit = grade_prediction(direction, actual)
 
-    cost_bps = round_trip_cost_bps(market)
+    f_mult = (
+        max(0.0, float(friction_multiplier))
+        if _is_finite_real(friction_multiplier)
+        else 1.0
+    )
+    cost_bps = round_trip_cost_bps(market) * f_mult
     cost_pct = cost_bps / 100.0
 
     gross_strat: float | None = None
@@ -300,16 +700,38 @@ def _normalize_cell(cell: dict[str, Any]) -> dict[str, Any]:
         if conf is not None and 1.0 <= conf <= 10.0:
             conviction = _clean_conviction(conf / 2.0)
 
-    prob_up = _safe_float(cell.get("probability_up"))
-    if prob_up is not None:
-        if 1.0 < prob_up <= 100.0:
-            prob_up = prob_up / 100.0
-        if not (0.0 <= prob_up <= 1.0):
-            prob_up = None
+    prob_up = _clean_prob(cell.get("probability_up"))
 
     exp_move = _safe_float(cell.get("expected_move_pct"))
     if exp_move is None:
         exp_move = _safe_float(midpoint_pct(cell.get("predicted_change")))
+
+    # Optional 20-trading-day medium horizon grading
+    actual_20d = _cell_actual_20d(cell)
+    dir_20d, conv_20d, prob_20d, exp_20d = _extract_20d_prediction_fields(cell, has_error=has_error)
+    hit_20d: bool | None = None
+    gross_strat_20d: float | None = None
+    net_strat_20d: float | None = None
+    gross_excess_20d: float | None = None
+    net_excess_20d: float | None = None
+    if actual_20d is not None and not has_error and dir_20d is not None:
+        chg_20d = actual_20d["change_pct"]
+        bench_20d = actual_20d["benchmark_return_pct"]
+        if chg_20d is not None:
+            hit_20d = grade_prediction(dir_20d, actual_20d)
+            gross_strat_20d = strategy_return(dir_20d, chg_20d)
+            if gross_strat_20d is not None:
+                net_strat_20d = (
+                    gross_strat_20d - cost_pct if is_directional(dir_20d) else gross_strat_20d
+                )
+            if bench_20d is not None:
+                gross_excess_20d = excess_strategy_return(dir_20d, chg_20d, bench_20d)
+                if gross_excess_20d is not None:
+                    net_excess_20d = gross_excess_20d - cost_pct
+
+    vix_val = _extract_vix_level(cell)
+    vix_regime = _vix_regime_label(vix_val)
+    has_fund = _has_pit_fundamentals(cell)
 
     return {
         "cell_id": str(cell.get("cell_id") or f"{ticker}|{cutoff}"),
@@ -333,6 +755,21 @@ def _normalize_cell(cell: dict[str, Any]) -> dict[str, Any]:
         "net_strategy_return_pct": _safe_round(net_strat, 6),
         "gross_excess_return_pct": _safe_round(gross_excess, 6),
         "net_excess_return_pct": _safe_round(net_excess, 6),
+        "actual_20d": actual_20d,
+        "predicted_direction_20d": dir_20d,
+        "conviction_20d": conv_20d,
+        "probability_up_20d": prob_20d,
+        "expected_move_pct_20d": exp_20d,
+        "hit_20d": hit_20d,
+        "gross_strategy_return_20d_pct": _safe_round(gross_strat_20d, 6),
+        "net_strategy_return_20d_pct": _safe_round(net_strat_20d, 6),
+        "gross_excess_return_20d_pct": _safe_round(gross_excess_20d, 6),
+        "net_excess_return_20d_pct": _safe_round(net_excess_20d, 6),
+        "regime_meta": {
+            "vix": _safe_round(vix_val, 4),
+            "vix_regime": vix_regime,
+            "has_fundamentals": has_fund,
+        },
         "validation_status": str(cell.get("validation_status") or ""),
         "validation_discrepancies": int(cell.get("validation_discrepancies") or 0),
         "validation_hard_discrepancies": int(cell.get("validation_hard_discrepancies") or 0),
@@ -342,6 +779,55 @@ def _normalize_cell(cell: dict[str, Any]) -> dict[str, Any]:
         "house_verdict": cell.get("house_verdict"),
         "house_horizons": cell.get("house_horizons"),
     }
+
+
+def _project_cell_to_20d(
+    cell: dict[str, Any],
+    *,
+    friction_multiplier: float = 1.0,
+) -> dict[str, Any]:
+    """Project a cell onto the 20-trading-day medium horizon so all statistical
+    engines evaluate ``horizons.medium`` against ``forward_return_20d`` identically."""
+    norm = _normalize_cell(cell, friction_multiplier=friction_multiplier)
+    act_20 = norm["actual_20d"] or {
+        "change_pct": None,
+        "benchmark_return_pct": None,
+        "excess_return_pct": None,
+        "benchmark_ticker": norm["actual"].get("benchmark_ticker"),
+        "neutral_band_pct": DEFAULT_NEUTRAL_BAND_PCT,
+        "actual_direction": None,
+        "entry_date": None,
+        "settled_on": None,
+    }
+    return _normalize_cell(
+        {
+            "cell_id": norm["cell_id"],
+            "ticker": norm["ticker"],
+            "company": norm["company"],
+            "sector": norm["sector"],
+            "cutoff": norm["cutoff"],
+            "market": norm["market"],
+            "mode": norm["mode"],
+            "anonymize": norm["anonymize"],
+            "model": norm["model"],
+            "error": norm["error"],
+            "predicted_direction": norm["predicted_direction_20d"],
+            "conviction": norm["conviction_20d"],
+            "probability_up": norm["probability_up_20d"],
+            "expected_move_pct": norm["expected_move_pct_20d"],
+            "actual": act_20,
+            "regime_meta": norm["regime_meta"],
+            "validation_status": norm["validation_status"],
+            "validation_discrepancies": norm["validation_discrepancies"],
+            "validation_hard_discrepancies": norm["validation_hard_discrepancies"],
+            "quality_status": norm["quality_status"],
+            "quality_issues": norm["quality_issues"],
+            "analyst_votes": norm["analyst_votes"],
+            "house_verdict": norm["house_verdict"],
+            "house_horizons": norm["house_horizons"],
+        },
+        friction_multiplier=friction_multiplier,
+    )
 
 
 def _spearman_with_pvalue(xs: list[float], ys: list[float]) -> tuple[float | None, float | None]:
@@ -433,9 +919,11 @@ def bootstrap_date_clustered(
             "underpowered_dates": True,
         }
 
-    sums = np.array([sum(clean_clusters[d]) for d in ordered_dates], dtype=np.float64)
+    sums = np.array(
+        [math.fsum(sorted(clean_clusters[d])) for d in ordered_dates], dtype=np.float64
+    )
     counts = np.array([len(clean_clusters[d]) for d in ordered_dates], dtype=np.float64)
-    observed = float(sums.sum() / counts.sum())
+    observed = float(math.fsum(sums.tolist()) / math.fsum(counts.tolist()))
 
     if n_dates < 2 or n_obs < 2:
         return {
@@ -512,7 +1000,7 @@ def compute_bootstrap_metrics(
     """
     norm = sorted(
         (_normalize_cell(c) for c in cells),
-        key=lambda r: (r["cutoff"], r["ticker"]),
+        key=lambda r: (r["cutoff"], r["ticker"], r["cell_id"], r["mode"]),
     )
 
     hit_lift_obs: list[tuple[str, float]] = []
@@ -635,8 +1123,11 @@ def compute_rank_ic(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
     exp_by_date: dict[str, list[tuple[float, float]]] = {}
     prob_by_date: dict[str, list[tuple[float, float]]] = {}
 
-    for raw in cells:
-        c = _normalize_cell(raw)
+    norm = sorted(
+        (_normalize_cell(raw) for raw in cells),
+        key=lambda r: (r["cutoff"], r["ticker"], r["cell_id"], r["mode"]),
+    )
+    for c in norm:
         if c["error"]:
             continue
         chg = c["actual"]["change_pct"]
@@ -666,8 +1157,11 @@ def compute_calibration(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Brier Score, Brier Skill Score (BSS), ECE, and exact calibration bins
     (``<0.40``, ``0.40-0.60``, ``>0.60``)."""
     pairs: list[tuple[float, int]] = []
-    for raw in cells:
-        c = _normalize_cell(raw)
+    norm = sorted(
+        (_normalize_cell(raw) for raw in cells),
+        key=lambda r: (r["cutoff"], r["ticker"], r["cell_id"], r["mode"]),
+    )
+    for c in norm:
         if c["error"]:
             continue
         chg = c["actual"]["change_pct"]
@@ -731,7 +1225,10 @@ def compute_calibration(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
 def compute_conviction_monotonicity(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Low (1-2) / Med (3) / High (4-5) conviction hit rate & net excess return
     plus Spearman trend across individual calls and populated tiers."""
-    norm = [_normalize_cell(c) for c in cells]
+    norm = sorted(
+        (_normalize_cell(c) for c in cells),
+        key=lambda r: (r["cutoff"], r["ticker"], r["cell_id"], r["mode"]),
+    )
     tiers_out: list[dict[str, Any]] = []
 
     conv_hit_x: list[float] = []
@@ -931,21 +1428,33 @@ def _summarize_equity_series(
     }
 
 
-def compute_portfolio_metrics(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def compute_portfolio_metrics(
+    cells: Sequence[dict[str, Any]],
+    *,
+    friction_multiplier: float = 1.0,
+) -> dict[str, Any]:
     """Equal-weighted date-bucketed Long-Only (L/O) vs Long/Short (L/S) portfolios
     vs equal-weighted ``SPY`` / ``2800.HK`` (``^HSI``) Buy-and-Hold.
 
     Each cutoff date forms one equal-weighted rebalance bucket across the
     universe tickers on that date (1/M_d per slot):
-      - US active trades deduct ``15 bps`` round-trip friction.
-      - HKEX active trades deduct ``40 bps`` round-trip friction.
+      - US active trades deduct ``15 bps * friction_multiplier`` round-trip friction.
+      - HKEX active trades deduct ``40 bps * friction_multiplier`` round-trip friction.
       - ``HOLD`` / ``NEUTRAL`` / ``NO_EDGE`` / unparsed / errored slots sit in
         0% cash with 0 bps friction (zero silent error censoring).
       - Long-Only additionally sits in 0% cash on bearish/short/AVOID calls.
     """
+    f_mult = (
+        max(0.0, float(friction_multiplier))
+        if _is_finite_real(friction_multiplier)
+        else 1.0
+    )
+    us_bps = round(US_ROUND_TRIP_COST_BPS * f_mult, 4)
+    hk_bps = round(HKEX_ROUND_TRIP_COST_BPS * f_mult, 4)
+
     buckets: dict[str, list[dict[str, Any]]] = {}
     for raw in cells:
-        c = _normalize_cell(raw)
+        c = _normalize_cell(raw, friction_multiplier=f_mult)
         if not c["cutoff"]:
             continue
         if c["actual"]["change_pct"] is None:
@@ -958,8 +1467,9 @@ def compute_portfolio_metrics(cells: Sequence[dict[str, Any]]) -> dict[str, Any]
         return {
             "periods": 0,
             "periods_per_year": None,
-            "us_friction_bps": US_ROUND_TRIP_COST_BPS,
-            "hk_friction_bps": HKEX_ROUND_TRIP_COST_BPS,
+            "friction_multiplier": f_mult,
+            "us_friction_bps": us_bps,
+            "hk_friction_bps": hk_bps,
             "long_only": empty,
             "long_short": empty,
             "benchmark_bh": {
@@ -987,7 +1497,9 @@ def compute_portfolio_metrics(cells: Sequence[dict[str, Any]]) -> dict[str, Any]
     bench_tickers: set[str] = set()
 
     for d_label in ordered_dates:
-        day_cells = sorted(buckets[d_label], key=lambda r: r["ticker"])
+        day_cells = sorted(
+            buckets[d_label], key=lambda r: (r["ticker"], r["cell_id"], r["mode"])
+        )
         ls_slot_rets: list[float] = []
         lo_slot_rets: list[float] = []
         bench_slot_rets: list[float] = []
@@ -1091,8 +1603,9 @@ def compute_portfolio_metrics(cells: Sequence[dict[str, Any]]) -> dict[str, Any]
     return {
         "periods": len(ordered_dates),
         "periods_per_year": _safe_round(ppy, 4),
-        "us_friction_bps": US_ROUND_TRIP_COST_BPS,
-        "hk_friction_bps": HKEX_ROUND_TRIP_COST_BPS,
+        "friction_multiplier": f_mult,
+        "us_friction_bps": us_bps,
+        "hk_friction_bps": hk_bps,
         "long_only": lo_summary,
         "long_short": ls_summary,
         "benchmark_bh": bench_summary,
@@ -1103,11 +1616,18 @@ def compute_portfolio_metrics(cells: Sequence[dict[str, Any]]) -> dict[str, Any]
 # ── 6. Intent-to-Treat Completion & Abstention Reliability ───────────────────
 
 
-def compute_itt_and_abstention(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def compute_itt_and_abstention(
+    cells: Sequence[dict[str, Any]],
+    *,
+    friction_multiplier: float = 1.0,
+) -> dict[str, Any]:
     """Intent-to-treat completion, unparsed/error tracking, ``NO_EDGE`` abstention
     reliability, active coverage, Wilson CI, binomial p-values, effective N, and
     selective accuracy lift."""
-    norm = [_normalize_cell(c) for c in cells]
+    norm = sorted(
+        (_normalize_cell(c, friction_multiplier=friction_multiplier) for c in cells),
+        key=lambda r: (r["cutoff"], r["ticker"], r["cell_id"], r["mode"]),
+    )
     attempted = len(norm)
     completed_cells = [c for c in norm if not c["error"]]
     completed = len(completed_cells)
@@ -1371,8 +1891,11 @@ def _summarize_validation_and_quality(cells: Sequence[dict[str, Any]]) -> dict[s
 
 def _summarize_specialists(cells: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     by_agent: dict[str, list[dict[str, Any]]] = {}
-    for raw in cells:
-        c = _normalize_cell(raw)
+    norm = sorted(
+        (_normalize_cell(raw) for raw in cells),
+        key=lambda r: (r["cutoff"], r["ticker"], r["cell_id"], r["mode"]),
+    )
+    for c in norm:
         for v in c.get("analyst_votes") or []:
             if not isinstance(v, dict):
                 continue
@@ -1433,6 +1956,743 @@ def _summarize_specialists(cells: Sequence[dict[str, Any]]) -> list[dict[str, An
     return rows
 
 
+# ── 6B. Transaction-Cost Stress Sensitivity (0x Gross / 1x Std / 2x Stressed) ─
+
+
+def _compact_portfolio_slice(pf_side: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "periods": pf_side["periods"],
+        "compounded_return_pct": pf_side["compounded_return_pct"],
+        "avg_period_return_pct": pf_side["avg_period_return_pct"],
+        "annualized_sharpe": pf_side["annualized_sharpe"],
+        "max_drawdown_pct": pf_side["max_drawdown_pct"],
+        "trade_count": pf_side["trade_count"],
+        "avg_cost_bps": pf_side["avg_cost_bps"],
+        "net_alpha_compounded_pct": pf_side["net_alpha_compounded_pct"],
+        "information_ratio": pf_side["information_ratio"],
+    }
+
+
+def _safe_diff(a: float | None, b: float | None, digits: int = 4) -> float | None:
+    if a is None or b is None or not (_is_finite_real(a) and _is_finite_real(b)):
+        return None
+    return _safe_round(float(a) - float(b), digits)
+
+
+def compute_friction_sensitivity(
+    cells: Sequence[dict[str, Any]],
+    *,
+    multipliers: Sequence[float] = DEFAULT_FRICTION_MULTIPLIERS,
+) -> dict[str, Any]:
+    """Evaluate transaction-cost stress across gross (0x), standard (1x: 15/40 bps),
+    and stressed (2x: 30/80 bps) round-trip frictions.
+
+    Guarantees monotonic friction impact:
+        ``net(2x) <= net(1x) <= gross(0x)``.
+    """
+    clean_mults: list[float] = []
+    for m in multipliers:
+        val = _safe_float(m)
+        if val is not None and val >= 0.0:
+            clean_mults.append(val)
+    if not clean_mults:
+        clean_mults = list(DEFAULT_FRICTION_MULTIPLIERS)
+    for req in (0.0, 1.0, 2.0):
+        if req not in clean_mults:
+            clean_mults.append(req)
+    clean_mults = sorted(set(clean_mults))
+
+    scenarios: dict[str, dict[str, Any]] = {}
+    for mult in clean_mults:
+        norm = sorted(
+            (_normalize_cell(c, friction_multiplier=mult) for c in cells),
+            key=lambda r: (r["cutoff"], r["ticker"], r["cell_id"], r["mode"]),
+        )
+        dir_cells = [
+            c
+            for c in norm
+            if not c["error"]
+            and is_directional(c["predicted_direction"])
+            and c["actual"]["change_pct"] is not None
+        ]
+        net_strats = [
+            float(c["net_strategy_return_pct"])
+            for c in dir_cells
+            if c["net_strategy_return_pct"] is not None
+        ]
+        net_exs = [
+            float(c["net_excess_return_pct"])
+            for c in dir_cells
+            if c["net_excess_return_pct"] is not None
+        ]
+        pf = compute_portfolio_metrics(norm, friction_multiplier=mult)
+
+        if abs(mult - 0.0) < 1e-9:
+            key = "gross_0x"
+            label = "Gross (0x: 0/0 bps)"
+        elif abs(mult - 1.0) < 1e-9:
+            key = "standard_1x"
+            label = f"Standard (1x: {US_ROUND_TRIP_COST_BPS:.0f}/{HKEX_ROUND_TRIP_COST_BPS:.0f} bps)"
+        elif abs(mult - 2.0) < 1e-9:
+            key = "stressed_2x"
+            label = f"Stressed (2x: {US_ROUND_TRIP_COST_BPS * 2:.0f}/{HKEX_ROUND_TRIP_COST_BPS * 2:.0f} bps)"
+        else:
+            key = f"mult_{mult:g}x"
+            label = f"Custom ({mult:g}x)"
+
+        scenarios[key] = {
+            "label": label,
+            "multiplier": mult,
+            "us_friction_bps": round(US_ROUND_TRIP_COST_BPS * mult, 4),
+            "hk_friction_bps": round(HKEX_ROUND_TRIP_COST_BPS * mult, 4),
+            "directional_n": len(dir_cells),
+            "avg_net_strategy_return_pct": (
+                _safe_round(sum(net_strats) / len(net_strats), 4) if net_strats else None
+            ),
+            "avg_net_excess_return_pct": (
+                _safe_round(sum(net_exs) / len(net_exs), 4) if net_exs else None
+            ),
+            "median_net_excess_return_pct": median(net_exs),
+            "long_only": _compact_portfolio_slice(pf["long_only"]),
+            "long_short": _compact_portfolio_slice(pf["long_short"]),
+        }
+
+    s1 = scenarios["standard_1x"]
+    s2 = scenarios["stressed_2x"]
+    s0 = scenarios["gross_0x"]
+
+    return {
+        "gross_0x": s0,
+        "standard_1x": s1,
+        "stressed_2x": s2,
+        "scenarios": scenarios,
+        "drag_2x_vs_1x": {
+            "avg_net_strategy_drag_pct": _safe_diff(
+                s2["avg_net_strategy_return_pct"], s1["avg_net_strategy_return_pct"]
+            ),
+            "avg_net_excess_drag_pct": _safe_diff(
+                s2["avg_net_excess_return_pct"], s1["avg_net_excess_return_pct"]
+            ),
+            "lo_compounded_drag_pct": _safe_diff(
+                s2["long_only"]["compounded_return_pct"],
+                s1["long_only"]["compounded_return_pct"],
+            ),
+            "ls_compounded_drag_pct": _safe_diff(
+                s2["long_short"]["compounded_return_pct"],
+                s1["long_short"]["compounded_return_pct"],
+            ),
+            "lo_sharpe_drag": _safe_diff(
+                s2["long_only"]["annualized_sharpe"],
+                s1["long_only"]["annualized_sharpe"],
+            ),
+            "ls_sharpe_drag": _safe_diff(
+                s2["long_short"]["annualized_sharpe"],
+                s1["long_short"]["annualized_sharpe"],
+            ),
+        },
+    }
+
+
+# ── 6C. Regime-Stratified Breakdowns & Conviction Threshold Frontier ─────────
+
+
+def compute_conviction_frontier(
+    cells: Sequence[dict[str, Any]],
+    *,
+    thresholds: Sequence[int] = DEFAULT_CONVICTION_THRESHOLDS,
+    friction_multiplier: float = 1.0,
+) -> list[dict[str, Any]]:
+    """Evaluate active performance across conviction thresholds (default ``>=2, >=3, >=4``).
+
+    Calls below the conviction threshold are gated to cash (``NO_EDGE``, 0 bps)
+    while keeping the full universe denominator and rebalance buckets intact so
+    coverage % and L/O & L/S compounded returns are strictly apples-to-apples.
+    """
+    norm = sorted(
+        (_normalize_cell(c, friction_multiplier=friction_multiplier) for c in cells),
+        key=lambda r: (r["cutoff"], r["ticker"]),
+    )
+    attempted = len(norm)
+    completed = sum(1 for c in norm if not c["error"])
+
+    clean_thresholds = sorted({int(t) for t in thresholds if _is_finite_real(t)})
+    if not clean_thresholds:
+        clean_thresholds = list(DEFAULT_CONVICTION_THRESHOLDS)
+
+    rows: list[dict[str, Any]] = []
+    for thr in clean_thresholds:
+        gated_cells: list[dict[str, Any]] = []
+        active_graded = 0
+        active_hits = 0
+        net_excesses: list[float] = []
+
+        for c in norm:
+            passes = (
+                not c["error"]
+                and is_directional(c["predicted_direction"])
+                and c["conviction"] is not None
+                and c["conviction"] >= thr
+            )
+            if passes:
+                gated_cells.append(c)
+                if c["hit"] is not None:
+                    active_graded += 1
+                    if c["hit"]:
+                        active_hits += 1
+                if c["net_excess_return_pct"] is not None:
+                    net_excesses.append(float(c["net_excess_return_pct"]))
+            else:
+                # Gate below-threshold calls to cash (NO_EDGE, 0 bps) preserving universe slot
+                gated_cells.append({
+                    **c,
+                    "predicted_direction": None if c["error"] else "NO_EDGE",
+                    "hit": None,
+                    "gross_strategy_return_pct": None,
+                    "net_strategy_return_pct": None,
+                    "gross_excess_return_pct": None,
+                    "net_excess_return_pct": None,
+                })
+
+        pf_1x = compute_portfolio_metrics(gated_cells, friction_multiplier=friction_multiplier)
+        pf_2x = compute_portfolio_metrics(gated_cells, friction_multiplier=friction_multiplier * 2.0)
+
+        active_count = sum(
+            1
+            for c in norm
+            if not c["error"]
+            and is_directional(c["predicted_direction"])
+            and c["conviction"] is not None
+            and c["conviction"] >= thr
+        )
+
+        rows.append({
+            "threshold": thr,
+            "label": f"conv >= {thr}",
+            "attempted": attempted,
+            "completed": completed,
+            "active_count": active_count,
+            "coverage_pct": _safe_round(active_count / attempted, 4) if attempted else None,
+            "coverage_of_completed_pct": (
+                _safe_round(active_count / completed, 4) if completed else None
+            ),
+            "active_graded": active_graded,
+            "active_hits": active_hits,
+            "active_hit_rate": _safe_round(active_hits / active_graded, 4) if active_graded else None,
+            "avg_net_excess_return_pct": (
+                _safe_round(sum(net_excesses) / len(net_excesses), 4) if net_excesses else None
+            ),
+            "long_only_compounded_return_pct": pf_1x["long_only"]["compounded_return_pct"],
+            "long_only_sharpe": pf_1x["long_only"]["annualized_sharpe"],
+            "long_only_max_drawdown_pct": pf_1x["long_only"]["max_drawdown_pct"],
+            "long_only_trades": pf_1x["long_only"]["trade_count"],
+            "long_short_compounded_return_pct": pf_1x["long_short"]["compounded_return_pct"],
+            "long_short_sharpe": pf_1x["long_short"]["annualized_sharpe"],
+            "long_short_max_drawdown_pct": pf_1x["long_short"]["max_drawdown_pct"],
+            "long_short_trades": pf_1x["long_short"]["trade_count"],
+            "long_only_compounded_2x_pct": pf_2x["long_only"]["compounded_return_pct"],
+            "long_short_compounded_2x_pct": pf_2x["long_short"]["compounded_return_pct"],
+        })
+    return rows
+
+
+def _summarize_regime_slice(
+    label: str,
+    subset_cells: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    itt = compute_itt_and_abstention(subset_cells)
+    pf = compute_portfolio_metrics(subset_cells)
+    fric = compute_friction_sensitivity(subset_cells)
+    return {
+        "label": label,
+        "n_cells": len(subset_cells),
+        "itt": itt,
+        "portfolio": {
+            "periods": pf["periods"],
+            "long_only": _compact_portfolio_slice(pf["long_only"]),
+            "long_short": _compact_portfolio_slice(pf["long_short"]),
+            "benchmark_bh": _compact_portfolio_slice(pf["benchmark_bh"]),
+        },
+        "friction_sensitivity": {
+            "gross_0x": fric["gross_0x"],
+            "standard_1x": fric["standard_1x"],
+            "stressed_2x": fric["stressed_2x"],
+            "drag_2x_vs_1x": fric["drag_2x_vs_1x"],
+        },
+    }
+
+
+def compute_regime_breakdowns(
+    cells: Sequence[dict[str, Any]],
+    *,
+    conviction_thresholds: Sequence[int] = DEFAULT_CONVICTION_THRESHOLDS,
+) -> dict[str, Any]:
+    """Compute exact partition-conserving regime breakdowns:
+      1. Market: US (SPY, 15 bps) vs HKEX (2800.HK/^HSI, 40 bps)
+      2. Volatility Regime: High-VIX (vix >= 20) vs Calm-VIX (vix < 20) vs Unknown-VIX
+      3. Enrichment Regime: Fundamental-Enriched (SEC XBRL present) vs Technical-Only
+      4. Conviction Threshold Frontier: conv >= 2, >= 3, >= 4
+    """
+    norm = sorted(
+        (_normalize_cell(c) for c in cells),
+        key=lambda r: (r["cutoff"], r["ticker"]),
+    )
+    total_n = len(norm)
+
+    # 1. Market partition (US vs HKEX; preserves sum == total_n even if exotic market exists)
+    us_cells = [c for c in norm if c["market"] == "us"]
+    hk_cells = [c for c in norm if c["market"] == "hk"]
+    other_mkt_cells = [c for c in norm if c["market"] not in {"us", "hk"}]
+    market_buckets: dict[str, Any] = {
+        "us": {
+            **_summarize_regime_slice(f"US (SPY, {US_ROUND_TRIP_COST_BPS:.0f} bps)", us_cells),
+            "friction_bps": US_ROUND_TRIP_COST_BPS,
+            "benchmark": "SPY",
+        },
+        "hk": {
+            **_summarize_regime_slice(f"HKEX (2800.HK/^HSI, {HKEX_ROUND_TRIP_COST_BPS:.0f} bps)", hk_cells),
+            "friction_bps": HKEX_ROUND_TRIP_COST_BPS,
+            "benchmark": "2800.HK/^HSI",
+        },
+    }
+    if other_mkt_cells:
+        market_buckets["other"] = {
+            **_summarize_regime_slice("Other Markets", other_mkt_cells),
+            "friction_bps": US_ROUND_TRIP_COST_BPS,
+            "benchmark": "SPY",
+        }
+
+    # 2. VIX regime partition (High-VIX >= 20 vs Calm-VIX < 20 vs Unknown-VIX)
+    high_vix_cells = [c for c in norm if c["regime_meta"]["vix_regime"] == "high_vix"]
+    calm_vix_cells = [c for c in norm if c["regime_meta"]["vix_regime"] == "calm_vix"]
+    unknown_vix_cells = [c for c in norm if c["regime_meta"]["vix_regime"] == "unknown_vix"]
+    vix_buckets: dict[str, Any] = {
+        "high_vix": _summarize_regime_slice(f"High-VIX (VIX >= {VIX_HIGH_THRESHOLD:.0f})", high_vix_cells),
+        "calm_vix": _summarize_regime_slice(f"Calm-VIX (VIX < {VIX_HIGH_THRESHOLD:.0f})", calm_vix_cells),
+        "unknown_vix": _summarize_regime_slice("No Macro / Unknown VIX", unknown_vix_cells),
+    }
+
+    # 3. Fundamental-Enriched (SEC XBRL present) vs Technical-Only partition
+    fund_cells = [c for c in norm if c["regime_meta"]["has_fundamentals"]]
+    tech_cells = [c for c in norm if not c["regime_meta"]["has_fundamentals"]]
+    fund_buckets: dict[str, Any] = {
+        "fundamental_enriched": _summarize_regime_slice(
+            "Fundamental-Enriched (SEC XBRL Present)", fund_cells
+        ),
+        "technical_only": _summarize_regime_slice(
+            "Technical-Only (No PIT Fundamentals)", tech_cells
+        ),
+    }
+
+    # 4. Conviction threshold frontier
+    frontier = compute_conviction_frontier(norm, thresholds=conviction_thresholds)
+
+    return {
+        "total_n": total_n,
+        "market": {
+            "buckets": market_buckets,
+            "partition_total_n": sum(b["n_cells"] for b in market_buckets.values()),
+        },
+        "vix": {
+            "threshold": VIX_HIGH_THRESHOLD,
+            "metadata_available": (len(high_vix_cells) + len(calm_vix_cells)) > 0,
+            "n_with_vix": len(high_vix_cells) + len(calm_vix_cells),
+            "buckets": vix_buckets,
+            "partition_total_n": sum(b["n_cells"] for b in vix_buckets.values()),
+        },
+        "fundamentals": {
+            "buckets": fund_buckets,
+            "partition_total_n": sum(b["n_cells"] for b in fund_buckets.values()),
+        },
+        "conviction_frontier": frontier,
+    }
+
+
+# ── 6D. Multi-Horizon (5d Short vs 20d Medium) Grading Engine ────────────────
+
+
+def compute_multi_horizon_summary(
+    cells: Sequence[dict[str, Any]],
+    *,
+    n_resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES,
+    block_length: int = DEFAULT_BLOCK_LENGTH,
+    seed: int = DEFAULT_RNG_SEED,
+    primary_5d_cache: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute side-by-side 5-trading-day (short) vs 20-trading-day (medium)
+    institutional scorecards: ITT/hit rates, bootstrap CIs, IC/ICIR, Brier/BSS,
+    conviction monotonicity, L/O & L/S portfolio Sharpe, and 1x/2x friction stress."""
+    norm = sorted(
+        (_normalize_cell(c) for c in cells),
+        key=lambda r: (r["cutoff"], r["ticker"]),
+    )
+
+    if primary_5d_cache is not None:
+        h5 = {
+            "horizon_days": 5,
+            "available": any(c["actual"]["change_pct"] is not None for c in norm),
+            "n_outcomes": sum(1 for c in norm if c["actual"]["change_pct"] is not None),
+            "n_predictions": sum(1 for c in norm if not c["error"] and c["predicted_direction"] is not None),
+            "itt": primary_5d_cache["itt"],
+            "bootstrap": primary_5d_cache["bootstrap"],
+            "rank_ic": primary_5d_cache["rank_ic"],
+            "calibration": primary_5d_cache["calibration"],
+            "conviction_monotonicity": primary_5d_cache["conviction_monotonicity"],
+            "portfolio": primary_5d_cache["portfolio"],
+            "friction_sensitivity": primary_5d_cache["friction_sensitivity"],
+        }
+    else:
+        h5 = {
+            "horizon_days": 5,
+            "available": any(c["actual"]["change_pct"] is not None for c in norm),
+            "n_outcomes": sum(1 for c in norm if c["actual"]["change_pct"] is not None),
+            "n_predictions": sum(1 for c in norm if not c["error"] and c["predicted_direction"] is not None),
+            "itt": compute_itt_and_abstention(norm),
+            "bootstrap": compute_bootstrap_metrics(
+                norm, n_resamples=n_resamples, block_length=block_length, seed=seed
+            ),
+            "rank_ic": compute_rank_ic(norm),
+            "calibration": compute_calibration(norm),
+            "conviction_monotonicity": compute_conviction_monotonicity(norm),
+            "portfolio": compute_portfolio_metrics(norm),
+            "friction_sensitivity": compute_friction_sensitivity(norm),
+        }
+
+    cells_20d = [_project_cell_to_20d(c) for c in norm]
+    n_20d_outcomes = sum(1 for c in cells_20d if c["actual"]["change_pct"] is not None)
+    n_20d_preds = sum(
+        1 for c in cells_20d if not c["error"] and c["predicted_direction"] is not None
+    )
+    has_20d = n_20d_outcomes > 0
+
+    if has_20d:
+        h20 = {
+            "horizon_days": 20,
+            "available": True,
+            "n_outcomes": n_20d_outcomes,
+            "n_predictions": n_20d_preds,
+            "itt": compute_itt_and_abstention(cells_20d),
+            "bootstrap": compute_bootstrap_metrics(
+                cells_20d, n_resamples=n_resamples, block_length=block_length, seed=seed + 50
+            ),
+            "rank_ic": compute_rank_ic(cells_20d),
+            "calibration": compute_calibration(cells_20d),
+            "conviction_monotonicity": compute_conviction_monotonicity(cells_20d),
+            "portfolio": compute_portfolio_metrics(cells_20d),
+            "friction_sensitivity": compute_friction_sensitivity(cells_20d),
+        }
+    else:
+        empty_cells: list[dict[str, Any]] = []
+        h20 = {
+            "horizon_days": 20,
+            "available": False,
+            "n_outcomes": 0,
+            "n_predictions": n_20d_preds,
+            "itt": compute_itt_and_abstention(empty_cells),
+            "bootstrap": compute_bootstrap_metrics(
+                empty_cells, n_resamples=n_resamples, block_length=block_length, seed=seed + 50
+            ),
+            "rank_ic": compute_rank_ic(empty_cells),
+            "calibration": compute_calibration(empty_cells),
+            "conviction_monotonicity": compute_conviction_monotonicity(empty_cells),
+            "portfolio": compute_portfolio_metrics(empty_cells),
+            "friction_sensitivity": compute_friction_sensitivity(empty_cells),
+        }
+
+    comparison = {
+        "directional_hit_rate_20d_minus_5d": _safe_diff(
+            h20["itt"]["directional_hit_rate"], h5["itt"]["directional_hit_rate"]
+        ),
+        "avg_net_excess_20d_minus_5d_pct": _safe_diff(
+            h20["itt"]["avg_net_excess_return_pct"], h5["itt"]["avg_net_excess_return_pct"]
+        ),
+        "pooled_rank_ic_20d_minus_5d": _safe_diff(
+            h20["rank_ic"]["pooled_rank_ic"], h5["rank_ic"]["pooled_rank_ic"]
+        ),
+        "icir_20d_minus_5d": _safe_diff(h20["rank_ic"]["icir"], h5["rank_ic"]["icir"]),
+        "brier_20d_minus_5d": _safe_diff(
+            h20["calibration"]["brier_score"], h5["calibration"]["brier_score"]
+        ),
+        "bss_20d_minus_5d": _safe_diff(
+            h20["calibration"]["brier_skill_score"], h5["calibration"]["brier_skill_score"]
+        ),
+        "lo_sharpe_20d_minus_5d": _safe_diff(
+            h20["portfolio"]["long_only"]["annualized_sharpe"],
+            h5["portfolio"]["long_only"]["annualized_sharpe"],
+        ),
+        "ls_sharpe_20d_minus_5d": _safe_diff(
+            h20["portfolio"]["long_short"]["annualized_sharpe"],
+            h5["portfolio"]["long_short"]["annualized_sharpe"],
+        ),
+        "lo_compounded_20d_minus_5d_pct": _safe_diff(
+            h20["portfolio"]["long_only"]["compounded_return_pct"],
+            h5["portfolio"]["long_only"]["compounded_return_pct"],
+        ),
+        "ls_compounded_20d_minus_5d_pct": _safe_diff(
+            h20["portfolio"]["long_short"]["compounded_return_pct"],
+            h5["portfolio"]["long_short"]["compounded_return_pct"],
+        ),
+    }
+
+    return {
+        "has_20d_ground_truth": has_20d,
+        "5d": h5,
+        "20d": h20,
+        "comparison_20d_minus_5d": comparison,
+    }
+
+
+# ── 6E. Principled Calibrated Quorum-Gated Verdict Engine ────────────────────
+
+
+def quorum_rule_based_verdict(
+    symbol: str,
+    analysts: Sequence[ChiefVerdictAnalystView],
+    generated_at: str,
+    weights: dict[Any, float] | None = None,
+    *,
+    total_specialists: int | None = None,
+    min_active_quorum: int = QUORUM_MIN_ACTIVE_SPECIALISTS,
+    min_avg_conviction: float = QUORUM_MIN_AVG_CONVICTION,
+    max_opposition_ratio: float = QUORUM_MAX_OPPOSITION_RATIO,
+) -> ChiefVerdictResponse:
+    """Principled calibrated quorum-gated House verdict delegating directly to
+    ``app.services.chief_strategist.calibrated_rule_based_verdict`` so offline
+    ablation matches production quorum math bit-for-bit."""
+    policy = QuorumPolicy(
+        min_active_quorum=int(min_active_quorum),
+        min_avg_conviction=float(min_avg_conviction),
+        max_opposing_ratio=float(max_opposition_ratio),
+    )
+    return calibrated_rule_based_verdict(
+        symbol,
+        list(analysts or []),
+        generated_at,
+        weights=weights,
+        policy=policy,
+        total_bench_size=total_specialists,
+    )
+
+
+def quorum_medium_horizon_verdict(
+    ticker: str,
+    analyst_votes: Sequence[dict[str, Any]],
+    generated_at: str,
+    *,
+    apply_validation_weights: bool = True,
+    min_active_quorum: int = QUORUM_MIN_ACTIVE_SPECIALISTS,
+    min_avg_conviction: float = QUORUM_MIN_AVG_CONVICTION,
+    max_opposition_ratio: float = QUORUM_MAX_OPPOSITION_RATIO,
+) -> dict[str, Any]:
+    """Synthesize a calibrated quorum-gated 20-trading-day medium-horizon House call
+    via ``app.services.chief_strategist.calibrated_horizon_verdict``."""
+    policy = QuorumPolicy(
+        min_active_quorum=int(min_active_quorum),
+        min_avg_conviction=float(min_avg_conviction),
+        max_opposing_ratio=float(max_opposition_ratio),
+    )
+    analysts_payload: list[dict[str, Any]] = []
+    med_weights: dict[Any, float] = {}
+
+    for idx, vote in enumerate(analyst_votes or [], start=1):
+        if not isinstance(vote, dict):
+            continue
+        name = str(vote.get("agent_name") or f"Specialist_{idx}")
+        if vote.get("error"):
+            analysts_payload.append({"agent_id": idx, "name": name, "horizons": {}})
+            med_weights[idx] = 1.0
+            continue
+        w = _safe_float(vote.get("weight"))
+        if not apply_validation_weights:
+            w = 1.0
+        elif w is None or w <= 0:
+            w = 1.0
+            v_st = str(vote.get("validation_status") or "").upper()
+            q_st = str(vote.get("quality_status") or "").upper()
+            if "FAIL" in v_st or "WARN" in v_st:
+                w *= 0.5
+            if q_st == "FAILED":
+                w *= 0.5
+        med_weights[idx] = w
+        horizons = vote.get("horizons") if isinstance(vote.get("horizons"), dict) else {}
+        analysts_payload.append({
+            "agent_id": idx,
+            "name": name,
+            "horizons": horizons,
+            "weight": w,
+        })
+
+    result = calibrated_horizon_verdict(
+        analysts_payload,
+        horizon_key="medium",
+        policy=policy,
+        weights=med_weights if apply_validation_weights else None,
+    )
+    return {
+        **result,
+        "deciding_reason": result.get("why", ""),
+    }
+
+
+def reapply_verdict_policy(
+    cells: Sequence[dict[str, Any]],
+    *,
+    policy: str = "quorum",
+    apply_validation_weights: bool = True,
+    min_active_quorum: int = QUORUM_MIN_ACTIVE_SPECIALISTS,
+    min_avg_conviction: float = QUORUM_MIN_AVG_CONVICTION,
+    max_opposition_ratio: float = QUORUM_MAX_OPPOSITION_RATIO,
+) -> list[dict[str, Any]]:
+    """Re-synthesize House verdicts (5d & 20d) on full-desk cells under ``baseline``
+    or ``quorum`` verdict policy using recorded ``analyst_votes``."""
+    pol = str(policy or DEFAULT_VERDICT_POLICY).strip().lower()
+    if pol not in {"baseline", "quorum"}:
+        raise ValueError(f"Unsupported verdict policy {policy!r}: expected 'baseline' or 'quorum'")
+
+    out: list[dict[str, Any]] = []
+    for raw in cells:
+        c = _normalize_cell(raw)
+        votes = c.get("analyst_votes") or []
+        if c["error"] or not votes:
+            out.append(c)
+            continue
+
+        parsed_votes = [v for v in votes if isinstance(v, dict) and _clean_direction(v.get("direction")) is not None]
+        if not parsed_votes:
+            out.append(c)
+            continue
+
+        views: list[ChiefVerdictAnalystView] = []
+        weights: dict[Any, float] = {}
+        horizon_inputs: list[dict[str, Any]] = []
+        med_probs: list[tuple[float, float]] = []
+        med_exps: list[tuple[float, float]] = []
+
+        for idx, v in enumerate(votes, start=1):
+            if not isinstance(v, dict) or v.get("error"):
+                continue
+            d = _to_analyst_signal(v.get("direction"))
+            conv = _clean_conviction(v.get("conviction")) or (3 if d is not None else None)
+            w = _safe_float(v.get("weight"))
+            if not apply_validation_weights:
+                w = 1.0
+            elif w is None or w <= 0:
+                w = 1.0
+                v_st = str(v.get("validation_status") or "").upper()
+                q_st = str(v.get("quality_status") or "").upper()
+                if "FAIL" in v_st or "WARN" in v_st:
+                    w *= 0.5
+                if q_st == "FAILED":
+                    w *= 0.5
+            weights[idx] = w
+            if d in {"BULLISH", "BEARISH", "NEUTRAL"} and conv is not None:
+                views.append(
+                    ChiefVerdictAnalystView(
+                        agent_id=idx,
+                        agent_name=str(v.get("agent_name") or f"Specialist_{idx}"),
+                        signal=d,  # type: ignore[arg-type]
+                        conviction=conv,
+                        one_line="",
+                    )
+                )
+            h_dict = v.get("horizons") if isinstance(v.get("horizons"), dict) else {}
+            horizon_inputs.append({
+                "name": str(v.get("agent_name") or f"Specialist_{idx}"),
+                "horizons": h_dict,
+                "hit_rate": None,
+                "hit_rates": {},
+            })
+            med_block = h_dict.get("medium") if isinstance(h_dict, dict) else None
+            if isinstance(med_block, dict):
+                mp = _clean_prob(med_block.get("probability_up"))
+                if mp is not None:
+                    med_probs.append((mp, w))
+                me = _safe_float(med_block.get("expected_move_pct"))
+                if me is not None:
+                    med_exps.append((me, w))
+
+        gen_ts = f"{c['cutoff']}T00:00:00+00:00"
+        house_horizons = combine_horizon_stances(horizon_inputs)
+        if pol == "quorum":
+            verdict = quorum_rule_based_verdict(
+                c["ticker"],
+                views,
+                gen_ts,
+                weights=weights if apply_validation_weights else None,
+                total_specialists=len(votes),
+                min_active_quorum=min_active_quorum,
+                min_avg_conviction=min_avg_conviction,
+                max_opposition_ratio=max_opposition_ratio,
+            )
+            med_house = quorum_medium_horizon_verdict(
+                c["ticker"],
+                votes,
+                gen_ts,
+                apply_validation_weights=apply_validation_weights,
+                min_active_quorum=min_active_quorum,
+                min_avg_conviction=min_avg_conviction,
+                max_opposition_ratio=max_opposition_ratio,
+            )
+            house_horizons["medium"] = {
+                **(house_horizons.get("medium") or {}),
+                **med_house,
+            }
+            dir_20d = med_house["action"]
+            conv_20d = med_house["conviction"]
+            prob_20d = med_house["probability_up"]
+            exp_20d = med_house["expected_move_pct"]
+            synth_tag = "quorum_rule_based"
+        else:
+            verdict = _rule_based_verdict(
+                c["ticker"],
+                views,
+                generated_at=gen_ts,
+                weights=weights if apply_validation_weights else None,
+            )
+            med_block = house_horizons.get("medium") or {}
+            dir_20d = _clean_direction(med_block.get("stance"))
+            conv_20d = _clean_conviction(med_block.get("conviction"))
+            prob_20d = (
+                round(sum(x * w for x, w in med_probs) / sum(w for _, w in med_probs), 4)
+                if med_probs and sum(w for _, w in med_probs) > 0
+                else c["probability_up_20d"]
+            )
+            exp_20d = (
+                round(sum(x * w for x, w in med_exps) / sum(w for _, w in med_exps), 4)
+                if med_exps and sum(w for _, w in med_exps) > 0
+                else c["expected_move_pct_20d"]
+            )
+            if prob_20d is not None:
+                med_block["probability_up"] = prob_20d
+            if exp_20d is not None:
+                med_block["expected_move_pct"] = exp_20d
+            house_horizons["medium"] = med_block
+            synth_tag = "rule_based"
+
+        house_action = _normalize_action(verdict.action)
+        rebuilt = _normalize_cell({
+            **c,
+            "predicted_direction": house_action,
+            "conviction": int(verdict.conviction),
+            "predicted_direction_20d": dir_20d,
+            "conviction_20d": conv_20d,
+            "probability_up_20d": prob_20d,
+            "expected_move_pct_20d": exp_20d,
+            "house_verdict": {
+                "action": house_action,
+                "conviction": int(verdict.conviction),
+                "agreement": verdict.agreement,
+                "deciding_reason": verdict.deciding_reason,
+                "summary": verdict.summary,
+                "synthesizer": synth_tag,
+                "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
+                "medium_horizon_stance": (house_horizons.get("medium") or {}).get("stance"),
+            },
+            "house_horizons": house_horizons,
+        })
+        out.append(rebuilt)
+    return out
+
+
 def summarize_cohort(
     cells: Sequence[dict[str, Any]],
     *,
@@ -1457,16 +2717,43 @@ def summarize_cohort(
                 "portfolio": compute_portfolio_metrics(m_cells),
             }
 
+    itt_5d = compute_itt_and_abstention(norm)
+    boot_5d = compute_bootstrap_metrics(
+        norm, n_resamples=n_resamples, block_length=block_length, seed=seed
+    )
+    ic_5d = compute_rank_ic(norm)
+    cal_5d = compute_calibration(norm)
+    cm_5d = compute_conviction_monotonicity(norm)
+    pf_5d = compute_portfolio_metrics(norm)
+    fric_5d = compute_friction_sensitivity(norm)
+    regimes = compute_regime_breakdowns(norm)
+    horizons = compute_multi_horizon_summary(
+        norm,
+        n_resamples=n_resamples,
+        block_length=block_length,
+        seed=seed,
+        primary_5d_cache={
+            "itt": itt_5d,
+            "bootstrap": boot_5d,
+            "rank_ic": ic_5d,
+            "calibration": cal_5d,
+            "conviction_monotonicity": cm_5d,
+            "portfolio": pf_5d,
+            "friction_sensitivity": fric_5d,
+        },
+    )
+
     return {
         "label": label,
-        "itt": compute_itt_and_abstention(norm),
-        "bootstrap": compute_bootstrap_metrics(
-            norm, n_resamples=n_resamples, block_length=block_length, seed=seed
-        ),
-        "rank_ic": compute_rank_ic(norm),
-        "calibration": compute_calibration(norm),
-        "conviction_monotonicity": compute_conviction_monotonicity(norm),
-        "portfolio": compute_portfolio_metrics(norm),
+        "itt": itt_5d,
+        "bootstrap": boot_5d,
+        "rank_ic": ic_5d,
+        "calibration": cal_5d,
+        "conviction_monotonicity": cm_5d,
+        "portfolio": pf_5d,
+        "friction_sensitivity": fric_5d,
+        "regimes": regimes,
+        "horizons": horizons,
         "validation_and_quality": _summarize_validation_and_quality(norm),
         "specialists": _summarize_specialists(norm),
         "by_market": by_market,
@@ -1506,6 +2793,10 @@ def build_always_bullish_baseline(cells: Sequence[dict[str, Any]]) -> list[dict[
             "probability_up": None,
             "expected_move_pct": None,
             "actual": base["actual"],
+            "actual_20d": base.get("actual_20d"),
+            "predicted_direction_20d": "BUY" if base.get("actual_20d") is not None else None,
+            "conviction_20d": 3 if base.get("actual_20d") is not None else None,
+            "regime_meta": base.get("regime_meta"),
             "hit": is_correct("BUY", chg) if chg is not None else None,
         }))
     return out
@@ -1540,6 +2831,11 @@ def build_prior_1w_momentum_baseline(cells: Sequence[dict[str, Any]]) -> list[di
             "probability_up": None,
             "expected_move_pct": prior_1w,
             "actual": base["actual"],
+            "actual_20d": base.get("actual_20d"),
+            "predicted_direction_20d": direction if base.get("actual_20d") is not None else None,
+            "conviction_20d": (3 if direction in {"BUY", "SELL"} else 1) if base.get("actual_20d") is not None else None,
+            "expected_move_pct_20d": prior_1w if base.get("actual_20d") is not None else None,
+            "regime_meta": base.get("regime_meta"),
             "hit": is_correct(direction, chg) if (direction and chg is not None) else None,
         }))
     return out
@@ -2105,14 +3401,15 @@ def _grade_single_text(
     run deterministic ``validate_numbers`` + ``check_output_quality``."""
     json_signal = _extract_json_signal(raw_text)
     structured = extract_structured_call(raw_text)
-    horizons = structured.get("horizons") or extract_horizons(raw_text)
+    base_horizons = structured.get("horizons") or extract_horizons(raw_text)
+    horizons = _merge_horizon_metadata(raw_text, base_horizons)
     direction = _clean_direction(
         json_signal
         or structured.get("signal")
         or _extract_labeled_header_signal(raw_text)
     )
     conviction = _clean_conviction(structured.get("conviction"))
-    prob_up = _safe_float(structured.get("probability_up"))
+    prob_up = _clean_prob(structured.get("probability_up"))
     exp_move = _safe_float(structured.get("expected_move_pct"))
 
     if prices or technicals:
@@ -2168,10 +3465,18 @@ def _grade_full_desk_group(
     specialist_entries: list[dict[str, Any]],
     gt_rec: dict[str, Any],
     apply_validation_weights: bool,
+    verdict_policy: str = DEFAULT_VERDICT_POLICY,
 ) -> dict[str, Any]:
     company = str(gt_rec.get("company") or _resolve_company_name(ticker))
     sector = str(gt_rec.get("sector") or "")
     actual = _cell_actual(gt_rec)
+    actual_20d = _cell_actual_20d(gt_rec)
+    vix_val = _extract_vix_level({}, gt_rec)
+    regime_meta = {
+        "vix": _safe_round(vix_val, 4),
+        "vix_regime": _vix_regime_label(vix_val),
+        "has_fundamentals": _has_pit_fundamentals({}, gt_rec),
+    }
     prices, technicals, spot_price = _pit_prices_and_technicals(
         gt_rec, anonymize=anonymize, ticker=ticker, company=company, cutoff=cutoff
     )
@@ -2182,6 +3487,8 @@ def _grade_full_desk_group(
     horizon_inputs: list[dict[str, Any]] = []
     probs: list[tuple[float, float]] = []
     exps: list[tuple[float, float]] = []
+    med_probs: list[tuple[float, float]] = []
+    med_exps: list[tuple[float, float]] = []
     val_statuses: list[str] = []
     qual_statuses: list[str] = []
     all_qual_issues: list[str] = []
@@ -2247,6 +3554,15 @@ def _grade_full_desk_group(
         if parsed["expected_move_pct"] is not None:
             exps.append((float(parsed["expected_move_pct"]), weight))
 
+        med_block = (parsed["horizons"] or {}).get("medium")
+        if isinstance(med_block, dict):
+            mp = _clean_prob(med_block.get("probability_up"))
+            if mp is not None:
+                med_probs.append((mp, weight))
+            me = _safe_float(med_block.get("expected_move_pct"))
+            if me is not None:
+                med_exps.append((me, weight))
+
         one_line = (parsed["catalyst"] or raw_text[:280]).strip()
         vote_hit = (
             grade_prediction(vote_dir, actual)
@@ -2300,6 +3616,8 @@ def _grade_full_desk_group(
             "model": model,
             "predicted_direction": None,
             "actual": actual,
+            "actual_20d": actual_20d,
+            "regime_meta": regime_meta,
             "analyst_votes": [],
         })
 
@@ -2316,6 +3634,8 @@ def _grade_full_desk_group(
             "model": model,
             "error": "; ".join(errors),
             "actual": actual,
+            "actual_20d": actual_20d,
+            "regime_meta": regime_meta,
             "analyst_votes": analyst_votes,
         })
 
@@ -2358,6 +3678,8 @@ def _grade_full_desk_group(
             "probability_up": None,
             "expected_move_pct": None,
             "actual": actual,
+            "actual_20d": actual_20d,
+            "regime_meta": regime_meta,
             "validation_status": agg_val,
             "validation_discrepancies": total_disc,
             "validation_hard_discrepancies": total_hard_disc,
@@ -2368,12 +3690,57 @@ def _grade_full_desk_group(
             "house_horizons": house_horizons,
         })
 
-    rule_verdict = _rule_based_verdict(
-        ticker,
-        analyst_views,
-        generated_at=f"{cutoff}T00:00:00+00:00",
-        weights=weights if apply_validation_weights else None,
-    )
+    gen_ts = f"{cutoff}T00:00:00+00:00"
+    use_quorum = str(verdict_policy or DEFAULT_VERDICT_POLICY).strip().lower() == "quorum"
+    if use_quorum:
+        rule_verdict = quorum_rule_based_verdict(
+            ticker,
+            analyst_views,
+            generated_at=gen_ts,
+            weights=weights if apply_validation_weights else None,
+            total_specialists=len(ordered_specs),
+        )
+        med_quorum = quorum_medium_horizon_verdict(
+            ticker,
+            analyst_votes,
+            generated_at=gen_ts,
+            apply_validation_weights=apply_validation_weights,
+        )
+        house_horizons["medium"] = {
+            **(house_horizons.get("medium") or {}),
+            **med_quorum,
+        }
+        dir_20d = med_quorum["action"]
+        conv_20d = med_quorum["conviction"]
+        prob_20d = med_quorum["probability_up"]
+        exp_20d = med_quorum["expected_move_pct"]
+        synth_tag = "quorum_rule_based"
+    else:
+        rule_verdict = _rule_based_verdict(
+            ticker,
+            analyst_views,
+            generated_at=gen_ts,
+            weights=weights if apply_validation_weights else None,
+        )
+        med_house = dict(house_horizons.get("medium") or {})
+        dir_20d = _clean_direction(med_house.get("stance"))
+        conv_20d = _clean_conviction(med_house.get("conviction"))
+        prob_20d = (
+            round(sum(v * w for v, w in med_probs) / sum(w for _, w in med_probs), 4)
+            if med_probs and sum(w for _, w in med_probs) > 0
+            else None
+        )
+        exp_20d = (
+            round(sum(v * w for v, w in med_exps) / sum(w for _, w in med_exps), 4)
+            if med_exps and sum(w for _, w in med_exps) > 0
+            else None
+        )
+        if prob_20d is not None:
+            med_house["probability_up"] = prob_20d
+        if exp_20d is not None:
+            med_house["expected_move_pct"] = exp_20d
+        house_horizons["medium"] = med_house
+        synth_tag = "rule_based"
 
     house_prob: float | None = None
     if probs:
@@ -2400,6 +3767,12 @@ def _grade_full_desk_group(
         "probability_up": house_prob,
         "expected_move_pct": house_exp,
         "actual": actual,
+        "actual_20d": actual_20d,
+        "predicted_direction_20d": dir_20d,
+        "conviction_20d": conv_20d,
+        "probability_up_20d": prob_20d,
+        "expected_move_pct_20d": exp_20d,
+        "regime_meta": regime_meta,
         "validation_status": agg_val,
         "validation_discrepancies": total_disc,
         "validation_hard_discrepancies": total_hard_disc,
@@ -2412,8 +3785,9 @@ def _grade_full_desk_group(
             "agreement": rule_verdict.agreement,
             "deciding_reason": rule_verdict.deciding_reason,
             "summary": rule_verdict.summary,
-            "synthesizer": "rule_based",
+            "synthesizer": synth_tag,
             "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
+            "medium_horizon_stance": (house_horizons.get("medium") or {}).get("stance"),
         },
         "house_horizons": house_horizons,
     })
@@ -2431,6 +3805,13 @@ def _grade_single_llm_entry(
     company = str(gt_rec.get("company") or _resolve_company_name(ticker))
     sector = str(gt_rec.get("sector") or "")
     actual = _cell_actual(gt_rec)
+    actual_20d = _cell_actual_20d(gt_rec)
+    vix_val = _extract_vix_level({}, gt_rec)
+    regime_meta = {
+        "vix": _safe_round(vix_val, 4),
+        "vix_regime": _vix_regime_label(vix_val),
+        "has_fundamentals": _has_pit_fundamentals({}, gt_rec),
+    }
 
     if entry.get("error"):
         return _normalize_cell({
@@ -2445,6 +3826,8 @@ def _grade_single_llm_entry(
             "model": model,
             "error": str(entry["error"]),
             "actual": actual,
+            "actual_20d": actual_20d,
+            "regime_meta": regime_meta,
         })
 
     prices, technicals, spot_price = _pit_prices_and_technicals(
@@ -2452,6 +3835,7 @@ def _grade_single_llm_entry(
     )
     raw_text = _extract_response_text(entry)
     parsed = _grade_single_text(raw_text, prices, technicals, spot_price)
+    med_h = (parsed.get("horizons") or {}).get("medium") or {}
 
     return _normalize_cell({
         "cell_id": str(gt_rec.get("cell_id") or entry.get("cell_id") or f"{ticker}|{cutoff}"),
@@ -2468,12 +3852,118 @@ def _grade_single_llm_entry(
         "probability_up": parsed["probability_up"],
         "expected_move_pct": parsed["expected_move_pct"],
         "actual": actual,
+        "actual_20d": actual_20d,
+        "predicted_direction_20d": _clean_direction(med_h.get("stance")),
+        "conviction_20d": _clean_conviction(med_h.get("conviction")),
+        "probability_up_20d": _clean_prob(med_h.get("probability_up")),
+        "expected_move_pct_20d": _safe_float(med_h.get("expected_move_pct")),
+        "house_horizons": parsed.get("horizons") or None,
+        "regime_meta": regime_meta,
         "validation_status": parsed["validation_status"],
         "validation_discrepancies": parsed["validation_discrepancies"],
         "validation_hard_discrepancies": parsed["validation_hard_discrepancies"],
         "quality_status": parsed["quality_status"],
         "quality_issues": parsed["quality_issues"],
     })
+
+
+def _compute_verdict_policy_ablation(
+    desk_cells: Sequence[dict[str, Any]],
+    *,
+    track_label: str,
+    active_policy: str,
+    apply_validation_weights: bool,
+    n_resamples: int,
+    block_length: int,
+    seed: int,
+) -> dict[str, Any]:
+    """Compare baseline ``_rule_based_verdict`` vs calibrated ``quorum_rule_based_verdict``
+    on identical full-desk cells (exact abstention & quorum ablation)."""
+    if active_policy == "quorum":
+        quorum_cells = list(desk_cells)
+        baseline_cells = reapply_verdict_policy(
+            desk_cells, policy="baseline", apply_validation_weights=apply_validation_weights
+        )
+    else:
+        baseline_cells = list(desk_cells)
+        quorum_cells = reapply_verdict_policy(
+            desk_cells, policy="quorum", apply_validation_weights=apply_validation_weights
+        )
+
+    def _side_summary(cells_seq: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        itt = compute_itt_and_abstention(cells_seq)
+        pf = compute_portfolio_metrics(cells_seq)
+        fric = compute_friction_sensitivity(cells_seq)
+        mh = compute_multi_horizon_summary(
+            cells_seq, n_resamples=n_resamples, block_length=block_length, seed=seed + 25
+        )
+        return {
+            "itt": itt,
+            "portfolio": {
+                "periods": pf["periods"],
+                "long_only": _compact_portfolio_slice(pf["long_only"]),
+                "long_short": _compact_portfolio_slice(pf["long_short"]),
+            },
+            "friction_2x": {
+                "avg_net_excess_return_pct": fric["stressed_2x"]["avg_net_excess_return_pct"],
+                "long_only_compounded_pct": fric["stressed_2x"]["long_only"]["compounded_return_pct"],
+                "long_short_compounded_pct": fric["stressed_2x"]["long_short"]["compounded_return_pct"],
+            },
+            "horizon_20d": {
+                "available": mh["20d"]["available"],
+                "directional_graded": mh["20d"]["itt"]["directional_graded"],
+                "directional_hit_rate": mh["20d"]["itt"]["directional_hit_rate"],
+                "avg_net_excess_return_pct": mh["20d"]["itt"]["avg_net_excess_return_pct"],
+                "long_only_compounded_pct": mh["20d"]["portfolio"]["long_only"]["compounded_return_pct"],
+                "long_short_compounded_pct": mh["20d"]["portfolio"]["long_short"]["compounded_return_pct"],
+            },
+        }
+
+    base_sum = _side_summary(baseline_cells)
+    quor_sum = _side_summary(quorum_cells)
+    paired = compare_paired_cohorts(
+        quorum_cells,
+        baseline_cells,
+        label_a=f"{track_label} (Quorum)",
+        label_b=f"{track_label} (Baseline)",
+        n_resamples=n_resamples,
+        block_length=block_length,
+        seed=seed,
+    )
+    return {
+        "track": track_label,
+        "baseline": base_sum,
+        "quorum": quor_sum,
+        "delta_quorum_minus_baseline": {
+            "abstain_rate_delta": _safe_diff(
+                quor_sum["itt"]["abstain_rate"], base_sum["itt"]["abstain_rate"]
+            ),
+            "active_coverage_delta": _safe_diff(
+                quor_sum["itt"]["active_coverage"], base_sum["itt"]["active_coverage"]
+            ),
+            "directional_hit_rate_delta": _safe_diff(
+                quor_sum["itt"]["directional_hit_rate"], base_sum["itt"]["directional_hit_rate"]
+            ),
+            "avg_net_excess_delta_pct": _safe_diff(
+                quor_sum["itt"]["avg_net_excess_return_pct"],
+                base_sum["itt"]["avg_net_excess_return_pct"],
+            ),
+            "lo_compounded_delta_pct": _safe_diff(
+                quor_sum["portfolio"]["long_only"]["compounded_return_pct"],
+                base_sum["portfolio"]["long_only"]["compounded_return_pct"],
+            ),
+            "ls_compounded_delta_pct": _safe_diff(
+                quor_sum["portfolio"]["long_short"]["compounded_return_pct"],
+                base_sum["portfolio"]["long_short"]["compounded_return_pct"],
+            ),
+            "ls_max_drawdown_delta_pct": _safe_diff(
+                quor_sum["portfolio"]["long_short"]["max_drawdown_pct"],
+                base_sum["portfolio"]["long_short"]["max_drawdown_pct"],
+                digits=2,
+            ),
+        },
+        "paired_quorum_vs_baseline": paired,
+    }
 
 
 def grade_backtest_outputs(
@@ -2487,6 +3977,7 @@ def grade_backtest_outputs(
     block_length: int = DEFAULT_BLOCK_LENGTH,
     seed: int = DEFAULT_RNG_SEED,
     apply_validation_weights: bool = True,
+    verdict_policy: str = DEFAULT_VERDICT_POLICY,
 ) -> dict[str, Any]:
     """Deterministically grade raw LLM shard outputs against a segregated ground-truth
     JSON file, compute all institutional tables, and optionally write the Markdown report
@@ -2497,7 +3988,20 @@ def grade_backtest_outputs(
       2. Cell-grouped entries (``mode="full-desk"`` with ``specialists`` dict/list,
          ``mode="single-llm"`` with ``raw_response``).
       3. Combined cell entries containing both ``full_desk`` and ``single_llm`` blocks.
+
+    ``verdict_policy`` selects how full-desk House verdicts are synthesized:
+      - ``"baseline"`` (default): standard ``_rule_based_verdict`` (100% backward compatible),
+        plus automatic baseline-vs-quorum sensitivity ablation in ``verdict_policy_ablation``.
+      - ``"quorum"``: calibrated quorum-gated House verdicts as primary full-desk cohorts,
+        plus automatic baseline-vs-quorum sensitivity ablation.
+      - ``"both"``: includes both baseline cohorts AND ``*_full_desk_quorum`` cohorts.
     """
+    policy = str(verdict_policy or DEFAULT_VERDICT_POLICY).strip().lower()
+    if policy not in VALID_VERDICT_POLICIES:
+        raise ValueError(
+            f"Unsupported verdict_policy {verdict_policy!r}: expected one of {sorted(VALID_VERDICT_POLICIES)}"
+        )
+
     gt_payload = _load_json_input(ground_truth_input)
     gt_by_pair_anon, gt_by_pair, gt_by_id, gt_meta = _index_ground_truth(gt_payload)
 
@@ -2597,7 +4101,11 @@ def grade_backtest_outputs(
         "blinded_full_desk": [],
         "blinded_single_llm": [],
     }
+    if policy == "both":
+        graded_cohorts["unblinded_full_desk_quorum"] = []
+        graded_cohorts["blinded_full_desk_quorum"] = []
 
+    primary_desk_policy = "quorum" if policy == "quorum" else "baseline"
     for key in sorted(
         desk_groups.keys(), key=lambda k: (k[2], k[1], k[0], k[3])
     ):
@@ -2615,9 +4123,24 @@ def grade_backtest_outputs(
             specialist_entries=desk_groups[key],
             gt_rec=gt_rec,
             apply_validation_weights=apply_validation_weights,
+            verdict_policy=primary_desk_policy,
         )
         cohort_key = "blinded_full_desk" if anonymize else "unblinded_full_desk"
         graded_cohorts[cohort_key].append(graded)
+
+        if policy == "both":
+            graded_q = _grade_full_desk_group(
+                ticker=ticker,
+                cutoff=cutoff,
+                anonymize=anonymize,
+                model=model,
+                specialist_entries=desk_groups[key],
+                gt_rec=gt_rec,
+                apply_validation_weights=apply_validation_weights,
+                verdict_policy="quorum",
+            )
+            q_key = "blinded_full_desk_quorum" if anonymize else "unblinded_full_desk_quorum"
+            graded_cohorts[q_key].append(graded_q)
 
     for key in sorted(
         single_entries.keys(), key=lambda k: (k[2], k[1], k[0], k[3])
@@ -2650,13 +4173,16 @@ def grade_backtest_outputs(
         graded_cohorts["always_bullish"] = build_always_bullish_baseline(ref_universe)
         graded_cohorts["prior_1w_momentum"] = build_prior_1w_momentum_baseline(ref_universe)
 
+    desk_suffix = " [Quorum]" if policy == "quorum" else ""
     cohort_labels = {
-        "unblinded_full_desk": "Full-Desk (Track 1B Unblinded)",
+        "unblinded_full_desk": f"Full-Desk (Track 1B Unblinded){desk_suffix}",
         "unblinded_single_llm": "Single-LLM (Track 1B Unblinded)",
-        "blinded_full_desk": "Full-Desk (Track 1A Blinded --anonymize)",
+        "blinded_full_desk": f"Full-Desk (Track 1A Blinded --anonymize){desk_suffix}",
         "blinded_single_llm": "Single-LLM (Track 1A Blinded --anonymize)",
         "always_bullish": "Always-Bullish Baseline",
         "prior_1w_momentum": "Prior-1W Momentum Baseline",
+        "unblinded_full_desk_quorum": "Full-Desk (Track 1B Unblinded, Quorum-Gated)",
+        "blinded_full_desk_quorum": "Full-Desk (Track 1A Blinded --anonymize, Quorum-Gated)",
     }
 
     cohort_summaries: dict[str, Any] = {}
@@ -2677,6 +4203,22 @@ def grade_backtest_outputs(
         block_length=block_length,
         seed=seed + 1000,
     )
+
+    verdict_policy_ablation: dict[str, Any] = {}
+    for idx, (track_key, ckey, track_label) in enumerate((
+        ("unblinded_full_desk", "unblinded_full_desk", "Full-Desk (Track 1B Unblinded)"),
+        ("blinded_full_desk", "blinded_full_desk", "Full-Desk (Track 1A Blinded)"),
+    )):
+        if graded_cohorts.get(ckey):
+            verdict_policy_ablation[track_key] = _compute_verdict_policy_ablation(
+                graded_cohorts[ckey],
+                track_label=track_label,
+                active_policy=primary_desk_policy,
+                apply_validation_weights=apply_validation_weights,
+                n_resamples=n_resamples,
+                block_length=block_length,
+                seed=seed + 2000 + idx * 50,
+            )
 
     all_tickers = sorted({c["ticker"] for clist in graded_cohorts.values() for c in clist if c["ticker"]})
     all_cutoffs = sorted({c["cutoff"] for clist in graded_cohorts.values() for c in clist if c["cutoff"]})
@@ -2713,6 +4255,7 @@ def grade_backtest_outputs(
             "git_sha": get_git_sha(),
             "model_label": model_label or (", ".join(sorted(seen_models)) if seen_models else "unknown"),
             "execution": "next_open",
+            "verdict_policy": policy,
             "us_friction_bps": US_ROUND_TRIP_COST_BPS,
             "hk_friction_bps": HKEX_ROUND_TRIP_COST_BPS,
             "bootstrap_resamples": int(n_resamples),
@@ -2727,6 +4270,7 @@ def grade_backtest_outputs(
         },
         "cohorts": cohort_summaries,
         "paired_analysis": paired_analysis,
+        "verdict_policy_ablation": verdict_policy_ablation,
         "graded_cells": {k: v for k, v in graded_cohorts.items() if v},
     }
 
@@ -3049,7 +4593,465 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                 f"{_fmt_pp(mpf['long_only']['compounded_return_pct'])} |"
             )
 
+    # ── Section 10: Multi-Horizon Scorecard (5d Short vs 20d Medium) ──
+    has_any_20d = any(
+        ((cdata.get("horizons") or {}).get("has_20d_ground_truth"))
+        for cdata in cohorts.values()
+    )
+    if has_any_20d:
+        A("\n## 10. Multi-Horizon Scorecard (5d Short vs 20d Medium)\n")
+        A(
+            "| Cohort | Horizon | Dir. Graded | Dir. Hit Rate | Avg Net Excess | "
+            "Boot Net Ex 95% CI | Pooled Rank IC | ICIR | Brier / BSS | L/O Comp (Sharpe) | L/S Comp (Sharpe) |"
+        )
+        A("|---|---|---|---|---|---|---|---|---|---|---|")
+        for cdata in cohorts.values():
+            mh = cdata.get("horizons") or {}
+            for hkey, hlabel in (("5d", "5d Short"), ("20d", "20d Medium")):
+                hd = mh.get(hkey)
+                if not hd or not hd.get("available"):
+                    continue
+                hitt = hd["itt"]
+                hic = hd["rank_ic"]
+                hcal = hd["calibration"]
+                hpf = hd["portfolio"]
+                hboot = hd["bootstrap"]["net_excess_return_pct"]["date_clustered"]
+                b_txt = (
+                    f"{_fmt_num(hcal['brier_score'], digits=4)} / {_fmt_num(hcal['brier_skill_score'], signed=True, digits=3)}"
+                    if hcal["brier_score"] is not None
+                    else "n/a"
+                )
+                lo_txt = f"{_fmt_pp(hpf['long_only']['compounded_return_pct'])} ({_fmt_num(hpf['long_only']['annualized_sharpe'], signed=True, digits=2)})"
+                ls_txt = f"{_fmt_pp(hpf['long_short']['compounded_return_pct'])} ({_fmt_num(hpf['long_short']['annualized_sharpe'], signed=True, digits=2)})"
+                A(
+                    f"| {cdata['label']} | {hlabel} | {hitt['directional_graded']} | "
+                    f"{_fmt_pct(hitt['directional_hit_rate'])} | {_fmt_pp(hitt['avg_net_excess_return_pct'])} | "
+                    f"{_fmt_ci(hboot, as_pp=True)} | {_fmt_num(hic['pooled_rank_ic'], signed=True, digits=4)} | "
+                    f"{_fmt_num(hic['icir'], signed=True, digits=3)} | {b_txt} | {lo_txt} | {ls_txt} |"
+                )
+
+    # ── Section 11: Verdict Policy Sensitivity (Baseline vs Calibrated Quorum) ──
+    vpa = result.get("verdict_policy_ablation") or {}
+    if vpa:
+        A("\n## 11. Verdict Policy Sensitivity (Baseline vs Calibrated Quorum Gating)\n")
+        A(
+            "| Track | Policy | NO_EDGE % | Active Cov | Dir. Graded | Dir. Hit Rate | "
+            "Avg Net Ex (1x) | Avg Net Ex (2x) | L/O Comp (Sharpe) | L/S Comp (Sharpe) | L/S Max DD |"
+        )
+        A("|---|---|---|---|---|---|---|---|---|---|---|")
+        for item in vpa.values():
+            for pkey, plabel in (("baseline", "Baseline"), ("quorum", "Calibrated Quorum")):
+                ps = item[pkey]
+                pitt = ps["itt"]
+                ppf = ps["portfolio"]
+                A(
+                    f"| {item['track']} | {plabel} | {_fmt_pct(pitt['abstain_rate'])} | "
+                    f"{_fmt_pct(pitt['active_coverage'])} | {pitt['directional_graded']} | "
+                    f"{_fmt_pct(pitt['directional_hit_rate'])} | {_fmt_pp(pitt['avg_net_excess_return_pct'])} | "
+                    f"{_fmt_pp(ps['friction_2x']['avg_net_excess_return_pct'])} | "
+                    f"{_fmt_pp(ppf['long_only']['compounded_return_pct'])} ({_fmt_num(ppf['long_only']['annualized_sharpe'], signed=True, digits=2)}) | "
+                    f"{_fmt_pp(ppf['long_short']['compounded_return_pct'])} ({_fmt_num(ppf['long_short']['annualized_sharpe'], signed=True, digits=2)}) | "
+                    f"{_fmt_pp(ppf['long_short']['max_drawdown_pct'], signed=False)} |"
+                )
+
+    # ── Section 12: Regime-Stratified Breakdown & Conviction Threshold Frontier ──
+    has_regimes = any(cdata.get("regimes") for cdata in cohorts.values())
+    if has_regimes:
+        A("\n## 12. Regime-Stratified Breakdown & Conviction Threshold Frontier\n")
+        A("### Volatility (VIX) & Enrichment (SEC XBRL Fundamentals vs Technical-Only) Regimes\n")
+        A("| Cohort | Dimension | Regime | N Cells | Dir. Graded | Dir. Hit Rate | Avg Net Ex (1x) | Avg Net Ex (2x) | L/O Comp | L/S Comp |")
+        A("|---|---|---|---|---|---|---|---|---|---|")
+        for cdata in cohorts.values():
+            reg = cdata.get("regimes") or {}
+            for dim_key, dim_label in (("vix", "VIX"), ("fundamentals", "Fundamentals")):
+                dim = reg.get(dim_key) or {}
+                for bdata in (dim.get("buckets") or {}).values():
+                    if bdata["n_cells"] == 0:
+                        continue
+                    bitt = bdata["itt"]
+                    bpf = bdata["portfolio"]
+                    b2x = bdata["friction_sensitivity"]["stressed_2x"]
+                    A(
+                        f"| {cdata['label']} | {dim_label} | {bdata['label']} | {bdata['n_cells']} | "
+                        f"{bitt['directional_graded']} | {_fmt_pct(bitt['directional_hit_rate'])} | "
+                        f"{_fmt_pp(bitt['avg_net_excess_return_pct'])} | {_fmt_pp(b2x['avg_net_excess_return_pct'])} | "
+                        f"{_fmt_pp(bpf['long_only']['compounded_return_pct'])} | {_fmt_pp(bpf['long_short']['compounded_return_pct'])} |"
+                    )
+
+        A("\n### Conviction Threshold Frontier (`conv >= 2`, `>= 3`, `>= 4`)\n")
+        A("| Cohort | Threshold | Active Calls | Coverage % | Active Hit Rate | Avg Net Excess | L/O Comp (Sharpe) | L/S Comp (Sharpe) | L/S Comp (2x bps) |")
+        A("|---|---|---|---|---|---|---|---|---|")
+        for cdata in cohorts.values():
+            frontier = (cdata.get("regimes") or {}).get("conviction_frontier") or []
+            for row in frontier:
+                A(
+                    f"| {cdata['label']} | `{row['label']}` | {row['active_count']}/{row['attempted']} | "
+                    f"{_fmt_pct(row['coverage_pct'])} | {_fmt_pct(row['active_hit_rate'])} | "
+                    f"{_fmt_pp(row['avg_net_excess_return_pct'])} | "
+                    f"{_fmt_pp(row['long_only_compounded_return_pct'])} ({_fmt_num(row['long_only_sharpe'], signed=True, digits=2)}) | "
+                    f"{_fmt_pp(row['long_short_compounded_return_pct'])} ({_fmt_num(row['long_short_sharpe'], signed=True, digits=2)}) | "
+                    f"{_fmt_pp(row['long_short_compounded_2x_pct'])} |"
+                )
+
+    # ── Section 13: Transaction-Cost Stress Sensitivity (1x vs 2x Frictions) ──
+    has_fric = any(cdata.get("friction_sensitivity") for cdata in cohorts.values())
+    if has_fric:
+        A("\n## 13. Transaction-Cost Stress Sensitivity (Gross 0x vs Standard 1x 15/40 bps vs Stressed 2x 30/80 bps)\n")
+        A("| Cohort | Scenario | US / HK bps | Avg Net Strat | Avg Net Excess | L/O Comp (Sharpe) | L/S Comp (Sharpe) | 2x vs 1x L/S Drag |")
+        A("|---|---|---|---|---|---|---|---|")
+        for cdata in cohorts.values():
+            fs = cdata.get("friction_sensitivity") or {}
+            drag = (fs.get("drag_2x_vs_1x") or {}).get("ls_compounded_drag_pct")
+            for skey in ("gross_0x", "standard_1x", "stressed_2x"):
+                sc = fs.get(skey)
+                if not sc:
+                    continue
+                drag_txt = _fmt_pp(drag) if skey == "stressed_2x" else "—"
+                A(
+                    f"| {cdata['label']} | {sc['label']} | {sc['us_friction_bps']:.0f} / {sc['hk_friction_bps']:.0f} | "
+                    f"{_fmt_pp(sc['avg_net_strategy_return_pct'])} | {_fmt_pp(sc['avg_net_excess_return_pct'])} | "
+                    f"{_fmt_pp(sc['long_only']['compounded_return_pct'])} ({_fmt_num(sc['long_only']['annualized_sharpe'], signed=True, digits=2)}) | "
+                    f"{_fmt_pp(sc['long_short']['compounded_return_pct'])} ({_fmt_num(sc['long_short']['annualized_sharpe'], signed=True, digits=2)}) | "
+                    f"{drag_txt} |"
+                )
+
     return "\n".join(lines) + "\n"
+
+
+# ── 9B. Cross-Wave Comparison Report Generator ───────────────────────────────
+
+
+def _extract_wave_row(
+    label: str,
+    run_payload: dict[str, Any],
+    *,
+    cohort_key: str,
+) -> dict[str, Any]:
+    """Extract comparable 5d, 20d, 1x/2x friction, validation, and blinding stats
+    from any Wave 0 or Wave 1+ backtest results JSON (100% backward compatible)."""
+    prov = run_payload.get("provenance") or {}
+    cohorts = run_payload.get("cohorts") or {}
+    graded_cells_map = run_payload.get("graded_cells") or {}
+
+    resolved_cohort_key = cohort_key
+    if resolved_cohort_key not in cohorts and cohorts:
+        resolved_cohort_key = next(iter(cohorts.keys()))
+    cdata = cohorts.get(resolved_cohort_key) or {}
+    itt = cdata.get("itt") or {}
+    ic = cdata.get("rank_ic") or {}
+    cal = cdata.get("calibration") or {}
+    pf = cdata.get("portfolio") or {}
+    vq = cdata.get("validation_and_quality") or {}
+
+    # Backward-compatible 2x friction extraction (compute from graded_cells for Wave 0 JSONs)
+    fs = cdata.get("friction_sensitivity")
+    if not fs and isinstance(graded_cells_map.get(resolved_cohort_key), list):
+        fs = compute_friction_sensitivity(graded_cells_map[resolved_cohort_key])
+    fs_2x = (fs or {}).get("stressed_2x") or {}
+
+    # Optional 20d horizon summary
+    mh = cdata.get("horizons") or {}
+    h20 = mh.get("20d") if mh.get("has_20d_ground_truth") else None
+    if h20 is None and isinstance(graded_cells_map.get(resolved_cohort_key), list):
+        raw_cells = graded_cells_map[resolved_cohort_key]
+        if any(_cell_actual_20d(c) is not None for c in raw_cells if isinstance(c, dict)):
+            mh_calc = compute_multi_horizon_summary(raw_cells, n_resamples=200, seed=DEFAULT_RNG_SEED)
+            h20 = mh_calc["20d"] if mh_calc["has_20d_ground_truth"] else None
+
+    paired = run_payload.get("paired_analysis") or {}
+    ab_desk_single = (paired.get("ablations") or {}).get("full_desk_vs_single_llm") or {}
+    bd_desk = (paired.get("blinding_diff") or {}).get("full_desk_unblinded_vs_blinded") or {}
+
+    regimes = cdata.get("regimes")
+    if not regimes and isinstance(graded_cells_map.get(resolved_cohort_key), list):
+        regimes = compute_regime_breakdowns(graded_cells_map[resolved_cohort_key])
+
+    lo = pf.get("long_only") or {}
+    ls = pf.get("long_short") or {}
+
+    row: dict[str, Any] = {
+        "wave_label": label,
+        "cohort_key": resolved_cohort_key,
+        "model_label": str(prov.get("model_label") or ""),
+        "verdict_policy": str(prov.get("verdict_policy") or "baseline"),
+        "n_tickers": len(prov.get("tickers") or []),
+        "n_cutoffs": len(prov.get("cutoffs") or []),
+        "cutoffs": list(prov.get("cutoffs") or []),
+        "attempted": itt.get("attempted"),
+        "completed": itt.get("completed"),
+        "abstain_rate": itt.get("abstain_rate"),
+        "active_coverage": itt.get("active_coverage"),
+        "effective_n": itt.get("effective_n"),
+        "directional_graded": itt.get("directional_graded"),
+        "directional_hits": itt.get("directional_hits"),
+        "directional_hit_rate": itt.get("directional_hit_rate"),
+        "avg_net_excess_1x_pct": itt.get("avg_net_excess_return_pct"),
+        "avg_net_excess_2x_pct": fs_2x.get("avg_net_excess_return_pct"),
+        "pooled_rank_ic": ic.get("pooled_rank_ic"),
+        "icir": ic.get("icir"),
+        "brier_score": cal.get("brier_score"),
+        "brier_skill_score": cal.get("brier_skill_score"),
+        "lo_compounded_1x_pct": lo.get("compounded_return_pct"),
+        "lo_sharpe_1x": lo.get("annualized_sharpe"),
+        "lo_compounded_2x_pct": (fs_2x.get("long_only") or {}).get("compounded_return_pct"),
+        "ls_compounded_1x_pct": ls.get("compounded_return_pct"),
+        "ls_sharpe_1x": ls.get("annualized_sharpe"),
+        "ls_max_drawdown_pct": ls.get("max_drawdown_pct"),
+        "ls_compounded_2x_pct": (fs_2x.get("long_short") or {}).get("compounded_return_pct"),
+        "validation_clean_pass_rate": vq.get("validation_clean_pass_rate"),
+        "total_hard_numerical_discrepancies": vq.get("total_hard_numerical_discrepancies"),
+        "desk_vs_single_hit_delta": (ab_desk_single.get("mcnemar_graded") or {}).get("hit_rate_delta"),
+        "desk_vs_single_mcnemar_p": (ab_desk_single.get("mcnemar_graded") or {}).get("exact_p_value"),
+        "blinding_hit_delta": (bd_desk.get("mcnemar_graded") or {}).get("hit_rate_delta"),
+        "blinding_assessment": bd_desk.get("memorization_assessment"),
+        "horizon_20d": None,
+        "regimes_summary": None,
+    }
+
+    if isinstance(h20, dict) and h20.get("available"):
+        h20_itt = h20.get("itt") or {}
+        h20_ic = h20.get("rank_ic") or {}
+        h20_cal = h20.get("calibration") or {}
+        h20_pf = h20.get("portfolio") or {}
+        h20_2x = (h20.get("friction_sensitivity") or {}).get("stressed_2x") or {}
+        row["horizon_20d"] = {
+            "directional_graded": h20_itt.get("directional_graded"),
+            "directional_hits": h20_itt.get("directional_hits"),
+            "directional_hit_rate": h20_itt.get("directional_hit_rate"),
+            "avg_net_excess_1x_pct": h20_itt.get("avg_net_excess_return_pct"),
+            "avg_net_excess_2x_pct": h20_2x.get("avg_net_excess_return_pct"),
+            "pooled_rank_ic": h20_ic.get("pooled_rank_ic"),
+            "icir": h20_ic.get("icir"),
+            "brier_score": h20_cal.get("brier_score"),
+            "brier_skill_score": h20_cal.get("brier_skill_score"),
+            "lo_compounded_1x_pct": (h20_pf.get("long_only") or {}).get("compounded_return_pct"),
+            "lo_sharpe_1x": (h20_pf.get("long_only") or {}).get("annualized_sharpe"),
+            "ls_compounded_1x_pct": (h20_pf.get("long_short") or {}).get("compounded_return_pct"),
+            "ls_sharpe_1x": (h20_pf.get("long_short") or {}).get("annualized_sharpe"),
+        }
+
+    if isinstance(regimes, dict):
+        mkt_b = (regimes.get("market") or {}).get("buckets") or {}
+        vix_b = (regimes.get("vix") or {}).get("buckets") or {}
+        fnd_b = (regimes.get("fundamentals") or {}).get("buckets") or {}
+        row["regimes_summary"] = {
+            "us_hit_rate": ((mkt_b.get("us") or {}).get("itt") or {}).get("directional_hit_rate"),
+            "hk_hit_rate": ((mkt_b.get("hk") or {}).get("itt") or {}).get("directional_hit_rate"),
+            "high_vix_hit_rate": ((vix_b.get("high_vix") or {}).get("itt") or {}).get("directional_hit_rate"),
+            "calm_vix_hit_rate": ((vix_b.get("calm_vix") or {}).get("itt") or {}).get("directional_hit_rate"),
+            "fund_enriched_hit_rate": ((fnd_b.get("fundamental_enriched") or {}).get("itt") or {}).get("directional_hit_rate"),
+            "tech_only_hit_rate": ((fnd_b.get("technical_only") or {}).get("itt") or {}).get("directional_hit_rate"),
+        }
+    return row
+
+
+def summarize_cross_wave_comparison(
+    baseline_json: str | Path | dict[str, Any],
+    enriched_json: str | Path | dict[str, Any] | None = None,
+    holdout_json: str | Path | dict[str, Any] | None = None,
+    *,
+    extra_runs: Sequence[tuple[str, str | Path | dict[str, Any]]] | None = None,
+    labels: Sequence[str] | None = None,
+    cohort_key: str = "unblinded_full_desk",
+) -> dict[str, Any]:
+    """Build structured cross-wave comparison rows, deltas vs Wave 0 baseline, and Markdown."""
+    raw_runs: list[tuple[str, str | Path | dict[str, Any]]] = []
+    default_names = [
+        "Wave 0 Price-Only Baseline",
+        "Enriched Track 1C",
+        "Unseen 2025 Holdout Track 1D",
+    ]
+    provided_primary = [
+        (0, baseline_json),
+        (1, enriched_json),
+        (2, holdout_json),
+    ]
+    for idx, src in provided_primary:
+        if src is None:
+            continue
+        lbl = (
+            str(labels[idx])
+            if labels is not None and idx < len(labels) and str(labels[idx]).strip()
+            else default_names[idx]
+        )
+        raw_runs.append((lbl, src))
+    if extra_runs:
+        for lbl, src in extra_runs:
+            if src is not None:
+                raw_runs.append((str(lbl), src))
+
+    rows: list[dict[str, Any]] = []
+    for lbl, src in raw_runs:
+        payload = _load_json_input(src)
+        if not isinstance(payload, dict):
+            raise ValueError(f"Expected JSON dict for run {lbl!r}")
+        rows.append(_extract_wave_row(lbl, payload, cohort_key=cohort_key))
+
+    base_row = rows[0] if rows else {}
+    deltas_vs_baseline: list[dict[str, Any]] = []
+    for row in rows:
+        delta_entry = {
+            "wave_label": row["wave_label"],
+            "directional_hit_rate_delta": _safe_diff(
+                row["directional_hit_rate"], base_row.get("directional_hit_rate")
+            ),
+            "avg_net_excess_1x_delta_pct": _safe_diff(
+                row["avg_net_excess_1x_pct"], base_row.get("avg_net_excess_1x_pct")
+            ),
+            "avg_net_excess_2x_delta_pct": _safe_diff(
+                row["avg_net_excess_2x_pct"], base_row.get("avg_net_excess_2x_pct")
+            ),
+            "pooled_rank_ic_delta": _safe_diff(
+                row["pooled_rank_ic"], base_row.get("pooled_rank_ic")
+            ),
+            "bss_delta": _safe_diff(
+                row["brier_skill_score"], base_row.get("brier_skill_score")
+            ),
+            "lo_compounded_1x_delta_pct": _safe_diff(
+                row["lo_compounded_1x_pct"], base_row.get("lo_compounded_1x_pct")
+            ),
+            "ls_compounded_1x_delta_pct": _safe_diff(
+                row["ls_compounded_1x_pct"], base_row.get("ls_compounded_1x_pct")
+            ),
+            "ls_sharpe_1x_delta": _safe_diff(
+                row["ls_sharpe_1x"], base_row.get("ls_sharpe_1x")
+            ),
+            "validation_clean_pass_delta": _safe_diff(
+                row["validation_clean_pass_rate"], base_row.get("validation_clean_pass_rate")
+            ),
+        }
+        deltas_vs_baseline.append(delta_entry)
+
+    # Render Markdown summary
+    lines: list[str] = []
+    A = lines.append
+    A("# MarketPulse Cross-Wave Backtest Comparison Report\n")
+    A(f"> Primary Cohort: `{cohort_key}` · Baseline Reference: `{base_row.get('wave_label', 'Baseline')}`\n")
+
+    A("## 1. 5-Trading-Day Primary Scorecard & Friction Stress Comparison\n")
+    A(
+        "| Wave / Run | Cutoffs | Policy | Att | NO_EDGE % | Active Cov | Eff N | "
+        "Dir. Hit (5d) | Δ Hit vs Base | Net Ex (1x) | Δ Net Ex | Net Ex (2x) | "
+        "Rank IC | BSS | L/O Comp (Sharpe) | L/S Comp (Sharpe) | Val Clean % (Hard) |"
+    )
+    A("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for row, dlt in zip(rows, deltas_vs_baseline):
+        is_base = row is base_row
+        d_hit_txt = "baseline" if is_base else _fmt_pct(dlt["directional_hit_rate_delta"], signed=True)
+        d_ex_txt = "baseline" if is_base else _fmt_pp(dlt["avg_net_excess_1x_delta_pct"])
+        hit_txt = (
+            f"{row['directional_hit_rate']:.1%} ({row['directional_hits']}/{row['directional_graded']})"
+            if row["directional_hit_rate"] is not None
+            else "n/a"
+        )
+        lo_txt = f"{_fmt_pp(row['lo_compounded_1x_pct'])} ({_fmt_num(row['lo_sharpe_1x'], signed=True, digits=2)})"
+        ls_txt = f"{_fmt_pp(row['ls_compounded_1x_pct'])} ({_fmt_num(row['ls_sharpe_1x'], signed=True, digits=2)})"
+        val_txt = (
+            f"{_fmt_pct(row['validation_clean_pass_rate'])} ({row['total_hard_numerical_discrepancies']})"
+            if row["validation_clean_pass_rate"] is not None
+            else "n/a"
+        )
+        A(
+            f"| {row['wave_label']} | {row['n_cutoffs']} | {row['verdict_policy']} | "
+            f"{row['attempted'] if row['attempted'] is not None else 'n/a'} | "
+            f"{_fmt_pct(row['abstain_rate'])} | {_fmt_pct(row['active_coverage'])} | "
+            f"{row['effective_n'] if row['effective_n'] is not None else 'n/a'} | "
+            f"{hit_txt} | {d_hit_txt} | {_fmt_pp(row['avg_net_excess_1x_pct'])} | {d_ex_txt} | "
+            f"{_fmt_pp(row['avg_net_excess_2x_pct'])} | "
+            f"{_fmt_num(row['pooled_rank_ic'], signed=True, digits=4)} | "
+            f"{_fmt_num(row['brier_skill_score'], signed=True, digits=3)} | "
+            f"{lo_txt} | {ls_txt} | {val_txt} |"
+        )
+
+    if any(r.get("horizon_20d") for r in rows):
+        A("\n## 2. 20-Trading-Day Medium-Horizon Comparison\n")
+        A("| Wave / Run | 20d Dir. Graded | 20d Dir. Hit Rate | 20d Net Ex (1x) | 20d Net Ex (2x) | 20d Rank IC | 20d Brier / BSS | 20d L/O Comp (Sharpe) | 20d L/S Comp (Sharpe) |")
+        A("|---|---|---|---|---|---|---|---|---|")
+        for row in rows:
+            h20 = row.get("horizon_20d")
+            if not h20:
+                A(f"| {row['wave_label']} | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |")
+                continue
+            b_txt = (
+                f"{_fmt_num(h20['brier_score'], digits=4)} / {_fmt_num(h20['brier_skill_score'], signed=True, digits=3)}"
+                if h20["brier_score"] is not None
+                else "n/a"
+            )
+            A(
+                f"| {row['wave_label']} | {h20['directional_graded']} | {_fmt_pct(h20['directional_hit_rate'])} | "
+                f"{_fmt_pp(h20['avg_net_excess_1x_pct'])} | {_fmt_pp(h20['avg_net_excess_2x_pct'])} | "
+                f"{_fmt_num(h20['pooled_rank_ic'], signed=True, digits=4)} | {b_txt} | "
+                f"{_fmt_pp(h20['lo_compounded_1x_pct'])} ({_fmt_num(h20['lo_sharpe_1x'], signed=True, digits=2)}) | "
+                f"{_fmt_pp(h20['ls_compounded_1x_pct'])} ({_fmt_num(h20['ls_sharpe_1x'], signed=True, digits=2)}) |"
+            )
+
+    A("\n## 3. Regime, Ablation & Blinding Summary\n")
+    A("| Wave / Run | US Hit | HKEX Hit | High-VIX Hit | Calm-VIX Hit | Fund-Enriched Hit | Tech-Only Hit | Desk−Single Δ Hit (p) | Unblinded−Blinded Δ Hit (Assessment) |")
+    A("|---|---|---|---|---|---|---|---|---|")
+    for row in rows:
+        reg = row.get("regimes_summary") or {}
+        ds_txt = (
+            f"{_fmt_pct(row['desk_vs_single_hit_delta'], signed=True)} (p={row['desk_vs_single_mcnemar_p']:.4f})"
+            if row["desk_vs_single_hit_delta"] is not None and row["desk_vs_single_mcnemar_p"] is not None
+            else "n/a"
+        )
+        bl_txt = (
+            f"{_fmt_pct(row['blinding_hit_delta'], signed=True)} ({row['blinding_assessment']})"
+            if row["blinding_hit_delta"] is not None and row["blinding_assessment"]
+            else "n/a"
+        )
+        A(
+            f"| {row['wave_label']} | {_fmt_pct(reg.get('us_hit_rate'))} | {_fmt_pct(reg.get('hk_hit_rate'))} | "
+            f"{_fmt_pct(reg.get('high_vix_hit_rate'))} | {_fmt_pct(reg.get('calm_vix_hit_rate'))} | "
+            f"{_fmt_pct(reg.get('fund_enriched_hit_rate'))} | {_fmt_pct(reg.get('tech_only_hit_rate'))} | "
+            f"{ds_txt} | {bl_txt} |"
+        )
+
+    markdown = "\n".join(lines) + "\n"
+    return {
+        "cohort_key": cohort_key,
+        "baseline_label": base_row.get("wave_label"),
+        "rows": rows,
+        "deltas_vs_baseline": deltas_vs_baseline,
+        "markdown": markdown,
+    }
+
+
+def compare_backtest_runs(
+    baseline_json: str | Path | dict[str, Any],
+    enriched_json: str | Path | dict[str, Any] | None = None,
+    holdout_json: str | Path | dict[str, Any] | None = None,
+    *,
+    extra_runs: Sequence[tuple[str, str | Path | dict[str, Any]]] | None = None,
+    labels: Sequence[str] | None = None,
+    cohort_key: str = "unblinded_full_desk",
+    output_md_path: str | Path | None = None,
+    output_json_path: str | Path | None = None,
+) -> str:
+    """Generate a Markdown cross-wave comparison report comparing Wave 0 Price-Only
+    Baseline vs Enriched Track 1C vs Unseen 2025 Holdout Track 1D (plus optional
+    ``extra_runs``). Optionally persists Markdown and structured JSON sidecar."""
+    summary = summarize_cross_wave_comparison(
+        baseline_json,
+        enriched_json,
+        holdout_json,
+        extra_runs=extra_runs,
+        labels=labels,
+        cohort_key=cohort_key,
+    )
+    md_text = summary["markdown"]
+    if output_md_path is not None:
+        mp = Path(output_md_path)
+        mp.parent.mkdir(parents=True, exist_ok=True)
+        mp.write_text(md_text, encoding="utf-8")
+    if output_json_path is not None:
+        jp = Path(output_json_path)
+        jp.parent.mkdir(parents=True, exist_ok=True)
+        jp.write_text(
+            json.dumps(summary, indent=2, ensure_ascii=False, allow_nan=False, default=str),
+            encoding="utf-8",
+        )
+    return md_text
 
 
 # ── 10. CLI Entry Point ──────────────────────────────────────────────────────
@@ -3062,13 +5064,30 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--shards",
         nargs="+",
-        required=True,
+        default=None,
         help="One or more raw LLM output JSON shard files or directories.",
     )
     ap.add_argument(
         "--ground-truth",
-        required=True,
+        default=None,
         help="Path to segregated ground-truth JSON (GROUND_TRUTH_DO_NOT_READ_BY_MODEL.json).",
+    )
+    ap.add_argument(
+        "--compare-runs",
+        nargs="+",
+        default=None,
+        help="Compare 1+ backtest result JSONs (baseline [enriched] [holdout ...]) and emit cross-wave Markdown.",
+    )
+    ap.add_argument(
+        "--compare-labels",
+        nargs="+",
+        default=None,
+        help="Optional display labels matching --compare-runs order.",
+    )
+    ap.add_argument(
+        "--compare-cohort",
+        default="unblinded_full_desk",
+        help="Cohort key to compare across waves (default: unblinded_full_desk).",
     )
     ap.add_argument(
         "--report-md",
@@ -3084,6 +5103,12 @@ def main(argv: list[str] | None = None) -> int:
         "--model-label",
         default="",
         help="Optional display label for the evaluated model.",
+    )
+    ap.add_argument(
+        "--verdict-policy",
+        choices=sorted(VALID_VERDICT_POLICIES),
+        default=DEFAULT_VERDICT_POLICY,
+        help=f"Full-desk House verdict policy (default: {DEFAULT_VERDICT_POLICY}).",
     )
     ap.add_argument(
         "--bootstrap-b",
@@ -3106,9 +5131,43 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--no-validation-weights",
         action="store_true",
-        help="Disable 0.5x validation/quality downweighting in _rule_based_verdict.",
+        help="Disable 0.5x validation/quality downweighting in House verdict synthesis.",
     )
     args = ap.parse_args(argv)
+
+    if args.compare_runs:
+        runs = list(args.compare_runs)
+        baseline_src = runs[0]
+        enriched_src = runs[1] if len(runs) > 1 else None
+        holdout_src = runs[2] if len(runs) > 2 else None
+        extra: list[tuple[str, str]] = []
+        for idx, extra_path in enumerate(runs[3:], start=4):
+            lbl = (
+                args.compare_labels[idx - 1]
+                if args.compare_labels and len(args.compare_labels) >= idx
+                else f"Run {idx}"
+            )
+            extra.append((lbl, extra_path))
+        md = compare_backtest_runs(
+            baseline_src,
+            enriched_src,
+            holdout_src,
+            extra_runs=extra or None,
+            labels=args.compare_labels,
+            cohort_key=args.compare_cohort,
+            output_md_path=args.report_md or None,
+            output_json_path=args.output_json or None,
+        )
+        if not args.report_md:
+            print(md)
+        else:
+            print(f"Cross-wave comparison report: {args.report_md}")
+        if args.output_json:
+            print(f"Comparison JSON sidecar:      {args.output_json}")
+        return 0
+
+    if not args.shards or not args.ground_truth:
+        ap.error("--shards and --ground-truth are required unless --compare-runs is specified.")
 
     result = grade_backtest_outputs(
         args.shards,
@@ -3120,11 +5179,12 @@ def main(argv: list[str] | None = None) -> int:
         block_length=args.block_length,
         seed=args.seed,
         apply_validation_weights=not args.no_validation_weights,
+        verdict_policy=args.verdict_policy,
     )
     print(
         f"Graded {len(result['provenance']['tickers'])} tickers across "
         f"{len(result['provenance']['cutoffs'])} cutoffs "
-        f"({len(result['cohorts'])} cohorts)."
+        f"({len(result['cohorts'])} cohorts, verdict_policy={args.verdict_policy})."
     )
     if args.report_md:
         print(f"Markdown report: {args.report_md}")

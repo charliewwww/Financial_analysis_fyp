@@ -1,0 +1,1109 @@
+"""
+Comprehensive zero-lookahead & accuracy tests for Wave 1 PIT enrichment:
+  1. data_sources/pit_macro.py — future bar canary rejection, hard assertions,
+     poisoned disk cache rejection, cutoff cache isolation, VIX/TNX/DXY/SPY/HSI
+     & Sector-ETF excess-return math, and legacy/new prompt formatter compatibility.
+  2. data_sources/pit_fundamentals.py — future XBRL facts (`filed > cutoff`),
+     post-cutoff restatements, undated facts, derived LLY-style gross/operating
+     margins, 4-quarter fallback, future/undated SEC filings blocking, per-CIK
+     disk cache reuse across cutoffs, and strict HKEX 60-day statutory lag guard
+     (plus hard tripwire proving `stock.info` is NEVER accessed).
+  3. evals/point_in_time.py — 100% backward-compatible default 6-key contract,
+     opt-in enrichment flags + price-row backfill, anonymization key safety,
+     and single-fetch `forward_return_multi_horizon(5d, 20d)` including partial
+     completion (completed 5d + None for unfinished 20d) and HKEX 2800.HK -> ^HSI.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from data_sources import fred_macro, pit_fundamentals, pit_macro, sec_edgar
+from evals.point_in_time import (
+    fetch_point_in_time,
+    forward_return,
+    forward_return_multi_horizon,
+)
+
+
+def _make_close_df(
+    start: str,
+    periods: int,
+    values: list[float] | np.ndarray,
+    *,
+    open_offset: float = 0.0,
+) -> pd.DataFrame:
+    dates = pd.bdate_range(start=start, periods=periods)
+    closes = np.asarray(values, dtype=float)
+    assert len(closes) == len(dates)
+    opens = closes + open_offset
+    return pd.DataFrame(
+        {
+            "Open": opens,
+            "High": np.maximum(opens, closes) + 0.5,
+            "Low": np.maximum(0.01, np.minimum(opens, closes) - 0.5),
+            "Close": closes,
+            "Volume": np.full(periods, 1_000_000.0),
+        },
+        index=dates,
+    )
+
+
+def _build_synthetic_companyfacts(
+    *,
+    include_post_cutoff_poison: bool = False,
+    include_undated_poison: bool = False,
+    omit_gp_and_op: bool = False,
+) -> dict:
+    """Synthetic US-GAAP companyfacts with FY2023, FY2024, Q1 2024, and Q1 2025 (filed 2025-05-28)."""
+    rev_recs = [
+        # FY2023 (10-K filed 2024-02-20)
+        {"start": "2023-01-01", "end": "2023-12-31", "filed": "2024-02-20", "form": "10-K", "val": 80_000_000_000},
+        # Q1 2024 (10-Q filed 2024-05-20)
+        {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-20", "form": "10-Q", "val": 20_000_000_000},
+        # FY2024 (10-K filed 2025-02-20)
+        {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 100_000_000_000},
+        # Q1 2025 (10-Q filed 2025-05-28) -> TTM = 30B + 100B - 20B = 110B
+        {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 30_000_000_000},
+        # Q1 2023 for prior-year TTM YoY check (prior TTM ending 2024-03-31 = 20B + 80B - 15B = 85B)
+        {"start": "2023-01-01", "end": "2023-03-31", "filed": "2024-05-20", "form": "10-Q", "val": 15_000_000_000},
+    ]
+    cogs_recs = [
+        {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-20", "form": "10-Q", "val": 5_000_000_000},
+        {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 25_000_000_000},
+        {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 7_500_000_000},
+    ]  # TTM COGS = 27.5B -> GP = 82.5B (75.0%)
+    gp_recs = [
+        {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-20", "form": "10-Q", "val": 15_000_000_000},
+        {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 75_000_000_000},
+        {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 22_500_000_000},
+    ]
+    op_recs = [
+        {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-20", "form": "10-Q", "val": 10_000_000_000},
+        {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 50_000_000_000},
+        {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 15_000_000_000},
+    ]  # TTM OpInc = 55B (50.0%)
+    pretax_recs = [
+        {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-20", "form": "10-Q", "val": 9_500_000_000},
+        {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 48_000_000_000},
+        {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 14_500_000_000},
+    ]  # TTM PreTax = 53B
+    nonop_recs = [
+        {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-20", "form": "10-Q", "val": -500_000_000},
+        {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": -2_000_000_000},
+        {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": -500_000_000},
+    ]  # TTM NonOp = -2B -> Derived OpInc = 53B - (-2B) = 55B (50.0%)
+    ni_recs = [
+        {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-20", "form": "10-Q", "val": 8_000_000_000},
+        {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 40_000_000_000},
+        {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 12_000_000_000},
+    ]  # TTM NetInc = 44B (40.0%)
+    eps_recs = [
+        {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-20", "form": "10-Q", "val": 0.80},
+        {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 3.00},
+        {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 1.00},
+    ]  # TTM EPS = 3.20
+    ocf_recs = [
+        {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-20", "form": "10-Q", "val": 9_000_000_000},
+        {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 45_000_000_000},
+        {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 14_000_000_000},
+    ]  # TTM OCF = 50B
+    capex_recs = [
+        {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-20", "form": "10-Q", "val": 1_000_000_000},
+        {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 5_000_000_000},
+        {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 2_000_000_000},
+    ]  # TTM CapEx = 6B -> TTM FCF = 44B (40.0%)
+    cash_recs = [
+        {"end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 18_500_000_000},
+    ]
+    lt_debt_nc = [
+        {"end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 8_000_000_000},
+    ]
+    lt_debt_cur = [
+        {"end": "2025-03-31", "filed": "2025-05-28", "form": "10-Q", "val": 1_500_000_000},
+    ]
+
+    if include_post_cutoff_poison:
+        # Filed 1 day after cutoff 2025-06-06 AND 2026 filings with huge canary values!
+        rev_recs.extend([
+            {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-06-07", "form": "10-K/A", "val": 999_000_000_000},
+            {"start": "2025-01-01", "end": "2025-06-30", "filed": "2025-08-27", "form": "10-Q", "val": 888_000_000_000},
+            {"start": "2025-01-01", "end": "2025-12-31", "filed": "2026-02-25", "form": "10-K", "val": 500_000_000_000},
+        ])
+        eps_recs.append(
+            {"start": "2025-01-01", "end": "2025-12-31", "filed": "2026-02-25", "form": "10-K", "val": 99.99}
+        )
+        cash_recs.append(
+            {"end": "2025-12-31", "filed": "2026-02-25", "form": "10-K", "val": 777_000_000_000}
+        )
+        lt_debt_nc.append(
+            {"end": "2025-12-31", "filed": "2026-02-25", "form": "10-K", "val": 666_000_000_000}
+        )
+
+    if include_undated_poison:
+        rev_recs.extend([
+            {"start": "2025-01-01", "end": "2025-05-31", "filed": None, "form": "10-Q", "val": 444_000_000_000},
+            {"start": "2025-01-01", "end": "2025-05-31", "filed": "", "form": "10-Q", "val": 444_000_000_000},
+            {"start": "2025-01-01", "end": "2025-05-31", "filed": "unknown", "form": "10-Q", "val": 444_000_000_000},
+            {"start": "2025-01-01", "end": "2025-05-31", "filed": "2025/05/28", "form": "10-Q", "val": 444_000_000_000},
+            # Future period-end even with pre-cutoff filed date -> must be dropped!
+            {"start": "2025-04-01", "end": "2025-06-30", "filed": "2025-05-28", "form": "10-Q", "val": 444_000_000_000},
+        ])
+
+    us_gaap = {
+        "Revenues": {"units": {"USD": rev_recs}},
+        "CostOfGoodsAndServicesSold": {"units": {"USD": cogs_recs}},
+        "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": {
+            "units": {"USD": pretax_recs}
+        },
+        "NonoperatingIncomeExpense": {"units": {"USD": nonop_recs}},
+        "NetIncomeLoss": {"units": {"USD": ni_recs}},
+        "EarningsPerShareDiluted": {"units": {"USD/shares": eps_recs}},
+        "NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": ocf_recs}},
+        "PaymentsToAcquirePropertyPlantAndEquipment": {"units": {"USD": capex_recs}},
+        "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": cash_recs}},
+        "LongTermDebtNoncurrent": {"units": {"USD": lt_debt_nc}},
+        "LongTermDebtCurrent": {"units": {"USD": lt_debt_cur}},
+    }
+    if not omit_gp_and_op:
+        us_gaap["GrossProfit"] = {"units": {"USD": gp_recs}}
+        us_gaap["OperatingIncomeLoss"] = {"units": {"USD": op_recs}}
+
+    return {"entityName": "SYNTH CORP", "facts": {"us-gaap": us_gaap}}
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 1. PIT Macro Zero-Lookahead, Regime, Sector ETF & Cache Isolation
+# ═══════════════════════════════════════════════════════════════════
+
+
+class TestPitMacroZeroLookahead:
+    def setup_method(self):
+        pit_macro.clear_pit_macro_cache()
+
+    def teardown_method(self):
+        pit_macro.clear_pit_macro_cache()
+
+    def test_future_macro_bars_100pct_blocked_and_hard_asserted(self):
+        """Adding a +500% spike after cutoff must produce ZERO change in PIT macro output."""
+        cutoff = "2025-06-06"
+        pre_dates = pd.bdate_range(end=cutoff, periods=65)
+        post_dates = pd.bdate_range(start="2025-06-09", periods=5)
+        n_pre = len(pre_dates)
+
+        def _series(base: float, step: float, spike: float | None = None) -> pd.DataFrame:
+            pre_vals = np.array([base + i * step for i in range(n_pre)], dtype=float)
+            pre_df = pd.DataFrame(
+                {"Open": pre_vals, "High": pre_vals + 1, "Low": pre_vals - 1, "Close": pre_vals},
+                index=pre_dates,
+            )
+            if spike is None:
+                return pre_df
+            post_vals = np.full(len(post_dates), spike, dtype=float)
+            post_df = pd.DataFrame(
+                {"Open": post_vals, "High": post_vals + 1, "Low": post_vals - 1, "Close": post_vals},
+                index=post_dates,
+            )
+            return pd.concat([pre_df, post_df])
+
+        clean_frames = {
+            "^VIX": _series(16.0, 0.05),       # ends ~19.2 -> elevated
+            "^TNX": _series(4.10, 0.005),      # ends ~4.42%
+            "DX-Y.NYB": _series(98.0, 0.02),   # ends ~99.28
+            "SPY": _series(500.0, 1.0),        # ends 564.0 (above SMA50)
+            "^HSI": _series(20000.0, 40.0),    # ends 22560
+            "SOXX": _series(200.0, 0.8),       # outperforming SPY
+        }
+        poisoned_frames = {
+            "^VIX": _series(16.0, 0.05, spike=85.0),
+            "^TNX": _series(4.10, 0.005, spike=9.99),
+            "DX-Y.NYB": _series(98.0, 0.02, spike=160.0),
+            "SPY": _series(500.0, 1.0, spike=2500.0),
+            "^HSI": _series(20000.0, 40.0, spike=99999.0),
+            "SOXX": _series(200.0, 0.8, spike=9999.0),
+        }
+
+        def _make_ticker_factory(frames: dict[str, pd.DataFrame]):
+            def _fake_ticker(symbol: str):
+                m = MagicMock()
+                m.history.return_value = frames.get(symbol, pd.DataFrame()).copy()
+                return m
+            return _fake_ticker
+
+        with patch("yfinance.Ticker", side_effect=_make_ticker_factory(clean_frames)):
+            clean_res = pit_macro.get_pit_macro(cutoff, tickers=["NVDA"], sector={"name": "Semiconductors"})
+
+        pit_macro.clear_pit_macro_cache()
+        with patch("yfinance.Ticker", side_effect=_make_ticker_factory(poisoned_frames)):
+            poisoned_res = pit_macro.get_pit_macro(cutoff, tickers=["NVDA"], sector={"name": "Semiconductors"})
+
+        assert clean_res == poisoned_res
+        assert clean_res["_meta"]["api_status"] == "ok"
+        assert clean_res["_meta"]["max_bar_date"] <= cutoff
+        assert clean_res["_meta"]["fetched_at"] == cutoff
+        assert clean_res["VIXCLS"]["regime"] == "elevated"
+        assert clean_res["DGS10"]["change_20d_bps"] == pytest.approx(10.0, abs=0.2)
+        assert clean_res["SPY"]["above_sma_50"] is True
+        assert clean_res["SPY"]["realized_vol_20d_pct"] is not None
+        assert clean_res["SECTOR_ETF"]["symbol"] == "SOXX"
+        assert clean_res["SECTOR_ETF"]["benchmark"] == "SPY"
+        assert clean_res["SECTOR_ETF"]["excess_5d_pct"] > 0
+        assert clean_res["SECTOR_ETF"]["excess_20d_pct"] > 0
+
+        # Both legacy fred_macro formatter and new pit_macro formatter render cleanly
+        legacy_prompt = fred_macro.format_macro_for_prompt(clean_res)
+        pit_prompt = pit_macro.format_pit_macro_for_prompt(clean_res)
+        assert "VIX" in legacy_prompt and "DGS10" in legacy_prompt
+        assert "SOXX" in pit_prompt and "2025-06-06" in pit_prompt
+
+        # Direct hard-assertion check: any bar > cutoff MUST raise RuntimeError
+        with pytest.raises(RuntimeError, match="lookahead violation"):
+            pit_macro._assert_no_future_bars(
+                [(date(2025, 6, 6), 100.0), (date(2025, 6, 7), 101.0)],
+                date(2025, 6, 6),
+                "SPY",
+            )
+
+    def test_macro_cache_isolation_and_poisoned_disk_cache_rejection(self, tmp_path: Path):
+        """Cutoff caches never collide, and a poisoned disk cache with future bars is rejected."""
+        cutoff_a = "2025-06-06"
+        cutoff_b = "2026-06-26"
+        df_a = _make_close_df("2025-05-01", 25, np.full(25, 100.0))
+        df_b = _make_close_df("2026-05-15", 25, np.full(25, 250.0))
+
+        calls: list[str] = []
+
+        def _fake_ticker(symbol: str):
+            m = MagicMock()
+
+            def _hist(start=None, end=None, auto_adjust=True):
+                assert auto_adjust is True
+                calls.append(f"{symbol}:{end}")
+                return df_a.copy() if str(end).startswith("2025") else df_b.copy()
+
+            m.history.side_effect = _hist
+            return m
+
+        with patch("yfinance.Ticker", side_effect=_fake_ticker):
+            bars_a = pit_macro.fetch_pit_series("SPY", cutoff_a, use_disk_cache=True, cache_dir=tmp_path)
+            bars_b = pit_macro.fetch_pit_series("SPY", cutoff_b, use_disk_cache=True, cache_dir=tmp_path)
+            # Second call for cutoff_a hits memory cache (no extra fetch)
+            bars_a2 = pit_macro.fetch_pit_series("SPY", cutoff_a, use_disk_cache=True, cache_dir=tmp_path)
+
+        assert bars_a[-1][1] == 100.0
+        assert bars_b[-1][1] == 250.0
+        assert bars_a2 == bars_a
+        assert len(calls) == 2
+
+        # Poison the disk cache for cutoff_a with a future bar (2025-06-07 > 2025-06-06)
+        poison_file = pit_macro._cache_path("SPY", cutoff_a, cache_dir=tmp_path)
+        poison_payload = {
+            "symbol": "SPY",
+            "as_of_date": cutoff_a,
+            "bars": [
+                {"date": "2025-06-06", "close": 100.0},
+                {"date": "2025-06-07", "close": 999.0},
+            ],
+        }
+        poison_file.write_text(json.dumps(poison_payload), encoding="utf-8")
+
+        pit_macro.clear_pit_macro_cache()
+        assert pit_macro._read_disk_cache("SPY", date(2025, 6, 6), cache_dir=tmp_path) is None
+
+    def test_vix_regime_labels_and_sector_etf_mappings(self):
+        assert pit_macro._build_vix_entry([(date(2025, 6, 6), 12.5)])["regime"] == "low"
+        assert pit_macro._build_vix_entry([(date(2025, 6, 6), 19.9)])["regime"] == "elevated"
+        assert pit_macro._build_vix_entry([(date(2025, 6, 6), 25.0)])["regime"] == "high"
+
+        assert pit_macro.resolve_sector_etf(["NVDA"])[0] == "SOXX"
+        assert pit_macro.resolve_sector_etf(["MSFT"])[0] == "IGV"
+        assert pit_macro.resolve_sector_etf(["LLY"])[0] == "XLV"
+        assert pit_macro.resolve_sector_etf(["TSLA"])[0] == "XLY"
+        assert pit_macro.resolve_sector_etf(["0700.HK"])[0] == "3067.HK"
+        assert pit_macro.resolve_sector_etf(["0700.HK"])[3][0] == "2800.HK"
+        assert pit_macro.resolve_sector_etf(["0005.HK"])[0] == "2800.HK"
+
+        for bad in ("", "   ", "2025/06/06", "not-a-date"):
+            with pytest.raises(ValueError):
+                pit_macro.get_pit_macro(bad)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 2. SEC EDGAR XBRL & Filings Zero-Lookahead Tests
+# ═══════════════════════════════════════════════════════════════════
+
+
+class TestPitFundamentalsSecZeroLookahead:
+    def setup_method(self):
+        pit_fundamentals.clear_pit_fundamentals_cache()
+
+    def teardown_method(self):
+        pit_fundamentals.clear_pit_fundamentals_cache()
+
+    def test_future_xbrl_facts_and_undated_facts_100pct_blocked(self):
+        """Post-cutoff filings (+1d restatement & 2026 10-K) and undated facts must never leak."""
+        clean_facts = _build_synthetic_companyfacts()
+        poisoned_facts = _build_synthetic_companyfacts(
+            include_post_cutoff_poison=True,
+            include_undated_poison=True,
+        )
+
+        res_clean = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "SYNTH", "2025-06-06", clean_facts, spot_price=128.0
+        )
+        res_poisoned = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "SYNTH", "2025-06-06", poisoned_facts, spot_price=128.0
+        )
+
+        assert res_clean == res_poisoned
+        assert res_clean["availability"] == "ok"
+        assert res_clean["ttm_method"] == "ytd_rollforward"
+        assert res_clean["ttm_revenue"] == 110_000_000_000.0
+        # Prior TTM = 20B + 80B - 15B = 85B -> (110 - 85) / 85 = +29.41%
+        assert res_clean["yoy_revenue_growth_pct"] == pytest.approx(29.41, abs=0.02)
+        assert res_clean["gross_margin_pct"] == 75.0
+        assert res_clean["operating_margin_pct"] == 50.0
+        assert res_clean["net_margin_pct"] == 40.0
+        assert res_clean["fcf_margin_pct"] == 40.0
+        assert res_clean["ttm_eps"] == 3.2
+        assert res_clean["pit_pe_ratio"] == 40.0  # 128.0 / 3.20
+        assert res_clean["free_cash_flow_ttm"] == 44_000_000_000.0
+        assert res_clean["cash_and_equivalents"] == 18_500_000_000.0
+        assert res_clean["total_debt"] == 9_500_000_000.0  # 8B + 1.5B
+        assert res_clean["latest_filing_form"] == "10-Q"
+        assert res_clean["latest_filing_date"] == "2025-05-28"
+        assert res_clean["days_since_filing"] == 9
+
+        # At a later cutoff (2026-06-26), the 2026-02-25 10-K becomes legitimately visible
+        res_2026 = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "SYNTH", "2026-06-26", poisoned_facts, spot_price=199.98
+        )
+        assert res_2026["ttm_revenue"] == 500_000_000_000.0
+        assert res_2026["ttm_eps"] == 99.99
+        assert res_2026["latest_filing_date"] == "2026-02-25"
+        assert res_2026["cash_and_equivalents"] == 777_000_000_000.0
+
+    def test_derived_gross_and_operating_margins_fallback_like_lly(self):
+        """When GrossProfit and OperatingIncomeLoss tags are omitted, derive cleanly from COGS & PreTax-NonOp."""
+        facts = _build_synthetic_companyfacts(omit_gp_and_op=True)
+        res = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "LLY_SIM", "2025-06-06", facts, spot_price=128.0
+        )
+        assert res["gross_margin_pct"] == 75.0
+        assert res["operating_margin_pct"] == 50.0
+
+    def test_four_quarter_standalone_ttm_fallback(self):
+        """When no annual FY fact exists, sum 4 consecutive standalone quarters."""
+        facts = {
+            "entityName": "QTR ONLY INC",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2024-04-01", "end": "2024-06-30", "filed": "2024-08-01", "form": "10-Q", "val": 10_000},
+                                {"start": "2024-07-01", "end": "2024-09-30", "filed": "2024-11-01", "form": "10-Q", "val": 12_000},
+                                {"start": "2024-10-01", "end": "2024-12-31", "filed": "2025-02-15", "form": "10-Q", "val": 13_000},
+                                {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-01", "form": "10-Q", "val": 15_000},
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+        res = pit_fundamentals.extract_pit_fundamentals_from_facts("QTR", "2025-06-06", facts)
+        assert res["ttm_method"] == "four_quarters"
+        assert res["ttm_revenue"] == 50_000.0
+
+    def test_future_and_undated_sec_filings_100pct_blocked(self):
+        """Filings with filingDate > cutoff or missing/malformed filingDate are 100% blocked."""
+        submissions = {
+            "name": "NVIDIA CORP",
+            "filings": {
+                "recent": {
+                    "form": ["10-K", "10-Q", "8-K", "10-Q", "8-K", "8-K", "10-K"],
+                    "filingDate": [
+                        "2026-02-25",   # FUTURE (2026) -> BLOCK
+                        "2025-06-07",   # FUTURE (+1 day!) -> BLOCK
+                        "",             # UNDATED -> BLOCK
+                        "2025-05-28",   # VALID
+                        "2025-05-28",   # VALID 8-K
+                        "unknown",      # MALFORMED -> BLOCK
+                        "2025-02-26",   # VALID 10-K
+                    ],
+                    "reportDate": [
+                        "2026-01-25",
+                        "2025-04-27",
+                        "2025-05-01",
+                        "2025-04-27",
+                        "2025-05-28",
+                        "2025-04-01",
+                        "2025-01-26",
+                    ],
+                    "accessionNumber": [f"0001045810-25-00000{i}" for i in range(7)],
+                    "items": ["", "", "8.01", "", ["2.02", "9.01"], "5.02", ""],
+                    "primaryDocDescription": ["10-K", "10-Q", "8-K", "10-Q", "8-K", "8-K", "10-K"],
+                }
+            },
+        }
+        filings = pit_fundamentals.extract_pit_filings_from_submissions(
+            "NVDA", "2025-06-06", submissions, max_filings=10
+        )
+        assert len(filings) == 3
+        assert all(f["filing_date"] <= "2025-06-06" for f in filings)
+        assert [f["form"] for f in filings] == ["10-Q", "8-K", "10-K"]
+        eight_k = filings[1]
+        assert "2.02" in eight_k["items"]
+        assert "Results of Operations" in eight_k["description"]
+        # Compatible with both formatters
+        assert "2025-05-28" in sec_edgar.format_filings_for_prompt(filings)
+        assert "2025-05-28" in pit_fundamentals.format_pit_filings_for_prompt(filings)
+        assert "2026-02-25" not in pit_fundamentals.format_pit_filings_for_prompt(filings)
+
+    def test_per_cik_disk_cache_fetched_once_and_reused_across_cutoffs(self, tmp_path: Path):
+        """Each CIK JSON is fetched once from SEC and reused across 2025 and 2026 cutoffs."""
+        poisoned_facts = _build_synthetic_companyfacts(include_post_cutoff_poison=True)
+        submissions = {
+            "name": "SYNTH CORP",
+            "filings": {
+                "recent": {
+                    "form": ["10-K", "10-Q"],
+                    "filingDate": ["2026-02-25", "2025-05-28"],
+                    "reportDate": ["2025-12-31", "2025-03-31"],
+                    "accessionNumber": ["0001-26-0001", "0001-25-0001"],
+                    "items": ["", ""],
+                    "primaryDocDescription": ["10-K", "10-Q"],
+                }
+            },
+        }
+        tickers_json = {"0": {"cik_str": 123456, "ticker": "SYNTH", "title": "SYNTH CORP"}}
+        fetched_urls: list[str] = []
+
+        def _fake_sec_get(url: str, timeout: int = 25):
+            fetched_urls.append(url)
+            if "company_tickers.json" in url:
+                return tickers_json
+            if "companyfacts" in url:
+                return poisoned_facts
+            if "submissions" in url:
+                return submissions
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch.object(pit_fundamentals, "_sec_fetch_json", side_effect=_fake_sec_get):
+            f_2025 = pit_fundamentals.get_pit_fundamentals(
+                "SYNTH", "2025-06-06", spot_price=128.0, use_disk_cache=True, cache_dir=tmp_path
+            )
+            # Clear memory cache so second call must load strictly from disk cache (0 new HTTP calls!)
+            pit_fundamentals.clear_pit_fundamentals_cache()
+            f_2026 = pit_fundamentals.get_pit_fundamentals(
+                "SYNTH", "2026-06-26", spot_price=199.98, use_disk_cache=True, cache_dir=tmp_path
+            )
+
+        assert len(fetched_urls) == 3  # tickers + companyfacts + submissions fetched ONCE total
+        assert f_2025["ttm_revenue"] == 110_000_000_000.0
+        assert f_2025["latest_filing_date"] == "2025-05-28"
+        assert f_2026["ttm_revenue"] == 500_000_000_000.0
+        assert f_2026["latest_filing_date"] == "2026-02-25"
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 3. HKEX (.HK) 60-Day Statutory Lag Guard & No stock.info Tripwire
+# ═══════════════════════════════════════════════════════════════════
+
+
+class TestPitFundamentalsHkexLagGuard:
+    def setup_method(self):
+        pit_fundamentals.clear_pit_fundamentals_cache()
+
+    def teardown_method(self):
+        pit_fundamentals.clear_pit_fundamentals_cache()
+
+    def test_hkex_enforces_60d_lag_and_never_touches_stock_info(self):
+        """Unlagged (<60d), future, and undated HKEX columns are blocked; stock.info triggers tripwire."""
+        cutoff = "2025-06-06"
+        # 2024-12-31 + 60d = 2025-03-01 <= 2025-06-06 (ELIGIBLE)
+        # 2023-12-31 + 60d = 2024-02-29 <= 2025-06-06 (ELIGIBLE)
+        # 2025-04-08 + 60d = 2025-06-07 > 2025-06-06  (BLOCKED by 1 day!)
+        # 2025-12-31 (FUTURE -> BLOCKED!)
+        # "undated" (MALFORMED -> BLOCKED!)
+        ais = pd.DataFrame(
+            {
+                pd.Timestamp("2025-12-31"): [999e9, 900e9, 800e9, 700e9, 99.0],
+                pd.Timestamp("2025-04-08"): [888e9, 700e9, 600e9, 500e9, 88.0],
+                "undated_col": [777e9, 600e9, 500e9, 400e9, 77.0],
+                pd.Timestamp("2024-12-31"): [660e9, 330e9, 198e9, 165e9, 20.0],
+                pd.Timestamp("2023-12-31"): [600e9, 290e9, 170e9, 140e9, 17.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "Diluted EPS"],
+        )
+        abs_df = pd.DataFrame(
+            {
+                pd.Timestamp("2025-05-01"): [999e9, 1e9],  # <60d -> BLOCKED
+                pd.Timestamp("2024-12-31"): [132e9, 358e9],
+            },
+            index=["Cash And Cash Equivalents", "Total Debt"],
+        )
+        acf = pd.DataFrame(
+            {
+                pd.Timestamp("2025-05-01"): [999e9],  # <60d -> BLOCKED
+                pd.Timestamp("2024-12-31"): [162e9],
+            },
+            index=["Free Cash Flow"],
+        )
+
+        class _TripwireTicker:
+            @property
+            def info(self):
+                raise AssertionError("stock.info MUST NEVER BE ACCESSED IN PIT MODE")
+
+            quarterly_income_stmt = pd.DataFrame()
+            income_stmt = ais
+            quarterly_balance_sheet = pd.DataFrame()
+            balance_sheet = abs_df
+            quarterly_cashflow = pd.DataFrame()
+            cashflow = acf
+
+        with patch("yfinance.Ticker", return_value=_TripwireTicker()):
+            res = pit_fundamentals.get_pit_fundamentals("0700.HK", cutoff, spot_price=500.0)
+
+        assert res["availability"] == "ok"
+        assert res["ttm_method"] == "hkex_annual_lagged"
+        assert res["latest_period_end"] == "2024-12-31"
+        assert res["latest_filing_date"] == "2025-03-31"  # 2024-12-31 + 90d (Rule 13.49(1))
+        assert res["ttm_revenue"] == 660e9
+        assert res["yoy_revenue_growth_pct"] == 10.0  # (660-600)/600
+        assert res["gross_margin_pct"] == 50.0
+        assert res["operating_margin_pct"] == 30.0
+        assert res["net_margin_pct"] == 25.0
+        assert res["free_cash_flow_ttm"] == 162e9
+        assert res["cash_and_equivalents"] == 132e9
+        assert res["total_debt"] == 358e9
+        # FX-safe: pit_pe_ratio remains None for HKEX in PIT mode
+        assert res["pit_pe_ratio"] is None
+
+    def test_hkex_fails_closed_when_all_statements_unlagged_or_undated(self):
+        """If only <60d or undated statements exist, return unavailable_hkex_pit cleanly."""
+        cutoff = "2025-06-06"
+        unlagged = pd.DataFrame(
+            {
+                pd.Timestamp("2025-04-15"): [200e9, 100e9],  # +60d = 2025-06-14 > 2025-06-06
+                "bad_header": [150e9, 75e9],
+            },
+            index=["Total Revenue", "Gross Profit"],
+        )
+
+        class _UnlaggedTicker:
+            @property
+            def info(self):
+                raise AssertionError("stock.info FORBIDDEN")
+
+            quarterly_income_stmt = unlagged
+            income_stmt = unlagged
+            quarterly_balance_sheet = unlagged
+            balance_sheet = unlagged
+            quarterly_cashflow = unlagged
+            cashflow = unlagged
+
+        with patch("yfinance.Ticker", return_value=_UnlaggedTicker()):
+            res = pit_fundamentals.get_pit_fundamentals("0700.HK", cutoff)
+
+        assert res["availability"] == "unavailable_hkex_pit"
+        assert res["ttm_revenue"] is None
+        assert res["gross_margin_pct"] is None
+        assert res["latest_filing_date"] is None
+
+    def test_hkex_annual_90d_lag_blocks_fy2025_on_2026_03_06_and_allows_on_2026_04_03(self):
+        """HKEX Rule 13.49(1) 90d annual lag blocks unannounced FY2025 on 2026-03-06
+        (including FYE 2025-12-31 columns in quarterly_balance_sheet!) and unlocks on 2026-04-03."""
+        ais = pd.DataFrame(
+            {
+                pd.Timestamp("2025-12-31"): [350e9, 120e9, -28.6e9, -20e9, -3.2],  # unannounced loss shock
+                pd.Timestamp("2024-12-31"): [337e9, 130e9, 36.8e9, 35.8e9, 5.6],
+                pd.Timestamp("2023-12-31"): [276e9, 97e9, 13.4e9, 13.8e9, 2.2],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "Diluted EPS"],
+        )
+        # Reproduces real yfinance 3690.HK/1299.HK qbs containing 2025-12-31 alongside 2025-06-30!
+        qbs = pd.DataFrame(
+            {
+                pd.Timestamp("2026-06-30"): [999e9, 1e9],      # future -> blocked on both dates
+                pd.Timestamp("2025-12-31"): [50e9, 90e9],      # FYE -> needs 90d lag (blocked 2026-03-06!)
+                pd.Timestamp("2025-06-30"): [110e9, 42e9],     # H1 interim -> 60d lag (eligible 2026-03-06!)
+            },
+            index=["Cash And Cash Equivalents", "Total Debt"],
+        )
+        abs_df = pd.DataFrame(
+            {
+                pd.Timestamp("2025-12-31"): [50e9, 90e9],
+                pd.Timestamp("2024-12-31"): [105e9, 45e9],
+            },
+            index=["Cash And Cash Equivalents", "Total Debt"],
+        )
+        acf = pd.DataFrame(
+            {
+                pd.Timestamp("2025-12-31"): [-15e9],
+                pd.Timestamp("2024-12-31"): [48e9],
+            },
+            index=["Free Cash Flow"],
+        )
+
+        class _MeituanLikeTicker:
+            @property
+            def info(self):
+                raise AssertionError("stock.info FORBIDDEN")
+
+            quarterly_income_stmt = pd.DataFrame()
+            income_stmt = ais
+            quarterly_balance_sheet = qbs
+            balance_sheet = abs_df
+            quarterly_cashflow = pd.DataFrame()
+            cashflow = acf
+
+        with patch("yfinance.Ticker", return_value=_MeituanLikeTicker()):
+            mar06 = pit_fundamentals.get_pit_fundamentals("3690.HK", "2026-03-06")
+            apr03 = pit_fundamentals.get_pit_fundamentals("3690.HK", "2026-04-03")
+
+        # 2026-03-06: FY2025 (2025-12-31 + 90d = 2026-03-31 > 2026-03-06) MUST be 100% blocked!
+        assert mar06["availability"] == "ok"
+        assert mar06["latest_period_end"] == "2024-12-31"
+        assert mar06["latest_filing_date"] == "2025-03-31"
+        assert mar06["ttm_revenue"] == 337e9
+        assert mar06["operating_margin_pct"] > 0  # FY2024 profit, NOT FY2025 -8.18% shock!
+        assert mar06["free_cash_flow_ttm"] == 48e9
+        # Balance sheet picks H1 2025-06-30 (+60d = 2025-08-29 <= 2026-03-06), NEVER 2025-12-31 (50B/90B)!
+        assert mar06["cash_and_equivalents"] == 110e9
+        assert mar06["total_debt"] == 42e9
+
+        # 2026-04-03: 2025-12-31 + 90d = 2026-03-31 <= 2026-04-03 -> FY2025 cleanly eligible!
+        assert apr03["availability"] == "ok"
+        assert apr03["latest_period_end"] == "2025-12-31"
+        assert apr03["latest_filing_date"] == "2026-03-31"
+        assert apr03["ttm_revenue"] == 350e9
+        assert apr03["operating_margin_pct"] < 0
+        assert apr03["free_cash_flow_ttm"] == -15e9
+        assert apr03["cash_and_equivalents"] == 50e9
+        assert apr03["total_debt"] == 90e9
+
+    def test_hkex_price_backfill_omits_mismatched_currency_revenue_and_eps(self):
+        """_merge_pit_fundamentals_into_prices must not mix HKEX_REPORTED (CNY/USD) amounts onto HKD price rows."""
+        sector = {"name": "HK Tech", "tickers": ["0700.HK"], "keywords": ["0700.HK"]}
+        hk_fund = {
+            "ticker": "0700.HK",
+            "company": "0700.HK",
+            "as_of_date": "2026-04-03",
+            "point_in_time": True,
+            "source": pit_fundamentals.HKEX_PIT_SOURCE,
+            "availability": "ok",
+            "currency": "HKEX_REPORTED",
+            "ttm_revenue": 751_766_000_000.0,  # CNY
+            "gross_margin_pct": 56.21,
+            "operating_margin_pct": 33.09,
+            "net_margin_pct": 29.91,
+            "ttm_eps": 24.15,  # CNY
+            "pit_pe_ratio": None,
+            "latest_filing_date": "2026-03-31",
+            "latest_period_end": "2025-12-31",
+        }
+        with (
+            patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "0700.HK", "price": 510.0, "currency": "USD", "revenue_ttm": None, "eps_ttm": None, "error": None}),
+            patch("evals.point_in_time.compute_technicals", return_value={"ticker": "0700.HK", "rsi_14": 50.0, "error": None}),
+            patch("evals.point_in_time.news_as_of", return_value=[]),
+            patch("data_sources.pit_fundamentals.get_pit_fundamentals", return_value=hk_fund),
+        ):
+            res = fetch_point_in_time(["0700.HK"], sector, "2026-04-03", include_fundamentals=True)
+
+        p0 = res["prices"][0]
+        assert p0["revenue_ttm"] is None  # CNY NOT stamped onto HKD price row!
+        assert p0["eps_ttm"] is None      # CNY NOT stamped onto HKD price row!
+        # Dimensionless margins ARE safely backfilled
+        assert p0["gross_margin"] == pytest.approx(0.5621, abs=1e-4)
+        assert p0["operating_margin"] == pytest.approx(0.3309, abs=1e-4)
+        assert p0["profit_margin"] == pytest.approx(0.2991, abs=1e-4)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 4. evals/point_in_time Wiring, Blinding Safety & Multi-Horizon
+# ═══════════════════════════════════════════════════════════════════
+
+
+class TestPointInTimeWiringAndMultiHorizon:
+    def test_fetch_point_in_time_default_backward_compatible_and_opt_in_enrichment(self):
+        """Default call returns exact 6 keys without invoking enrichers; opt-in wires all 3 cleanly."""
+        sector = {"name": "AI & Semiconductors", "tickers": ["NVDA"], "keywords": ["NVDA"]}
+
+        # 1) Default call (all flags False): exact 6 keys, enrichers NEVER called
+        with (
+            patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "NVDA", "price": 140.0, "error": None}),
+            patch("evals.point_in_time.compute_technicals", return_value={"ticker": "NVDA", "rsi_14": 55.0, "error": None}),
+            patch("evals.point_in_time.news_as_of", return_value=[]),
+            patch("data_sources.pit_macro.get_pit_macro", side_effect=AssertionError("Should not run")),
+            patch("data_sources.pit_fundamentals.get_pit_fundamentals", side_effect=AssertionError("Should not run")),
+            patch("data_sources.pit_fundamentals.get_pit_filings", side_effect=AssertionError("Should not run")),
+        ):
+            base = fetch_point_in_time(["NVDA"], sector, "2025-06-06")
+
+        assert set(base.keys()) == {"news", "prices", "technicals", "filings", "macro", "context"}
+        assert base["macro"] == {}
+        assert base["filings"] == []
+
+        # 2) Opt-in enriched call
+        fake_macro = {
+            "VIXCLS": {"value": 17.5, "spot": 17.5, "regime": "elevated", "date": "2025-06-06"},
+            "_meta": {"api_status": "ok", "indicators_fetched": 1, "as_of_date": "2025-06-06"},
+        }
+        fake_fund = {
+            "ticker": "NVDA",
+            "company": "NVIDIA CORP",
+            "as_of_date": "2025-06-06",
+            "point_in_time": True,
+            "source": "SEC EDGAR XBRL PIT",
+            "availability": "ok",
+            "currency": "USD",
+            "ttm_revenue": 148_500_000_000.0,
+            "yoy_revenue_growth_pct": 86.2,
+            "gross_margin_pct": 70.1,
+            "operating_margin_pct": 58.4,
+            "net_margin_pct": 51.7,
+            "fcf_margin_pct": 48.0,
+            "ttm_eps": 3.10,
+            "pit_pe_ratio": 45.16,
+            "free_cash_flow_ttm": 71_300_000_000.0,
+            "cash_and_equivalents": 15_200_000_000.0,
+            "total_debt": 8_500_000_000.0,
+            "latest_filing_form": "10-Q",
+            "latest_filing_date": "2025-05-28",
+            "latest_period_end": "2025-04-27",
+            "days_since_filing": 9,
+            "ttm_method": "ytd_rollforward",
+        }
+        fake_filings = [
+            {
+                "ticker": "NVDA",
+                "company": "NVIDIA CORP",
+                "form": "10-Q",
+                "type": "10-Q",
+                "filing_date": "2025-05-28",
+                "date": "2025-05-28",
+                "report_date": "2025-04-27",
+                "items": [],
+                "item_descriptions": [],
+                "description": "10-Q periodic report",
+                "days_since_filing": 9,
+                "accession_number": "0001045810-25-000116",
+                "source": "SEC EDGAR PIT",
+                "point_in_time": True,
+                "as_of_date": "2025-06-06",
+            }
+        ]
+
+        with (
+            patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "NVDA", "price": 140.0, "error": None}),
+            patch("evals.point_in_time.compute_technicals", return_value={"ticker": "NVDA", "rsi_14": 55.0, "error": None}),
+            patch("evals.point_in_time.news_as_of", return_value=[]),
+            patch("data_sources.pit_macro.get_pit_macro", return_value=fake_macro),
+            patch("data_sources.pit_fundamentals.get_pit_fundamentals", return_value=fake_fund),
+            patch("data_sources.pit_fundamentals.get_pit_filings", return_value=fake_filings),
+        ):
+            enriched = fetch_point_in_time(
+                ["NVDA"],
+                sector,
+                "2025-06-06",
+                include_macro=True,
+                include_fundamentals=True,
+                include_filings=True,
+            )
+
+        assert set(enriched.keys()) == {
+            "news", "prices", "technicals", "filings", "macro", "context", "fundamentals"
+        }
+        assert isinstance(enriched["fundamentals"], list) and len(enriched["fundamentals"]) == 1
+        assert enriched["macro"]["VIXCLS"]["spot"] == 17.5
+        assert len(enriched["filings"]) == 1
+        # Verify price-row backfill uses decimal margins matching yahoo_finance / prompts.py
+        p0 = enriched["prices"][0]
+        assert p0["pe_ratio"] == 45.16
+        assert p0["revenue_ttm"] == 148_500_000_000.0
+        assert p0["eps_ttm"] == 3.10
+        assert p0["gross_margin"] == pytest.approx(0.701, abs=1e-4)
+        assert p0["operating_margin"] == pytest.approx(0.584, abs=1e-4)
+        assert p0["profit_margin"] == pytest.approx(0.517, abs=1e-4)
+
+        # Blinding safety: anonymize_pit_snapshot scrubs ticker/company in fundamentals & filings
+        from evals.run_backtest import anonymize_pit_snapshot
+
+        blinded = anonymize_pit_snapshot(enriched, "NVDA", "NVIDIA", "2025-06-06")
+        blinded_dump = json.dumps(blinded)
+        assert "NVDA" not in blinded_dump
+        assert "NVIDIA" not in blinded_dump
+        assert blinded["fundamentals"][0]["ticker"] == "ASSET_01"
+        assert blinded["filings"][0]["ticker"] == "ASSET_01"
+
+    def test_forward_return_multi_horizon_single_fetch_and_partial_completion(self):
+        """Computes 5d + 20d in one Yahoo fetch per symbol and returns None for unfinished 20d."""
+        cutoff = "2025-06-06"
+        pre_dates = pd.bdate_range(end=cutoff, periods=25)
+        post_dates = pd.bdate_range(start="2025-06-09", periods=22)  # enough for 20d next_open (21+)
+        all_dates = pre_dates.append(post_dates)
+
+        opens = np.full(len(all_dates), 100.0)
+        closes = np.linspace(92.0, 100.0, len(all_dates))
+        closes[24] = 999.0  # T_close must be ignored in next_open
+        opens[25] = 100.0   # T+1 Open (2025-06-09)
+        opens[30] = 110.0   # T+1+5 Open -> +10.0%
+        opens[45] = 125.0   # T+1+20 Open -> +25.0%
+
+        stock_df = pd.DataFrame(
+            {"Open": opens, "Close": closes, "High": opens + 2, "Low": opens - 2},
+            index=all_dates,
+        )
+
+        spy_opens = np.full(len(all_dates), 500.0)
+        spy_opens[25] = 500.0
+        spy_opens[30] = 510.0  # +2.0%
+        spy_opens[45] = 525.0  # +5.0%
+        spy_df = pd.DataFrame(
+            {"Open": spy_opens, "Close": spy_opens, "High": spy_opens + 1, "Low": spy_opens - 1},
+            index=all_dates,
+        )
+
+        fetch_counts: dict[str, int] = {}
+
+        def _fake_ticker(symbol: str):
+            fetch_counts[symbol] = fetch_counts.get(symbol, 0) + 1
+            m = MagicMock()
+            m.history.return_value = spy_df.copy() if symbol == "SPY" else stock_df.copy()
+            return m
+
+        with patch("yfinance.Ticker", side_effect=_fake_ticker):
+            mh = forward_return_multi_horizon("NVDA", cutoff, horizons=(5, 20), execution="next_open")
+
+        # Single clean Yahoo fetch per symbol!
+        assert fetch_counts == {"NVDA": 1, "SPY": 1}
+        assert mh[5] is not None and mh[20] is not None
+        assert mh[5]["change_pct"] == 10.0
+        assert mh[5]["benchmark_return_pct"] == 2.0
+        assert mh[5]["excess_return_pct"] == 8.0
+        assert mh[5]["horizon_days"] == 5
+        assert mh[20]["change_pct"] == 25.0
+        assert mh[20]["benchmark_return_pct"] == 5.0
+        assert mh[20]["excess_return_pct"] == 20.0
+        assert mh[20]["horizon_days"] == 20
+        assert mh[5]["entry_date"] == mh[20]["entry_date"] == "2025-06-09"
+
+        # Exact parity with legacy forward_return()
+        with patch("yfinance.Ticker", side_effect=_fake_ticker):
+            single_5 = forward_return("NVDA", cutoff, trading_days=5, execution="next_open")
+            single_20 = forward_return("NVDA", cutoff, trading_days=20, execution="next_open")
+        assert mh[5] == single_5
+        assert mh[20] == single_20
+
+        # Partial completion: 10 post-cutoff sessions -> 5d complete, 20d MUST be None
+        partial_stock = stock_df.iloc[:35].copy()
+        partial_spy = spy_df.iloc[:35].copy()
+
+        def _fake_ticker_partial(symbol: str):
+            m = MagicMock()
+            m.history.return_value = partial_spy.copy() if symbol == "SPY" else partial_stock.copy()
+            return m
+
+        with patch("yfinance.Ticker", side_effect=_fake_ticker_partial):
+            mh_partial = forward_return_multi_horizon("NVDA", cutoff, horizons=(5, 20), execution="next_open")
+
+        assert mh_partial[5] is not None
+        assert mh_partial[5]["change_pct"] == 10.0
+        assert mh_partial[20] is None
+
+    def test_forward_return_multi_horizon_hkex_fallback_and_validation(self):
+        """HKEX falls back from empty 2800.HK to ^HSI cleanly across 5d & 20d."""
+        cutoff = "2025-06-06"
+        pre_dates = pd.bdate_range(end=cutoff, periods=25)
+        post_dates = pd.bdate_range(start="2025-06-09", periods=22)
+        all_dates = pre_dates.append(post_dates)
+
+        hk_opens = np.full(len(all_dates), 400.0)
+        hk_opens[25] = 400.0
+        hk_opens[30] = 420.0  # +5.0%
+        hk_opens[45] = 460.0  # +15.0%
+        hk_df = pd.DataFrame(
+            {"Open": hk_opens, "Close": hk_opens, "High": hk_opens + 1, "Low": hk_opens - 1},
+            index=all_dates,
+        )
+
+        hsi_opens = np.full(len(all_dates), 20000.0)
+        hsi_opens[25] = 20000.0
+        hsi_opens[30] = 20200.0  # +1.0%
+        hsi_opens[45] = 21000.0  # +5.0%
+        hsi_df = pd.DataFrame(
+            {"Open": hsi_opens, "Close": hsi_opens, "High": hsi_opens + 50, "Low": hsi_opens - 50},
+            index=all_dates,
+        )
+
+        def _fake_hk(symbol: str):
+            m = MagicMock()
+            if symbol == "0700.HK":
+                m.history.return_value = hk_df.copy()
+            elif symbol == "2800.HK":
+                m.history.return_value = pd.DataFrame()
+            else:
+                m.history.return_value = hsi_df.copy()
+            return m
+
+        with patch("yfinance.Ticker", side_effect=_fake_hk):
+            res = forward_return_multi_horizon("0700.HK", cutoff, horizons=(5, 20), execution="next_open")
+
+        assert res[5] is not None and res[20] is not None
+        assert res[5]["benchmark_ticker"] == "^HSI"
+        assert res[5]["excess_return_pct"] == 4.0
+        assert res[20]["benchmark_ticker"] == "^HSI"
+        assert res[20]["excess_return_pct"] == 10.0
+
+        with pytest.raises(ValueError, match="Unsupported execution"):
+            forward_return_multi_horizon("0700.HK", cutoff, execution="vwap")
+        assert forward_return_multi_horizon("0700.HK", "bad-date", horizons=(5, 20)) == {5: None, 20: None}
+
+    def test_sec_edge_cases_negative_eps_tsla_debt_and_all_future_facts(self):
+        """Non-positive EPS yields None P/E; TSLA-style LongTermDebt+DebtCurrent sums cleanly; all-future facts fail closed."""
+        # 1) Negative EPS + LongTermDebt + DebtCurrent (no LongTermDebtNoncurrent/LongTermDebtCurrent)
+        facts_loss = {
+            "entityName": "LOSS CO",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 10_000_000_000}
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": -1.25}
+                            ]
+                        }
+                    },
+                    "LongTermDebt": {
+                        "units": {
+                            "USD": [{"end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 5_000_000_000}]
+                        }
+                    },
+                    "DebtCurrent": {
+                        "units": {
+                            "USD": [{"end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 2_200_000_000}]
+                        }
+                    },
+                }
+            },
+        }
+        res_loss = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "LOSS", "2025-06-06", facts_loss, spot_price=50.0
+        )
+        assert res_loss["availability"] == "ok"
+        assert res_loss["ttm_eps"] == -1.25
+        assert res_loss["pit_pe_ratio"] is None
+        assert res_loss["total_debt"] == 7_200_000_000.0
+
+        # 2) All facts filed strictly after cutoff -> fails closed to unavailable_sec_pit
+        future_only = {
+            "entityName": "FUTURE CO",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2025-01-01", "end": "2025-12-31", "filed": "2026-02-20", "form": "10-K", "val": 99_000_000_000}
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+        res_future = pit_fundamentals.extract_pit_fundamentals_from_facts("FUT", "2025-06-06", future_only)
+        assert res_future["availability"] == "unavailable_sec_pit"
+        assert res_future["ttm_revenue"] is None
+
+    def test_fetch_point_in_time_defense_in_depth_and_prompt_rendering(self):
+        """fetch_point_in_time raises RuntimeError if a downstream provider leaks future dates,
+        and renders seamlessly via utils.prompts.build_analysis_prompt in normal & blinded modes."""
+        from utils.prompts import build_analysis_prompt
+
+        sector = {"name": "AI & Semiconductors", "description": "Chips", "tickers": ["NVDA"], "keywords": ["NVDA"]}
+
+        # Defense-in-depth: future macro bar rejected
+        with (
+            patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "NVDA", "price": 140.0, "error": None}),
+            patch("evals.point_in_time.compute_technicals", return_value={"ticker": "NVDA", "rsi_14": 55.0, "error": None}),
+            patch("evals.point_in_time.news_as_of", return_value=[]),
+            patch(
+                "data_sources.pit_macro.get_pit_macro",
+                return_value={"_meta": {"max_bar_date": "2025-06-07"}},
+            ),
+        ):
+            with pytest.raises(RuntimeError, match="lookahead violation"):
+                fetch_point_in_time(["NVDA"], sector, "2025-06-06", include_macro=True)
+
+        # Defense-in-depth: future filing rejected
+        with (
+            patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "NVDA", "price": 140.0, "error": None}),
+            patch("evals.point_in_time.compute_technicals", return_value={"ticker": "NVDA", "rsi_14": 55.0, "error": None}),
+            patch("evals.point_in_time.news_as_of", return_value=[]),
+            patch(
+                "data_sources.pit_fundamentals.get_pit_filings",
+                return_value=[{"ticker": "NVDA", "form": "10-Q", "filing_date": "2025-06-07"}],
+            ),
+        ):
+            with pytest.raises(RuntimeError, match="lookahead violation"):
+                fetch_point_in_time(["NVDA"], sector, "2025-06-06", include_filings=True)
+
+        # End-to-end prompt rendering with utils.prompts.build_analysis_prompt
+        sample_macro = {
+            "VIXCLS": {"value": 16.77, "spot": 16.77, "change_5d": -1.2, "change_20d": -3.1, "regime": "elevated", "date": "2025-06-06"},
+            "DGS10": {"value": 4.51, "spot": 4.51, "change_5d_bps": 4.0, "change_20d_bps": 13.7, "regime": "high", "date": "2025-06-06"},
+            "DXY": {"value": 99.19, "spot": 99.19, "change_5d_pct": -0.4, "change_20d_pct": -1.15, "regime": "neutral", "date": "2025-06-06"},
+            "SPY": {"value": 588.0, "spot": 588.0, "return_5d_pct": 1.2, "return_20d_pct": 4.1, "above_sma_50": True, "dist_sma_50_pct": 3.5, "realized_vol_20d_pct": 14.2, "date": "2025-06-06"},
+            "SECTOR_ETF": {"value": 220.0, "spot": 220.0, "symbol": "SOXX", "sector_label": "Semiconductors", "benchmark": "SPY", "return_5d_pct": 5.6, "return_20d_pct": 11.4, "excess_5d_pct": 4.4, "excess_20d_pct": 7.3, "above_sma_50": True, "date": "2025-06-06"},
+            "_regime": {"vix_spot": 16.77, "vix_regime": "elevated", "risk_regime": "risk_on"},
+            "_meta": {"api_status": "ok", "as_of_date": "2025-06-06", "max_bar_date": "2025-06-06", "indicators_fetched": 5},
+        }
+        sample_fund = [{
+            "ticker": "NVDA", "availability": "ok", "currency": "USD",
+            "ttm_revenue": 148.5e9, "yoy_revenue_growth_pct": 86.2,
+            "gross_margin_pct": 70.1, "operating_margin_pct": 58.0, "net_margin_pct": 51.7, "fcf_margin_pct": 48.5,
+            "ttm_eps": 3.10, "pit_pe_ratio": 45.5,
+            "free_cash_flow_ttm": 72.0e9, "cash_and_equivalents": 15.2e9, "total_debt": 8.46e9,
+            "latest_filing_form": "10-Q", "latest_filing_date": "2025-05-28", "latest_period_end": "2025-04-27", "days_since_filing": 9,
+        }]
+        sample_filings = [{
+            "ticker": "NVDA", "form": "10-Q", "type": "10-Q", "filing_date": "2025-05-28", "date": "2025-05-28",
+            "report_date": "2025-04-27", "items": [], "item_descriptions": [], "description": "10-Q periodic report",
+            "days_since_filing": 9, "point_in_time": True,
+        }]
+        prompt_normal = build_analysis_prompt(
+            sector, [], [{"ticker": "NVDA", "price": 141.14, "change_1w_pct": 2.1, "change_1m_pct": 12.0}],
+            sample_filings, [{"ticker": "NVDA", "current_price": 141.14, "rsi_14": 62.0}],
+            macro=sample_macro, fundamentals=sample_fund, blinded=False,
+        )
+        assert "POINT-IN-TIME FUNDAMENTALS" in prompt_normal
+        assert "SOXX" in prompt_normal
+        assert "45.5x" in prompt_normal
+        assert "2025-05-28" in prompt_normal
+
+        prompt_blinded = build_analysis_prompt(
+            {"name": "Blinded Equity", "description": "Blinded", "tickers": ["ASSET_01"]},
+            [], [{"ticker": "ASSET_01", "price": 240.0, "change_1w_pct": 2.1, "change_1m_pct": 12.0}],
+            [{**sample_filings[0], "ticker": "ASSET_01"}],
+            [{"ticker": "ASSET_01", "current_price": 240.0, "rsi_14": 62.0}],
+            macro=sample_macro, fundamentals=[{**sample_fund[0], "ticker": "ASSET_01"}], blinded=True,
+        )
+        assert "SOXX" not in prompt_blinded
+        assert "NVDA" not in prompt_blinded
+        assert "45.5x" in prompt_blinded
+        assert "70.1%" in prompt_blinded
+

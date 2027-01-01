@@ -37,6 +37,7 @@ HARD_FAILURE_CLAIM_TYPES = {
 
 _UNCHECKED_CLAIM_TYPES = {
     "price_level",
+    "price_delta",
     "money_delta",
     "money_historical",
     "margin_historical",
@@ -212,19 +213,25 @@ def validate_numbers(
 # higher-priority match (e.g. "$4.94T", "EPS $8.26", "RSI (47.1)") from being
 # partially re-matched by a lower-priority rule like bare `price`.
 _PATTERNS = [
-    # $1.5T / HK$1.5T / $4.94 trillion — check BEFORE bare prices
-    (r'(?:HK)?\$(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Tt]\b|trillion\b)', "market_cap_trillion"),
+    # $1.5T / HK$1.5T / US$1.5T / $4.94 trillion — check BEFORE bare prices
+    (r'(?:HK|US)?\$(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Tt]\b|trillion\b)', "market_cap_trillion"),
     # $1.5B / $150B / $22.39 billion — check BEFORE bare prices
-    (r'(?:HK)?\$(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Bb]\b|billion\b)', "market_cap_or_revenue"),
+    (r'(?:HK|US)?\$(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Bb]\b|billion\b)', "market_cap_or_revenue"),
     # $150M / $477 million — check BEFORE bare prices
-    (r'(?:HK)?\$(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Mm]\b|million\b)', "revenue_million"),
+    (r'(?:HK|US)?\$(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Mm]\b|million\b)', "revenue_million"),
     # EPS patterns: "EPS $5.23", "EPS of 5.23", "earnings per share of $8.26"
     # Run BEFORE bare price so EPS dollars are never misread as spot stock prices.
-    (r'(?:\bEPS\b|earnings\s+per\s+share)\s*(?:of|:|is|at|=|\$)?\s*(?:HK)?\$?(\d{1,4}(?:\.\d{1,2})?)(?!\d|\.\d)', "eps"),
-    # Bare dollar / HK$ stock prices ($130, $130.50, $1,235.56, HK$380.20).
+    (r'(?:\bEPS\b|earnings\s+per\s+share)\s*(?:of|:|is|at|=|\$)?\s*(?:HK|US)?\$?(\d{1,4}(?:\.\d{1,2})?)(?!\d|\.\d)', "eps"),
+    # Bare dollar / HK$ / US$ stock prices ($130, $130.50, $1,235.56, HK$380.20,
+    # US$130.50, and 3-4 decimal blinded rescaled prices like $1426.5462).
     # Negative lookahead forbids trailing digits, decimals, or B/T/M/K suffixes so
     # "$4.94T" can never backtrack into "$4.9".
-    (r'(?:HK)?\$(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,5}(?:\.\d{1,2})?)(?!\d|\.\d|\s*(?:[BTMKbtmk]\b|billion\b|trillion\b|million\b|thousand\b))', "price"),
+    (r'(?:HK|US)?\$(\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?|\d{1,5}(?:\.\d{1,4})?)(?!\d|\.\d|\s*(?:[BTMKbtmk]\b|billion\b|trillion\b|million\b|thousand\b))', "price"),
+    # Blinded Track 1A CCY price formats ("CCY 1426.54", "1426.5462 CCY")
+    (r'\bCCY\s+(\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?|\d{1,5}(?:\.\d{1,4})?)(?!\d|\.\d|\s*(?:[BTMKbtmk]\b|billion\b|trillion\b|million\b|thousand\b))', "price"),
+    (r'(?<![\d.,$])(\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?|\d{1,5}(?:\.\d{1,4})?)\s+CCY\b', "price"),
+    # Historical/base-rate typical weekly move — check BEFORE past-1W return
+    (r'\b(?:typical|average|avg|median|normal|historical|expected)\s+(?:weekly|1-week|one.week)\s+(?:move|swing|range|change|return)\s*(?:of|:|is|at|=)?\s*([+-]?\d{1,3}\.\d{1,2})%', "typical_weekly_move"),
     # 1W: +5.2% or weekly change patterns
     (r'\b(?:1W|1w|week(?:ly)?|past\s+week)\s*[:=]?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1w_pct"),
     (r'\b(?:weekly|1-week|one.week)\s+(?:change|return|move|gain|loss)\s*(?:of|:)?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1w_pct"),
@@ -246,7 +253,7 @@ _PATTERNS = [
     # margin: 25.3% or margin of 25%
     (r'\b[Mm]argin\s*(?::|of|=|is|at)?\s*(\d{1,3}(?:\.\d{1,2})?)%', "margin"),
     # Revenue with plain numbers: revenue of 35.8 billion
-    (r'\b[Rr]evenue\s+(?:of|:)?\s*(?:HK)?\$?(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Bb]\b|billion\b)', "market_cap_or_revenue"),
+    (r'\b[Rr]evenue\s+(?:of|:)?\s*(?:HK|US)?\$?(\d{1,4}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:[Bb]\b|billion\b)', "market_cap_or_revenue"),
     # Generic percentage (catch-all, lower priority) — LAST so specific patterns match first
     (r'([+-]?\d{1,3}\.\d{1,2})%', "percent"),
 ]
@@ -521,10 +528,12 @@ def _find_ticker_in_context(line: str, known_tickers: set[str]) -> str | None:
 _BENCHMARK_INDEX_SYMBOLS: tuple[str, ...] = (
     "HSI", "HSCEI", "HSTECH", "SPX", "SPY", "QQQ", "IWM",
     "SOX", "SOXX", "SMH", "XLK", "XLF", "XLE", "VIX", "DXY",
+    "BENCH_01",
 )
 
 _BENCHMARK_MACRO_RE = re.compile(
     r"(?:"
+    r"\bbench_\d+\b|"
     r"\bhang\s+seng\b|\bs&p\s*500\b|\bnasdaq(?:\s*100)?\b|\bdow\s+jones\b|"
     r"\brussell\s*2000\b|\bnikkei(?:\s*225)?\b|\bkospi\b|\bcsi\s*300\b|\bftse\s*100\b|"
     r"\bfed\b|\bfomc\b|\bfederal\s+reserve\b|\bfed\s+funds\b|"
@@ -655,15 +664,172 @@ def company_names_for(ticker: str) -> list[str]:
 
 _PRICE_LEVEL_CUES = (
     "target", "stop-loss", "stop loss", "stop at", "invalidation", "invalidate",
-    "break below", "break above", "below ", "above ", "reclaim", "retest",
-    "re-test", "pullback", "dip to", "rally to", "move toward", "move to ",
-    "toward ", "towards ", "downside to", "upside to",
+    "break below", "break above", "break of ", "breach of ", "test of ", "retest of ",
+    "below ", "above ", "under ", "reclaim", "retest",
+    "re-test", "pullback", "dip to", "rally to", "slide to", "move toward", "move to ",
+    "toward ", "towards ", "downside to", "upside to", "room to ", "gap to ", "cap to ",
     "drop to", "fall to", "cut to", "raised to", "implying", "implied",
+    "as low as ", "as high as ",
     "average price", "repurchase", "buyback",
     "versus ", "vs ", "vs. ", "earnings per share", "eps", "dividend", "asp",
     "floor", "ceiling", "pivot", "peak", "prior ", "trough", "estimate",
     "guidance", "consensus", "fair value", "intrinsic", "entry ", "exit ",
 )
+
+# Direct transitive level-action verbs that take a target/invalidation price level
+# as their immediate object (e.g. "breaking $186.43", "clears HK$114.8", "watch HK$128.05",
+# "test HK$64.25 lows", "presses HK$126.16"), without catching "breaks out at $500.00".
+_DIRECT_LEVEL_VERB_BEFORE_RE = re.compile(
+    r'\b(?:breaks|breaking|broke|breaches|breaching|breached|'
+    r'clears|clearing|clear|loses|losing|lost|'
+    r'presses|pressing|press|watch|watching|monitor|monitoring|'
+    r'defend|defends|defending|test|tests|testing|reclaim|reclaims|reclaiming)'
+    r'\s+(?:the\s+|its\s+)?~?\s*$',
+    re.IGNORECASE,
+)
+
+# Conditional invalidation/trigger thresholds ("unless $186.43 breaks",
+# "until $398.59 is reclaimed", "if HK$69.2 snaps").
+_CONDITIONAL_LEVEL_BEFORE_RE = re.compile(
+    r'\b(?:unless|until|if)\s+(?:the\s+)?~?\s*$',
+    re.IGNORECASE,
+)
+_CONDITIONAL_LEVEL_AFTER_RE = re.compile(
+    r'^\s*(?:[\*_`]+)?\s*(?:breaks?|snaps?|holds?|fails?|clears?|gives\s+way|'
+    r'is\s+(?:reclaimed|broken|breached|cleared|lost|held|defended|tested))\b',
+    re.IGNORECASE,
+)
+
+# Lowercase price token helper used inside _classify_price_claim & _match_post_positional
+# (covers $, HK$, US$, CCY prefix/suffix, and 1-4 decimal places).
+_PRICE_TOKEN_PAT = r'(?:(?:hk|us)?\$\d[\d,]*(?:\.\d{1,4})?|ccy\s+\d[\d,]*(?:\.\d{1,4})?|\d[\d,]*(?:\.\d{1,4})?\s+ccy\b)'
+_PRICE_TOKEN_RE = re.compile(_PRICE_TOKEN_PAT)
+_PRICE_START_PAT = r'(?:(?:hk|us)?\$\d|ccy\s+\d|\d[\d,]*(?:\.\d{1,4})?\s+ccy\b)'
+
+# Relative dollar distance / cushion / buffer / spread / upside-downside offset cues.
+# Distinguishes "$0.63 above $176.49 support", "HK$16.80 cushion above HK$496.22",
+# "cushion of $12.17", "$5.12 below SMA20", "Only $1.28 separates spot from support",
+# "within $1.88 of $352.84 support", "$7.52 away" from claimed spot prices.
+_SPOT_PREPOSITION_BEFORE_RE = re.compile(
+    r'(?:\b(?:at|near|around|circa|spot(?:\s+price)?\s*(?:is|of|:|=)?|'
+    r'price\s*(?:is|of|:|=)?|closed\s+at|trading\s+at|trades\s+at|'
+    r'sits\s+at|sitting\s+at|holds\s+at|holding\s+at|priced\s+at|currently\s+at|'
+    r'settled\s+at|quoted\s+at|last\s+at|hit|reached|printed)|@)'
+    r'\s*(?:roughly\s+|about\s+|approximately\s+|~)?\s*(?:[\*_`]+)?\s*$',
+    re.IGNORECASE,
+)
+
+_PRICE_DELTA_BEFORE_NOUN_RE = re.compile(
+    r'\b(?:cushion|buffer|gap|spread|distance|headroom|upside|downside|'
+    r'drop|decline|fall|slide|rally|bounce|rebound|move|swing|gain|loss|'
+    r'pullback|drawdown|discount|premium|offset|delta|difference|width|runway|'
+    r'room|air\s+pocket)\s*'
+    r'(?:of|:|=|is|at|near|around|~)\s*'
+    r'(?:roughly\s+|about\s+|approximately\s+|only\s+|just\s+|barely\s+|merely\s+|~)?\s*$',
+    re.IGNORECASE,
+)
+
+_PRICE_DELTA_AFTER_NOUN_RE = re.compile(
+    r'^\s*(?:\([^)]*%\s*\)\s*)?'
+    r'(?:of\s+)?'
+    r'(?:(?:price|dollar|downside|upside|net|daily|weekly|intraday|tactical|'
+    r'technical|near-term|immediate|remaining|total|extra|additional|thin|tight)\s+)?'
+    r'(?:cushion|buffer|gap|spread|distance|headroom|room|runway|'
+    r'cap(?=\s+(?:to|above|below|under)\b)|'
+    r'upside|downside|offset|delta|difference|discount|premium|drop|decline|slide|rally|'
+    r'gain|loss|move|swing|pullback|drawdown)\b',
+    re.IGNORECASE,
+)
+
+# Predicate cushion/buffer value separated by a parenthetical reference level, e.g.
+# "buffer above SMA50 (HK$82.46) is only HK$0.56".
+_PRICE_DELTA_SUBJECT_IS_BEFORE_RE = re.compile(
+    r'\b(?:cushion|buffer|gap|spread|distance|headroom|room|upside|downside)\s+'
+    r'(?:above|below|under|over|to|from|between)\b(?:[^.;,]|\.\d)*'
+    r'\bis\s+(?:now\s+|still\s+|currently\s+)?'
+    r'(?:only\s+|just\s+|barely\s+|merely\s+|roughly\s+|about\s+|approximately\s+|~)?\s*$',
+    re.IGNORECASE,
+)
+
+_PRICE_DELTA_AFTER_DIR_RE = re.compile(
+    r'^\s*(?:\([^)]*%\s*\)\s*)?'
+    r'(?:'
+        r'\b(?:above|below|under|over|beneath|away(?:\s+from)?|short\s+of|shy\s+of|'
+        r'separat(?:es|ing|ed))\b'
+        r'|\b(?:higher|lower)\b(?!\s+(?:bollinger|band|bound|channel|limit|end|range|bb\b|low|high|support|resistance|level))'
+        r'|\b(?:off|from)\s+(?:its\s+|the\s+)?(?:spot|current\s+price|support|resistance|'
+        r'sma|52[\s-]?w|high|low|peak|trough|floor|ceiling|target|band|ma\b|'
+        r'moving\s+average|(?:hk|us)?\$\d|ccy\s+\d)'
+    r')',
+    re.IGNORECASE,
+)
+
+_PRICE_DELTA_WITHIN_BEFORE_RE = re.compile(
+    r'\bwithin\s+(?:roughly\s+|about\s+|approximately\s+|~)?\s*$',
+    re.IGNORECASE,
+)
+
+_PRICE_DELTA_WITHIN_AFTER_RE = re.compile(
+    r'^\s+(?:of|from)\b',
+    re.IGNORECASE,
+)
+
+_PRICE_DELTA_DIRECT_SPOT_AFTER_RE = re.compile(
+    r'^\s*(?:\([^)]*%\s*\)\s*)?(?:(?:below|above|under|over)\s+(?:spot|current\s+price)\b|away\b)',
+    re.IGNORECASE,
+)
+
+_PRICE_DELTA_PAREN_ATR_AFTER_RE = re.compile(
+    r'^\s*,\s*(?:over|under|below|above|less\s+than|more\s+than|about|roughly|~|'
+    r'nearly|almost|inside|within|\d+(?:\.\d+)?x)\s+[^)]*\batr\b',
+    re.IGNORECASE,
+)
+
+# Bare post-positional technical label immediately following a preceding price,
+# stripped from `before` so e.g. "$375.12 support reclaiming $401.55" or
+# "HK$124.4 52-week high at HK$73.2" cannot leak the first price's label forward.
+_PREV_PRICE_BARE_LABEL_RE = re.compile(
+    r'^\s*(?:[\*_`]+)?\s*'
+    r'(?:(?:immediate|near-term|key|major|primary|static|dynamic|critical|fresh|new|52[\s-]?w(?:eek|k)?)\s+){0,2}'
+    r'(?:'
+        r'52[\s-]?w(?:eek|k)?\s+(?:high|low)'
+        r'|(?:200|50|20)[\s-]?day\s+(?:sma|ma|moving\s+average)'
+        r'|sma(?:\s*\(\s*(?:200|50|20)\s*\)|[\s_-]?(?:200|50|20)\b|\b)'
+        r'|(?:lower|upper|middle)\s+(?:bollinger(?:\s+band)?|band|bb\b)'
+        r'|atr\s*(?:\(\d+\))?'
+        r'|support|resistance'
+    r')'
+    r'(?:\s+(?:support|resistance|level|zone|band|line|mark|area))?'
+    r'(?:\s*[\*_`]+)?(?=\s|$|[,.;:()\[\]–—/-])',
+    re.IGNORECASE,
+)
+
+# Transitive action verbs between a preceding technical indicator and this price
+# indicating movement toward / interaction with a DIFFERENT level
+# (e.g. "below SMA20/SMA50 pressing $392.43 support", "One ATR covers HK$411.4 support").
+_TECH_TO_PRICE_BARRIER_WORDS: frozenset[str] = frozenset({
+    "press", "presses", "pressing",
+    "cover", "covers", "covering",
+    "exceed", "exceeds", "exceeding",
+    "test", "tests", "testing",
+    "retest", "retests", "retesting",
+    "target", "targets", "targeting",
+    "reclaim", "reclaims", "reclaiming",
+    "break", "breaks", "breaking", "broke",
+    "breach", "breaches", "breaching", "breached",
+    "threaten", "threatens", "threatening",
+    "expose", "exposes", "exposing",
+    "open", "opens", "opening",
+    "clear", "clears", "clearing",
+    "lose", "loses", "losing", "lost",
+    "defend", "defends", "defending",
+    "challenge", "challenges", "challenging",
+    "approach", "approaches", "approaching",
+    "eye", "eyes", "eyeing",
+    "face", "faces", "facing",
+    "push", "pushes", "pushing",
+    "pull", "pulls", "pulling",
+})
 
 _NON_STOCK_UNIT_RE = re.compile(
     r"^\+?\s*/\s*(?:month|mo\b|year|yr\b|week|wk\b|day|unit|token|gpu|wafer|dose|patient)",
@@ -712,6 +878,9 @@ _TECH_PRICE_PATTERNS: list[tuple[str, str]] = [
     (r'(?:200[\s-]?day\s+(?:sma|ma|moving\s+average)|sma(?:\s*\(\s*200\s*\)|[\s_-]?200\b))', "sma_200"),
     (r'(?:50[\s-]?day\s+(?:sma|ma|moving\s+average)|sma(?:\s*\(\s*50\s*\)|[\s_-]?50\b))', "sma_50"),
     (r'(?:20[\s-]?day\s+(?:sma|ma|moving\s+average)|sma(?:\s*\(\s*20\s*\)|[\s_-]?20\b))', "sma_20"),
+    (r'(?:lower\s+bollinger(?:\s+band)?|bollinger\s+lower(?:\s+band)?|\blower\s+bb\b|\bbb[\s_-]?lower\b|\blower\s+band\b)', "bb_lower"),
+    (r'(?:upper\s+bollinger(?:\s+band)?|bollinger\s+upper(?:\s+band)?|\bupper\s+bb\b|\bbb[\s_-]?upper\b|\bupper\s+band\b)', "bb_upper"),
+    (r'(?:middle\s+bollinger(?:\s+band)?|bollinger\s+mid(?:dle)?(?:\s+band)?|\bmiddle\s+bb\b|\bbb[\s_-]?mid(?:dle)?\b)', "bb_middle"),
     (r'\batr\s*(?:\(\d+\))?', "atr_14"),
     (r'\bsupport\b', "support_level"),
     (r'\bresistance\b', "resistance_level"),
@@ -723,6 +892,9 @@ _SPECIFIC_TECH_LABELS: frozenset[str] = frozenset({
     "sma_200",
     "week_52_high",
     "week_52_low",
+    "bb_lower",
+    "bb_upper",
+    "bb_middle",
 })
 
 _GENERIC_LEVEL_LABELS: frozenset[str] = frozenset({
@@ -776,6 +948,9 @@ _POST_PRICE_LEVEL_PATTERNS: list[tuple[str, str]] = [
     (r'\bfloor\b', "price_level"),
     (r'\bceiling\b', "price_level"),
     (r'\blevel\b', "price_level"),
+    (r'\bpeaks?\b', "price_level"),
+    (r'\btroughs?\b', "price_level"),
+    (r'\b(?:highs?|lows?)\b(?!\s+(?:volume|volatility|vol\b|risk|beta|valuation|multiple|conviction|margin|momentum|leverage|turnover|liquidity|yield|growth|rate|cost|price|pe\b|p/e|rsi|quality|bar))', "price_level"),
 ]
 
 # Prepositions, conjunctions, verbs, adverbs, and relative/comparison words that
@@ -791,7 +966,8 @@ _POST_NON_MODIFIER_WORDS: frozenset[str] = frozenset({
     # Conjunctions & relatives
     "and", "or", "nor", "but", "yet", "so", "while", "whereas", "as", "if",
     "when", "where", "which", "that", "who", "whose", "after", "before",
-    "until", "till", "since", "though", "although", "then", "not", "no",
+    "until", "till", "since", "though", "although", "because", "given",
+    "then", "not", "no",
     # Auxiliaries & common market-action verbs / participles
     "is", "are", "was", "were", "be", "being", "been", "has", "have", "had",
     "can", "could", "may", "might", "will", "would", "shall", "should", "must",
@@ -818,6 +994,7 @@ _POST_NON_MODIFIER_WORDS: frozenset[str] = frozenset({
     # Adverbs / directional particles
     "still", "well", "far", "just", "now", "currently", "significantly",
     "slightly", "sharply", "modestly", "decisively", "cleanly", "firmly",
+    "carefully", "closely",
     "roughly", "nearly", "almost", "barely", "only", "even", "also",
     "already", "down", "up", "back", "out", "away", "higher", "lower",
 })
@@ -834,13 +1011,26 @@ _BARE_POST_FORBIDDEN_DETERMINERS: frozenset[str] = frozenset({
 # (e.g. "resistance at HK$359.2", "50-day SMA of HK$376.66", "resistance $210",
 # "support level near HK$334.4", "resistance (HK$359.2)").
 _INTRODUCES_NEXT_PRICE_RE = re.compile(
-    r'^\s*'
-    r'(?:[\*_`]+)?'
-    r'(?:\s*(?:level|zone|area|band|line|mark|price|threshold|barrier|cap|floor|ceiling))?'
-    r'(?:\s+(?:is|are|sits|stands|lies|remains|currently|now|located|pegged|set|seen|found|placed)){0,2}'
-    r'(?:\s*(?::|=|\(|at\b|of\b|near\b|around\b|circa\b))?'
+    r'^(?:[\*_`]+)?'
+    r'(?:\s+(?:level|zone|area|band|line|mark|price|threshold|barrier|cap|floor|ceiling)\b)?'
+    r'(?:\s+(?:is|are|sits|stands|lies|remains|currently|now|located|pegged|set|seen|found|placed)\b){0,2}'
+    r'(?:\s*(?::|=|\()|\s+(?:at|of|near|around|circa)\b)?'
     r'\s*(?:the\s+)?(?:roughly\s+|about\s+|approximately\s+|~)?\s*'
-    r'(?:[\*_`]+)?\s*(?:hk)?\$\d',
+    r'(?:[\*_`]+)?\s*(?:(?:hk|us)?\$\d|ccy\s+\d|\d[\d,]*(?:\.\d{1,4})?\s+ccy\b)',
+    re.IGNORECASE,
+)
+
+# Parenthetical delta right after a bare post-positional level label, e.g.
+# "$164.53 support ($12.17, over 2x ATR(14) of $5.43)" or "$383.71 SMA50 ($7.11 below spot)".
+# Such a parenthetical describes the cushion/distance, NOT a second support/SMA price.
+_POST_LABEL_PAREN_DELTA_RE = re.compile(
+    r'^\s*(?:[\*_`]+)?(?:\s+(?:level|zone|area|band|line))?\s*\(\s*'
+    r'(?:only\s+|just\s+|roughly\s+|about\s+|~)?'
+    + _PRICE_TOKEN_PAT
+    + r'\s*(?:'
+        r'(?:above|below|under|over|away)\b'
+        r'|,\s*(?:over|under|below|above|less\s+than|more\s+than|about|roughly|~|nearly|almost|inside|within|\d+(?:\.\d+)?x)\s+[^)]*\batr\b'
+    r')',
     re.IGNORECASE,
 )
 
@@ -912,7 +1102,7 @@ def _match_post_positional(
             )
             if pos != -1
         ]
-        next_dollar = re.search(r'(?:hk)?\$\d', inner)
+        next_dollar = _PRICE_TOKEN_RE.search(inner)
         if next_dollar:
             cut_positions.append(next_dollar.start())
         search_end = min(cut_positions) if cut_positions else min(len(inner), 45)
@@ -938,7 +1128,7 @@ def _match_post_positional(
             )
             if pos != -1
         ]
-        next_dollar = re.search(r'(?:hk)?\$\d', tail)
+        next_dollar = _PRICE_TOKEN_RE.search(tail)
         if next_dollar:
             cut_positions.append(next_dollar.start())
         search_end = min(cut_positions) if cut_positions else min(len(tail), 45)
@@ -970,9 +1160,11 @@ def _match_post_positional(
                 continue
 
             # Reject if this label actually introduces a FOLLOWING price
+            # (unless it's a bare post-label followed by a parenthetical delta/ATR note)
             abs_end = slice_offset + m.end()
             if _INTRODUCES_NEXT_PRICE_RE.match(tail[abs_end:]):
-                continue
+                if is_paren or not _POST_LABEL_PAREN_DELTA_RE.match(tail[abs_end:]):
+                    continue
 
             valid_matches.append((m.start(), m.end(), label))
 
@@ -1021,28 +1213,133 @@ def _match_post_positional(
     return best_label
 
 
-def _classify_price_claim(line: str, start: int, end: int) -> str:
-    """Distinguish spot stock price from technical levels, 52W bounds, and price targets."""
-    raw_before = line[max(0, start - 55):start].lower()
-    raw_after = line[end:min(len(line), end + 75)].lower()
+def _is_price_delta(raw_before: str, raw_after: str, before: str, *, has_direct_tech_before: bool = False) -> bool:
+    """True when a dollar figure represents a relative distance/cushion/buffer/offset
+    rather than an absolute spot price or technical level."""
+    tail = re.sub(r'^[\*_`]+', '', raw_after)
+    ends_with_spot_prep = _SPOT_PREPOSITION_BEFORE_RE.search(raw_before) is not None
 
-    # Check explicit range notation like "$1228 – $1252", "$190-$200", or "between HK$135.50 and HK$151.80"
+    # 1. Explicit cushion/buffer/gap/spread/move noun directly before or after
+    #    ("cushion of $12.17", "HK$16.80 cushion", "$7.11 buffer", "HK$1.32 gap",
+    #     "$18.30 upside to resistance", "decline of $10.00")
+    if _PRICE_DELTA_BEFORE_NOUN_RE.search(before):
+        return True
+    if _PRICE_DELTA_SUBJECT_IS_BEFORE_RE.search(raw_before):
+        return True
+    if not ends_with_spot_prep and _PRICE_DELTA_AFTER_NOUN_RE.match(tail):
+        return True
+
+    # 2. "within $1.88 of $352.84 support", "within HK$9.0 of its HK$377.6 52-week low"
+    if _PRICE_DELTA_WITHIN_BEFORE_RE.search(raw_before) and _PRICE_DELTA_WITHIN_AFTER_RE.match(tail):
+        return True
+
+    # 3. Parenthetical cushion value compared against ATR, e.g.
+    #    "downside cushion to $164.53 support ($12.17, over 2x ATR(14) of $5.43)".
+    #    Guarded by `not has_direct_tech_before` so "buffer above SMA50 (HK$82.46)"
+    #    still verifies HK$82.46 as sma_50.
+    if not has_direct_tech_before and re.search(r'\(\s*(?:only\s+|just\s+|roughly\s+|about\s+|~)?\s*$', raw_before):
+        if _PRICE_DELTA_PAREN_ATR_AFTER_RE.match(tail):
+            return True
+        if re.search(r'\b(?:cushion|buffer|gap|spread|distance|headroom)\b', raw_before):
+            return True
+
+    # 4. Unambiguous relative distance to spot / "away" even when a tech label
+    #    appeared earlier ("$400.62 resistance just $9.80 away",
+    #    "$383.71 SMA50 (only $7.11 below spot)")
+    if not ends_with_spot_prep and _PRICE_DELTA_DIRECT_SPOT_AFTER_RE.match(tail):
+        return True
+
+    # 5. Directional offset directly after the number ("$0.63 above $176.49 support",
+    #    "$5.12 below SMA20", "only $3.43 (+0.5%) above SMA50",
+    #    "Only $1.28 separates spot from support", "($383.71, $7.11 below)"),
+    #    guarded against spot prepositions ("trades at $341.0 below SMA50") and
+    #    preceding technical labels ("20-day SMA is $139.31 above key support").
     if (
-        re.match(r'^\s*[–—-]\s*(?:hk)?\$?\d', raw_after)
-        or re.search(r'(?:hk)?\$\d[\d,]*(?:\.\d{1,2})?\s*[–—-]\s*$', raw_before)
+        not ends_with_spot_prep
+        and not has_direct_tech_before
+        and _PRICE_DELTA_AFTER_DIR_RE.match(tail)
     ):
-        local_range = f"{raw_before} {raw_after}"
+        return True
+
+    return False
+
+
+def _has_tech_barrier(between: str) -> bool:
+    """True when text between a preceding tech indicator and the price contains a
+    transitive action verb shifting reference to a different level."""
+    cleaned = re.sub(r'[\*_`()/:–—]+', ' ', between).strip()
+    if not cleaned:
+        return False
+    tokens = [tok.strip("-,.") for tok in cleaned.split() if tok.strip("-,.")]
+    return any(tok in _TECH_TO_PRICE_BARRIER_WORDS for tok in tokens)
+
+
+def _classify_price_claim(line: str, start: int, end: int) -> str:
+    """Distinguish spot stock price from technical levels, 52W bounds, deltas, and price targets."""
+    raw_before = line[max(0, start - 65):start].lower()
+    raw_after = line[end:min(len(line), end + 85)].lower()
+
+    # Check explicit range notation like "$1228 – $1252", "$190-$200"
+    if (
+        re.match(r'^\s*[–—-]\s*' + _PRICE_START_PAT, raw_after)
+        or re.search(_PRICE_TOKEN_PAT + r'\s*[–—-]\s*$', raw_before)
+    ):
+        range_left = raw_before[-30:]
+        range_right = raw_after[:30]
+        for sep in ('"', ". ", "; ", ", "):
+            pos = range_left.rfind(sep)
+            if pos != -1:
+                range_left = range_left[pos + len(sep):]
+            pos = range_right.find(sep)
+            if pos != -1:
+                range_right = range_right[:pos]
+        local_range = f"{range_left} {range_right}"
         if "52-week" in local_range or "52w" in local_range:
-            return "week_52_low" if re.match(r'^\s*[–—-]\s*(?:hk)?\$?\d', raw_after) else "week_52_high"
+            return "week_52_low" if re.match(r'^\s*[–—-]\s*' + _PRICE_START_PAT, raw_after) else "week_52_high"
         return "price_level"
 
+    # Explicit 52-week range with "to" or "and":
+    # "52W range $164.53 to $234.83", "52-week range ($963.6175 to $1715.79)"
     if (
-        re.search(r'\b(?:between|range\s+of)\s+(?:roughly\s+|about\s+|around\s+)?~?\s*$', raw_before)
-        and re.match(r'^\s+(?:and|to)\s+~?(?:hk)?\$\d', raw_after)
-    ) or re.search(
-        r'\b(?:between|rang(?:e|ing)\s+(?:of|from)|band\s+(?:of|from))\s+(?:roughly\s+|about\s+|around\s+)?~?(?:hk)?\$\d[\d,]*(?:\.\d{1,2})?\s+(?:and|to)\s+~?\s*$',
+        re.search(r'\b52[\s-]?w(?:eek|k)?\s+range\s*(?:of|:|=|\()?\s*(?:roughly\s+|about\s+|around\s+)?~?\s*$', raw_before)
+        and re.match(r'^\s+(?:to|and)\s+~?' + _PRICE_START_PAT, raw_after)
+    ):
+        return "week_52_low"
+    if re.search(
+        r'\b52[\s-]?w(?:eek|k)?\s+range\s*(?:of|:|=|\()?\s*(?:roughly\s+|about\s+|around\s+)?~?'
+        + _PRICE_TOKEN_PAT + r'\s+(?:to|and)\s+~?\s*$',
         raw_before,
     ):
+        return "week_52_high"
+
+    # General range notation: "between HK$334.4 and HK$359.2",
+    # "range of $190 to $200", "between HK$118.37 support and HK$132.48",
+    # "$198.58 to $195.74 support zone".
+    if (
+        re.search(r'\b(?:between|range(?:\s+of)?)\s*(?::|\()?\s*(?:roughly\s+|about\s+|around\s+)?~?\s*$', raw_before)
+        and re.match(r'^\s+(?:and|to)\s+~?' + _PRICE_START_PAT, raw_after)
+    ):
+        return "price_level"
+    if re.match(
+        r'^\s+to\s+~?' + _PRICE_TOKEN_PAT
+        + r'\s+(?:(?:key|near-term|immediate|major|critical)\s+)?'
+        r'(?:support|resistance|demand|supply|target|buy|sell|entry|exit|price)?\s*'
+        r'(?:zone|band|range|area|cluster|pocket)\b',
+        raw_after,
+    ):
+        return "price_level"
+    if re.search(
+        r'\b(?:between|rang(?:e|ing)\s*(?:of|from)?|band\s+(?:of|from))\s*(?::|\()?\s*'
+        r'(?:roughly\s+|about\s+|around\s+)?~?' + _PRICE_TOKEN_PAT
+        + r'(?:\s+(?:(?:key|near-term|immediate)\s+)?(?:support|resistance|floor|ceiling|sma\d*))?'
+        + r'\s+(?:and|to)\s+~?\s*$',
+        raw_before,
+    ):
+        # Preserve an explicit post-positional tech label on the second bound
+        # (e.g. "between $195.20 support and $212.45 resistance")
+        post_on_second = _match_post_positional(raw_after, _TECH_PRICE_PATTERNS)
+        if post_on_second is not None:
+            return post_on_second
         return "price_level"
 
     # Product/service pricing like "$1,000+/month" is not a share price
@@ -1050,7 +1347,16 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
         return "price_level"
 
     # Prior price in a transition phrase: "fell from ~$420 to $394.06"
-    if re.search(r'\bfrom\s*~?\s*$', raw_before) and re.match(r'^\s+to\s+~?(?:hk)?\$', raw_after):
+    if re.search(r'\bfrom\s*~?\s*$', raw_before) and re.match(r'^\s+to\s+~?' + _PRICE_START_PAT, raw_after):
+        return "price_level"
+
+    # Slash-paired reference levels after a directional/level cue:
+    # "below HK$73.8/HK$73.83 moving averages", "below HK$73.8/HK$73.83"
+    if re.search(
+        r'\b(?:below|above|under|over|between|near|toward|towards|break(?:s|ing)?|broke|reclaim(?:s|ing)?|test(?:s|ing)?)\s+'
+        r'(?:both\s+)?(?:the\s+)?~?' + _PRICE_TOKEN_PAT + r'\s*/\s*$',
+        raw_before,
+    ):
         return "price_level"
 
     # Clip `before` at sentence/clause boundaries, coordinating conjunctions,
@@ -1067,13 +1373,17 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
         pos = before.rfind(sep)
         if pos != -1:
             before = before[pos + len(sep):]
-    prev_dollar = list(re.finditer(r'(?:hk)?\$\d[\d,]*(?:\.\d{1,2})?', before))
+    prev_dollar = list(_PRICE_TOKEN_RE.finditer(before))
     had_prev_dollar = bool(prev_dollar)
     if prev_dollar:
         before = before[prev_dollar[-1].end():]
-        # Strip an immediate parenthetical belonging to the preceding price
-        # (e.g. "HK$345.06 (20-day SMA) below HK$376.66") so its label cannot leak.
+        # Strip an immediate parenthetical or bare post-positional technical label
+        # belonging to the preceding price so its label cannot leak forward
+        # (e.g. "HK$345.06 (20-day SMA) below HK$376.66",
+        #  "$375.12 support reclaiming $401.55",
+        #  "HK$124.4 52-week high at HK$73.2").
         before = re.sub(r'^\s*\([^)]*\)', '', before)
+        before = _PREV_PRICE_BARE_LABEL_RE.sub('', before, count=1)
 
     # Pick the closest technical label appearing BEFORE this price.
     # For technical-label scoping, also stop at spatial/relational prepositions
@@ -1107,6 +1417,39 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
                 best_specific_pos = m.end()
                 best_specific_type = label
                 best_specific_match = m
+
+    # Discard a preceding technical label if a transitive level-action verb
+    # separates it from this price ("below SMA20/SMA50 pressing $392.43 support",
+    # "One ATR covers HK$411.4 support").
+    if best_before_type is not None and best_before_match is not None:
+        if _has_tech_barrier(before_masked[best_before_match.end():]):
+            best_before_type = None
+            best_before_match = None
+
+    # Special spot-price phrasing around 52-week high/low:
+    # 1) "sits -25.9% below its 52-week high at $362.86" / "dropped 31.9% off its 52-week high to $162.59"
+    #    ("at"/"to" after "% below/off/from its 52-week high" states SPOT price, whereas "of $X" states 52W high).
+    if best_before_type in ("week_52_high", "week_52_low") and re.search(
+        r'[+-]?\d+(?:\.\d+)?%\s+(?:below|under|off|from|above)\s+(?:its\s+|the\s+)?'
+        r'52[\s-]?w(?:eek|k)?\s+(?:high|low)\s+(?:at|to)\s*$',
+        raw_before,
+    ):
+        return "price"
+
+    # 2) Parenthetical spot-vs-level comparison: "sits near its 52W high (HK$83.55 vs HK$88.78)"
+    if (
+        best_before_type is not None
+        and re.search(r'\(\s*$', raw_before)
+        and re.match(r'^\s+(?:vs\.?|versus)\s+' + _PRICE_START_PAT, raw_after)
+    ):
+        return "price"
+
+    # Relative price distances / cushions / buffers / spreads / upside-downside offsets
+    # ("$0.63 above $176.49 support", "HK$16.80 cushion above HK$496.22",
+    #  "cushion of $12.17", "$5.12 below SMA20", "Only $1.28 separates spot from support")
+    if _is_price_delta(raw_before, raw_after, before, has_direct_tech_before=(best_before_type is not None)):
+        return "price_delta"
+
     if best_before_type is not None:
         if (
             best_before_type in _GENERIC_LEVEL_LABELS
@@ -1133,8 +1476,51 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     if post_tech is not None:
         return post_tech
 
+    # Explicit role predicate after a watched/monitored level:
+    # "watch HK$411.8 as key support" / "watch $351.49 as the critical downside floor"
+    # Guarded by an explicit monitoring/role verb before the price so a spot sentence
+    # like "NVDA trades at $500.00 as support holds" is never misread as support.
+    if (
+        not _SPOT_PREPOSITION_BEFORE_RE.search(raw_before)
+        and re.search(
+            r'\b(?:watch(?:ing)?|monitor(?:ing)?|us(?:e|es|ing)|treat(?:s|ing)?|'
+            r'view(?:s|ing)?|mark(?:s|ing)?|regard(?:s|ing)?|set(?:s|ting)?)\s+(?:the\s+)?~?\s*$',
+            raw_before,
+        )
+    ):
+        role_as_match = re.match(
+            r'^\s*(?:[\*_`]+)?\s+as\s+(?:the\s+|a\s+)?(?:(?:key|critical|major|immediate|primary|near-term|downside|upside)\s+){0,2}'
+            r'(support|resistance|floor|ceiling)\b',
+            raw_after,
+        )
+        if role_as_match:
+            role_word = role_as_match.group(1)
+            if role_word == "support":
+                return "support_level"
+            if role_word == "resistance":
+                return "resistance_level"
+            return "price_level"
+
     # Other non-spot levels (targets, stops, buyback avg prices, comparative EPS, thresholds)
     if any(cue in before for cue in _PRICE_LEVEL_CUES):
+        return "price_level"
+    if _DIRECT_LEVEL_VERB_BEFORE_RE.search(before):
+        return "price_level"
+    if re.search(
+        r'\b(?:watch|watching|monitor|monitoring|defend|defending|toward|towards|'
+        r'break\s+of|breach\s+of|test\s+of|retest\s+of|below|above|under|over)\s+'
+        r'(?:the\s+)?~?' + _PRICE_TOKEN_PAT + r'\s+(?:and|or)\s+~?\s*$',
+        raw_before,
+    ):
+        return "price_level"
+    if re.search(r'\b(?:from|off)\s+(?:its|the)\s+~?\s*$', raw_before) and re.match(
+        r'^\s*(?:[\*_`]+)?\s*(?:highs?|lows?|peaks?|troughs?)\b', raw_after
+    ):
+        return "price_level"
+    if (
+        _CONDITIONAL_LEVEL_BEFORE_RE.search(before)
+        or re.search(r'\b(?:unless|until|if)\b(?:[^.;]|\.\d)*\b(?:and|or)\s+~?\s*$', raw_before)
+    ) and _CONDITIONAL_LEVEL_AFTER_RE.match(raw_after):
         return "price_level"
     if re.search(r'\b(?:toward|towards|vs\.?|versus|against|from)\s+~?\s*$', raw_before):
         return "price_level"
@@ -1294,8 +1680,16 @@ def _check_claim(
         actual = ta_data.get("support_level")
     elif claim.claim_type == "resistance_level":
         actual = ta_data.get("resistance_level")
+    elif claim.claim_type == "bb_lower":
+        actual = ta_data.get("bb_lower")
+    elif claim.claim_type == "bb_upper":
+        actual = ta_data.get("bb_upper")
+    elif claim.claim_type == "bb_middle":
+        actual = ta_data.get("bb_middle")
     elif claim.claim_type == "atr_14":
         actual = ta_data.get("atr_14")
+    elif claim.claim_type == "typical_weekly_move":
+        actual = ta_data.get("typical_week_move_pct")
     elif claim.claim_type == "change_1w_pct":
         actual = real_data.get("change_1w_pct")
     elif claim.claim_type == "change_1m_pct":
@@ -1402,11 +1796,12 @@ def _format_num(value: float, claim_type: str, ticker: str | None = None) -> str
         else:
             return f"{prefix}{value:,.0f}"
     elif claim_type in (
-        "price", "price_level", "week_52_high", "week_52_low",
-        "sma_20", "sma_50", "sma_200", "support_level", "resistance_level", "atr_14",
+        "price", "price_level", "price_delta", "week_52_high", "week_52_low",
+        "sma_20", "sma_50", "sma_200", "bb_lower", "bb_upper", "bb_middle",
+        "support_level", "resistance_level", "atr_14",
     ):
         return f"{prefix}{value:.2f}"
-    elif "pct" in claim_type or claim_type in ("margin", "margin_historical", "percent_generic"):
+    elif "pct" in claim_type or claim_type in ("margin", "margin_historical", "percent_generic", "typical_weekly_move"):
         return f"{value:+.1f}%"
     elif claim_type == "pe_ratio":
         return f"{value:.1f}x"

@@ -808,6 +808,350 @@ class TestDynamicIndicatorSupportResistanceDisambiguation:
         assert ("NVDA", "support_level", 119.22) in verified
 
 
+class TestCushionDistanceATRAndBlindedValidation:
+    """Wave 1 regressions: cushion/distance/spread/ATR deltas, 52W ranges,
+    Bollinger bands, typical weekly move, HK$/US$/CCY & blinded ASSET_01,
+    and adversarial hallucination guardrails."""
+
+    def test_us_cushion_distance_spread_and_atr_no_false_positives(self):
+        """Relative dollar distances, cushions, buffers, gaps, spreads, and ATR
+        must not be misclassified as hallucinated spot prices."""
+        analysis = (
+            "NVDA trades at $177.12, only $0.63 above $176.49 support with ATR(14) of $6.23.\n"
+            "NVDA sits $5.12 below SMA20 ($182.24) with $18.30 upside to resistance ($195.42).\n"
+            "Downside cushion to $176.49 support ($0.63, less than 0.2x ATR(14) of $6.23) is razor-thin.\n"
+            "A cushion of $0.63, buffer of $4.10, gap of $5.12, spread of $3.50, or move of $6.00 "
+            "represents routine noise; a drop of $8.00 or rally of $10.00 fits the range.\n"
+            "Only $0.63 separates spot from key support at $176.49, pushing NVDA within $0.63 of $176.49 support.\n"
+            "Support at $176.49 is $0.63 away, and resistance ($195.42, $18.30 above) caps upside.\n"
+            "Leaving only $0.63 of cushion above $176.49 support with tight $18.30 cap to $195.42 resistance "
+            "and cramped $18.30 room to $195.42.\n"
+            "Also check US$ prefix: NVDA at US$177.12 has ATR = US$6.23 above US$176.49 support.\n"
+        )
+        prices = [{"ticker": "NVDA", "price": 177.12}]
+        technicals = [{
+            "ticker": "NVDA",
+            "current_price": 177.12,
+            "sma_20": 182.24,
+            "support_level": 176.49,
+            "resistance_level": 195.42,
+            "atr_14": 6.23,
+        }]
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        assert result.hard_discrepancy_count == 0
+        verified = {(c.claim_type, round(c.claimed_value, 2)) for c in result.checks if c.status == "VERIFIED"}
+        assert ("price", 177.12) in verified
+        assert ("sma_20", 182.24) in verified
+        assert ("support_level", 176.49) in verified
+        assert ("resistance_level", 195.42) in verified
+        assert ("atr_14", 6.23) in verified
+        deltas = {round(c.claimed_value, 2) for c in result.checks if c.claim_type == "price_delta"}
+        assert {0.63, 5.12, 18.30, 4.10, 3.50, 6.00, 8.00, 10.00} <= deltas
+
+    def test_hkex_cushion_buffer_predicates_and_atr_no_false_positives(self):
+        """HK$ cushion/buffer/distance expressions validate cleanly alongside real HK$ levels."""
+        analysis = (
+            "0700.HK trades at HK$513.02 with only HK$16.80 cushion above HK$496.22 support "
+            "while sitting HK$58.98 below SMA50 (HK$572.00) and ATR(14) of HK$15.16.\n"
+            "One ATR covers HK$496.22 support; watch HK$496.22 as key support.\n"
+            "1299.HK at HK$83.02 shows buffer above SMA50 (HK$82.46) is only HK$0.56, "
+            "with a tight HK$3.80 gap to HK$86.82 resistance (ATR HK$1.99).\n"
+        )
+        prices = [
+            {"ticker": "0700.HK", "price": 513.02, "currency": "HKD"},
+            {"ticker": "1299.HK", "price": 83.02, "currency": "HKD"},
+        ]
+        technicals = [
+            {
+                "ticker": "0700.HK",
+                "sma_50": 572.00,
+                "support_level": 496.22,
+                "atr_14": 15.16,
+            },
+            {
+                "ticker": "1299.HK",
+                "sma_50": 82.46,
+                "resistance_level": 86.82,
+                "atr_14": 1.99,
+            },
+        ]
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        assert result.hard_discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in result.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("0700.HK", "price", 513.02) in verified
+        assert ("0700.HK", "sma_50", 572.00) in verified
+        assert ("0700.HK", "support_level", 496.22) in verified
+        assert ("0700.HK", "atr_14", 15.16) in verified
+        assert ("1299.HK", "price", 83.02) in verified
+        assert ("1299.HK", "sma_50", 82.46) in verified
+        assert ("1299.HK", "resistance_level", 86.82) in verified
+        assert ("1299.HK", "atr_14", 1.99) in verified
+
+    def test_52w_range_bollinger_typical_weekly_move_and_bare_label_scoping(self):
+        """52W ranges, Bollinger bands, typical weekly moves, and bare post-label
+        non-leakage all verify accurately without false positives."""
+        analysis = (
+            "TSLA spot: $364.27 (1W: -0.3%, 1M: +3.8%), 52W range $298.32 to $489.88 "
+            "(-25.6% from high) with typical weekly move of 4.15%.\n"
+            "TSLA sits -25.6% below its 52-week high at $364.27 after breaching lower Bollinger band ($340.10).\n"
+            "Downtrend below SMA20/SMA50 pressing $345.82 support; rebound off $298.32 52-week low "
+            "reclaiming $359.60 SMA20 amid elevated $14.21 ATR.\n"
+            "TSLA sits near its 52W high ($364.27 vs $489.88); watch $359.60 and $345.82 "
+            "unless $376.37 is reclaimed or $345.82 breaks.\n"
+        )
+        prices = [{"ticker": "TSLA", "price": 364.27, "change_1w_pct": -0.32, "change_1m_pct": 3.75}]
+        technicals = [{
+            "ticker": "TSLA",
+            "sma_20": 359.60,
+            "sma_50": 350.25,
+            "support_level": 345.82,
+            "resistance_level": 376.37,
+            "atr_14": 14.21,
+            "bb_lower": 340.10,
+            "52w_low": 298.32,
+            "52w_high": 489.88,
+            "typical_week_move_pct": 4.15,
+        }]
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        assert result.hard_discrepancy_count == 0
+        verified_types = {c.claim_type for c in result.checks if c.status == "VERIFIED"}
+        assert {
+            "price", "change_1w_pct", "change_1m_pct", "typical_weekly_move",
+            "week_52_low", "week_52_high", "bb_lower", "support_level", "sma_20", "atr_14",
+        } <= verified_types
+
+    def test_blinded_asset_01_four_decimal_ccy_and_bench_01_validation(self):
+        """Track 1A blinded outputs with 4-decimal $ prices, CCY suffix/prefix,
+        BENCH_01 relative returns, and cushion distances validate cleanly."""
+        analysis = (
+            "ASSET_01 trades at 1426.5462 CCY (also quoted as CCY 1426.5462 and $1426.5462) "
+            "with 1W: -1.27%, 1M: -2.88%, underperforming BENCH_01 by -3.86% over 1 week.\n"
+            "ASSET_01 sits below SMA20 ($1441.5519) and only $13.29 above SMA50 ($1413.2594), "
+            "with ATR(14) of $47.7998 and 52-week range ($958.9702 to $1513.4699).\n"
+            "Only $45.64 separates spot from support at $1380.9018; typical weekly move of 2.26%.\n"
+            "ASSET_01 is -5.7% from its $1513.4699 peak and sits above $1386.8767 lower Bollinger band.\n"
+        )
+        prices = [{
+            "ticker": "ASSET_01",
+            "price": 1426.5462,
+            "change_1w_pct": -1.27,
+            "change_1m_pct": -2.88,
+            "currency": "CCY",
+        }]
+        technicals = [{
+            "ticker": "ASSET_01",
+            "current_price": 1426.5462,
+            "sma_20": 1441.5519,
+            "sma_50": 1413.2594,
+            "support_level": 1380.9018,
+            "bb_lower": 1386.8767,
+            "atr_14": 47.7998,
+            "52w_low": 958.9702,
+            "52w_high": 1513.4699,
+            "typical_week_move_pct": 2.26,
+            "benchmark": "BENCH_01",
+        }]
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        assert result.hard_discrepancy_count == 0
+        verified = {
+            (c.claim_type, round(c.claimed_value, 4))
+            for c in result.checks
+            if c.ticker == "ASSET_01" and c.status == "VERIFIED"
+        }
+        assert ("price", 1426.5462) in verified
+        assert ("sma_20", 1441.5519) in verified
+        assert ("sma_50", 1413.2594) in verified
+        assert ("support_level", 1380.9018) in verified
+        assert ("bb_lower", 1386.8767) in verified
+        assert ("atr_14", 47.7998) in verified
+        assert ("week_52_low", 958.9702) in verified
+        assert ("week_52_high", 1513.4699) in verified
+        assert ("typical_weekly_move", 2.26) in verified
+        # BENCH_01 relative return (-3.86%) must never attach as ASSET_01 change_1w_pct
+        assert not any(
+            c.claim_type == "change_1w_pct" and round(c.claimed_value, 2) == -3.86
+            for c in result.checks
+        )
+
+    @pytest.mark.parametrize(
+        "label,analysis,prices,technicals,expected_status,expected_hard,expected_type",
+        [
+            (
+                "us_spot_wrong_next_to_valid_cushion",
+                "NVDA trades at $250.00, only $0.63 above $176.49 support with ATR(14) of $6.23.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "support_level": 176.49, "atr_14": 6.23}],
+                "FAILED", 1, "price",
+            ),
+            (
+                "usd_prefix_spot_wrong",
+                "NVDA trades at US$250.00 above support at US$176.49.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "support_level": 176.49}],
+                "FAILED", 1, "price",
+            ),
+            (
+                "hk_spot_wrong_next_to_valid_cushion",
+                "0700.HK trades at HK$620.00 with only HK$16.80 cushion above HK$496.22 support.",
+                [{"ticker": "0700.HK", "price": 513.02, "currency": "HKD"}],
+                [{"ticker": "0700.HK", "support_level": 496.22}],
+                "FAILED", 1, "price",
+            ),
+            (
+                "blinded_4dec_dollar_spot_wrong",
+                "ASSET_01 trades at $1899.4321, holding above SMA50 ($1413.2594).",
+                [{"ticker": "ASSET_01", "price": 1426.5462, "currency": "CCY"}],
+                [{"ticker": "ASSET_01", "sma_50": 1413.2594}],
+                "FAILED", 1, "price",
+            ),
+            (
+                "blinded_ccy_suffix_spot_wrong",
+                "ASSET_01 trades at 1899.4321 CCY as of 2036-11-13.",
+                [{"ticker": "ASSET_01", "price": 1426.5462, "currency": "CCY"}],
+                [],
+                "FAILED", 1, "price",
+            ),
+            (
+                "blinded_ccy_prefix_spot_wrong",
+                "ASSET_01 closed at CCY 1899.43 today.",
+                [{"ticker": "ASSET_01", "price": 1426.5462, "currency": "CCY"}],
+                [],
+                "FAILED", 1, "price",
+            ),
+            (
+                "spot_wrong_after_pct_below_52w_high",
+                "TSLA sits -25.9% below its 52-week high at $520.00.",
+                [{"ticker": "TSLA", "price": 362.86}],
+                [{"ticker": "TSLA", "52w_high": 489.88}],
+                "FAILED", 1, "price",
+            ),
+            (
+                "spot_wrong_followed_by_from_source",
+                "NVDA $500.00 from Yahoo Finance snapshot.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [],
+                "FAILED", 1, "price",
+            ),
+            (
+                "spot_wrong_before_as_support_holds_conjunction",
+                "NVDA trades at $500.00 as support holds firmly.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "support_level": 176.49}],
+                "FAILED", 1, "price",
+            ),
+            (
+                "spot_wrong_after_price_label_before_above",
+                "NVDA price $500.00 above support at $176.49.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "support_level": 176.49}],
+                "FAILED", 1, "price",
+            ),
+            (
+                "wrong_1w_change_alongside_typical_weekly_move",
+                "NVDA 1W: +15.0% with typical weekly move of 2.99%.",
+                [{"ticker": "NVDA", "price": 214.14, "change_1w_pct": -4.64}],
+                [{"ticker": "NVDA", "typical_week_move_pct": 2.99}],
+                "FAILED", 1, "change_1w_pct",
+            ),
+            (
+                "wrong_1m_change",
+                "NVDA 1M: +25.0% on strong volume.",
+                [{"ticker": "NVDA", "price": 214.14, "change_1m_pct": 2.85}],
+                [],
+                "FAILED", 1, "change_1m_pct",
+            ),
+            (
+                "wrong_sma20",
+                "NVDA sits below SMA20 ($220.00) and above SMA50 ($185.28).",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "sma_20": 185.43, "sma_50": 185.28}],
+                "PASSED WITH WARNINGS", 0, "sma_20",
+            ),
+            (
+                "wrong_sma50",
+                "NVDA 50-day SMA is $250.00.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "sma_50": 185.28}],
+                "PASSED WITH WARNINGS", 0, "sma_50",
+            ),
+            (
+                "wrong_support_next_to_valid_spot_and_cushion",
+                "NVDA trades at $177.12, only $0.63 above $150.00 support.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "support_level": 176.49}],
+                "PASSED WITH WARNINGS", 0, "support_level",
+            ),
+            (
+                "wrong_resistance",
+                "NVDA faces $250.00 resistance.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "resistance_level": 194.79}],
+                "PASSED WITH WARNINGS", 0, "resistance_level",
+            ),
+            (
+                "wrong_atr14",
+                "NVDA ATR(14) of $18.50 signals extreme volatility.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "atr_14": 6.23}],
+                "PASSED WITH WARNINGS", 0, "atr_14",
+            ),
+            (
+                "wrong_52w_range_bounds",
+                "NVDA 52W range $50.00 to $350.00.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "52w_low": 93.92, "52w_high": 206.22}],
+                "PASSED WITH WARNINGS", 0, "week_52_low",
+            ),
+            (
+                "wrong_bb_lower",
+                "TSLA breached lower Bollinger band ($250.00).",
+                [{"ticker": "TSLA", "price": 313.03}],
+                [{"ticker": "TSLA", "bb_lower": 330.27}],
+                "PASSED WITH WARNINGS", 0, "bb_lower",
+            ),
+            (
+                "wrong_rsi",
+                "NVDA RSI(14) is 78.5.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [{"ticker": "NVDA", "rsi_14": 44.8}],
+                "PASSED WITH WARNINGS", 0, "rsi",
+            ),
+            (
+                "wrong_gross_margin",
+                "NVDA gross margin is 92.0%.",
+                [{"ticker": "NVDA", "price": 177.12, "gross_margin": 0.713}],
+                [],
+                "PASSED WITH WARNINGS", 0, "margin",
+            ),
+        ],
+    )
+    def test_adversarial_hallucinations_still_caught(
+        self, label, analysis, prices, technicals, expected_status, expected_hard, expected_type
+    ):
+        """Real hallucinations across spot, SMA, support/resistance, ATR, 52W range,
+        Bollinger bands, RSI, 1W/1M returns, and margins MUST still be flagged."""
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == expected_status, f"{label}: got {result.status}, checks={result.checks}"
+        assert result.hard_discrepancy_count == expected_hard, f"{label}: hard={result.hard_discrepancy_count}"
+        assert any(
+            c.status == "DISCREPANCY" and c.claim_type == expected_type
+            for c in result.checks
+        ), f"{label}: missing discrepancy for {expected_type} in {result.checks}"
+
+
+
 
 
 

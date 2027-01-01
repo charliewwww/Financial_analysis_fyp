@@ -935,3 +935,204 @@ def test_grader_distinguishes_unparsed_from_no_edge_rejects_bare_prose_and_track
     assert "Missing Ground-Truth Cells Warning" in md
     assert "t1b__TSLA__2026-03-06" in md
 
+
+# ── 11. Multi-Horizon (5d + 20d), Verdict Policy, Regimes, Friction & Cross-Wave ──
+
+
+def test_multi_horizon_verdict_policy_regimes_friction_and_cross_wave_cli(
+    tmp_path: Path,
+) -> None:
+    """End-to-end test of 5d + 20d grading, verdict_policy (baseline/quorum/both),
+    pit-enrichment VIXCLS/fundamentals regime splits, 1x vs 2x friction stress,
+    conviction frontier, and --compare-runs cross-wave comparison CLI."""
+    specs = [
+        # (tk, comp, cut, spot, vix, has_fund, chg5, b5, chg20, b20, quorum_strong)
+        ("NVDA", "NVIDIA", "2026-03-06", 130.0, 24.5, True, 4.0, 1.0, 9.0, 2.0, True),
+        ("0700.HK", "Tencent", "2026-03-06", 400.0, 24.5, False, -3.5, -0.5, -7.0, -1.0, True),
+        ("MSFT", "Microsoft", "2026-04-03", 410.0, 15.2, True, -2.0, 0.5, 5.5, 1.5, False),
+        ("9988.HK", "Alibaba", "2026-04-03", 100.0, 15.2, False, 1.0, 0.5, -4.0, 0.5, False),
+    ]
+    gt_cells: dict[str, dict[str, Any]] = {}
+    outputs: list[dict[str, Any]] = []
+
+    for tk, comp, cut, spot, vix, has_fund, chg5, b5, chg20, b20, strong in specs:
+        cid = f"t1b__{tk}__{cut}"
+        fund_list = [
+            {
+                "ticker": tk,
+                "availability": "ok" if has_fund else "unavailable_hkex_pit",
+                "ttm_revenue": 120_000_000_000.0 if has_fund else None,
+                "gross_margin_pct": 72.5 if has_fund else None,
+            }
+        ]
+        pit_raw = {
+            "prices": [{"ticker": tk, "name": comp, "price": spot, "change_1w_pct": 1.0}],
+            "technicals": [{"ticker": tk, "current_price": spot, "rsi_14": 55.0}],
+            "macro": {
+                "VIXCLS": {"value": vix, "spot": vix, "regime": "high" if vix >= 20 else "low"},
+                "_regime": {"vix_spot": vix, "vix_high_20": vix >= 20},
+            },
+            "fundamentals": fund_list,
+            "news": [],
+        }
+        gt_cells[cid] = {
+            "cell_id": cid,
+            "track": "track_1b_unblinded",
+            "anonymized": False,
+            "ticker": tk,
+            "company": comp,
+            "sector": "Tech",
+            "market": horizon.market_of(tk),
+            "cutoff": cut,
+            "forward_return": {
+                "change_pct": chg5,
+                "benchmark_return_pct": b5,
+                "benchmark_ticker": "2800.HK" if tk.endswith(".HK") else "SPY",
+                "neutral_band_pct": 2.0,
+                "horizon_days": 5,
+            },
+            "forward_return_20d": {
+                "change_pct": chg20,
+                "benchmark_return_pct": b20,
+                "benchmark_ticker": "2800.HK" if tk.endswith(".HK") else "SPY",
+                "neutral_band_pct": 4.0,
+                "horizon_days": 20,
+            },
+            "pit_snapshot_raw": pit_raw,
+        }
+
+        sig5 = "BULLISH" if chg5 > 0 else "BEARISH"
+        st20 = "BUY" if chg20 > 0 else "AVOID"
+        p20 = 0.78 if chg20 > 0 else 0.22
+        e20 = 7.5 if chg20 > 0 else -6.0
+        ccy = "HK$" if tk.endswith(".HK") else "$"
+
+        def _resp(sig: str, conv: int, med_stance: str, med_conv: int) -> str:
+            payload = {
+                "signal": sig,
+                "conviction": conv,
+                "probability_up": 0.75 if sig == "BULLISH" else (0.25 if sig == "BEARISH" else 0.50),
+                "expected_move_pct": 3.0 if sig == "BULLISH" else (-3.0 if sig == "BEARISH" else 0.0),
+                "horizon_days": 5,
+                "horizons": {
+                    "short": {"stance": "BUY" if sig == "BULLISH" else ("AVOID" if sig == "BEARISH" else "NO_EDGE"), "conviction": conv},
+                    "medium": {
+                        "stance": med_stance,
+                        "conviction": med_conv,
+                        "probability_up": p20,
+                        "expected_move_pct": e20,
+                        "why": "20d trend and fundamental alignment",
+                    },
+                },
+            }
+            return f"{tk} at {ccy}{spot:.2f} RSI 55.0.\n```json\n{json.dumps(payload)}\n```"
+
+        if strong:
+            # 3 agreeing strong directional specialists (conv 4) + 1 NO_EDGE -> passes quorum!
+            desk = {
+                "Supply Chain Analyst": _resp(sig5, 4, st20, 4),
+                "Value Analyst": _resp(sig5, 4, st20, 4),
+                "Momentum Analyst": _resp(sig5, 4, st20, 4),
+                "Risk Analyst": _resp("NO_EDGE", 1, "NO_EDGE", 1),
+            }
+        else:
+            # Lone weak directional specialist (conv 2) + 3 NO_EDGE -> baseline fires, quorum abstains!
+            desk = {
+                "Supply Chain Analyst": _resp("BULLISH", 2, st20, 2),
+                "Value Analyst": _resp("NO_EDGE", 1, "NO_EDGE", 1),
+                "Momentum Analyst": _resp("NO_EDGE", 1, "NO_EDGE", 1),
+                "Risk Analyst": _resp("NO_EDGE", 1, "NO_EDGE", 1),
+            }
+
+        outputs.append({
+            "cell_id": cid,
+            "track": "track_1b_unblinded",
+            "anonymized": False,
+            "model": "test-model",
+            "full_desk": desk,
+            "single_llm": _resp(sig5, 3, st20, 3),
+        })
+
+    gt_path = tmp_path / "gt.json"
+    shard_path = tmp_path / "shard.json"
+    gt_path.write_text(json.dumps({"cells": gt_cells}), encoding="utf-8")
+    shard_path.write_text(json.dumps({"outputs": outputs}), encoding="utf-8")
+
+    # 1) Baseline policy keeps standard cohorts and computes automatic verdict_policy_ablation
+    res_base = bs.grade_backtest_outputs(
+        [shard_path], gt_path, n_resamples=300, seed=42, verdict_policy="baseline"
+    )
+    _assert_all_floats_finite(res_base)
+    assert "unblinded_full_desk_quorum" not in res_base["cohorts"]
+    assert res_base["cohorts"]["unblinded_full_desk"]["itt"]["directional_graded"] == 4
+    assert res_base["cohorts"]["unblinded_full_desk"]["itt"]["abstained"] == 0
+
+    # 2) Both policy adds quorum cohort explicitly
+    base_json = tmp_path / "base.json"
+    both_json = tmp_path / "both.json"
+    both_md = tmp_path / "both.md"
+    rc = bs.main([
+        "--shards", str(shard_path),
+        "--ground-truth", str(gt_path),
+        "--verdict-policy", "both",
+        "--bootstrap-b", "300",
+        "--seed", "42",
+        "--report-md", str(both_md),
+        "--output-json", str(both_json),
+    ])
+    assert rc == 0
+    res_both = json.loads(both_json.read_text(encoding="utf-8"))
+    assert "unblinded_full_desk_quorum" in res_both["cohorts"]
+    q_itt = res_both["cohorts"]["unblinded_full_desk_quorum"]["itt"]
+    # Quorum gates out the 2 weak lone-analyst cells -> 2 abstained, 2/2 directional hits!
+    assert q_itt["abstained"] == 2
+    assert q_itt["directional_graded"] == 2
+    assert q_itt["directional_hits"] == 2
+    assert q_itt["directional_hit_rate"] == 1.0
+
+    # Multi-horizon 20d scorecard populated cleanly
+    ub = res_both["cohorts"]["unblinded_full_desk"]
+    assert ub["horizons"]["has_20d_ground_truth"] is True
+    assert ub["horizons"]["20d"]["available"] is True
+    assert ub["horizons"]["20d"]["itt"]["directional_graded"] == 4
+    assert ub["horizons"]["20d"]["itt"]["directional_hits"] == 4
+
+    # Regime partitions conserve total N=4
+    reg = ub["regimes"]
+    assert reg["market"]["partition_total_n"] == 4
+    assert reg["vix"]["partition_total_n"] == 4
+    assert reg["vix"]["buckets"]["high_vix"]["n_cells"] == 2
+    assert reg["vix"]["buckets"]["calm_vix"]["n_cells"] == 2
+    assert reg["fundamentals"]["partition_total_n"] == 4
+    assert reg["fundamentals"]["buckets"]["fundamental_enriched"]["n_cells"] == 2
+    assert reg["fundamentals"]["buckets"]["technical_only"]["n_cells"] == 2
+
+    # Report renders all new Sections 10-13
+    md_text = both_md.read_text(encoding="utf-8")
+    for sec in (
+        "## 10. Multi-Horizon Scorecard (5d Short vs 20d Medium)",
+        "## 11. Verdict Policy Sensitivity (Baseline vs Calibrated Quorum Gating)",
+        "## 12. Regime-Stratified Breakdown & Conviction Threshold Frontier",
+        "## 13. Transaction-Cost Stress Sensitivity",
+    ):
+        assert sec in md_text
+
+    # 3) Cross-wave comparison CLI works cleanly across runs
+    base_json.write_text(json.dumps(res_base, allow_nan=False), encoding="utf-8")
+    cmp_md = tmp_path / "cross_wave.md"
+    cmp_json = tmp_path / "cross_wave.json"
+    rc_cmp = bs.main([
+        "--compare-runs", str(base_json), str(both_json),
+        "--compare-labels", "Wave 0 Baseline", "Wave 1 Enriched",
+        "--compare-cohort", "unblinded_full_desk",
+        "--report-md", str(cmp_md),
+        "--output-json", str(cmp_json),
+    ])
+    assert rc_cmp == 0
+    assert cmp_md.exists() and cmp_json.exists()
+    cmp_text = cmp_md.read_text(encoding="utf-8")
+    assert "Wave 0 Baseline" in cmp_text
+    assert "Wave 1 Enriched" in cmp_text
+    assert "20-Trading-Day Medium-Horizon Comparison" in cmp_text
+
+

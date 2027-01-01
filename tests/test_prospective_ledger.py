@@ -1258,3 +1258,192 @@ def test_full_desk_all_unparsed_and_multiweek_effective_n_no_pooling(
     assert desk_sc["unparsed_total"] == 1
     assert single_sc["effective_n"] == pytest.approx(2.0 / 1.1 + 2.0 / 1.1, abs=0.02)
 
+
+# ── 6. Multi-Horizon (5d + 20d) Prospective Settlement & Integrity ──
+
+def test_multi_horizon_5d_and_20d_settlement_integrity_and_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify settling 5d first while 20d stays pending, then settling 20d medium horizon
+    against house_horizons.medium.stance without mutating ledger.jsonl, plus tamper/premature guards."""
+    _patch_pit(monkeypatch)
+    ledger_dir = tmp_path / "ledger"
+
+    # Invalid horizon_days rejected cleanly
+    with pytest.raises(ValueError, match="horizon_days"):
+        pl.freeze_week(as_of_date="2026-11-20", tickers=["NVDA"], horizon_days=0, ledger_dir=ledger_dir)
+
+    frozen = pl.freeze_week(
+        as_of_date="2026-11-20",
+        tickers=["NVDA", "0700.HK"],
+        horizon_days=5,
+        ledger_dir=ledger_dir,
+    )
+
+    def _spec_with_med(ticker: str, sig5: str, conv5: int, med_stance: str, med_conv: int) -> str:
+        payload = {
+            "signal": sig5,
+            "conviction": conv5,
+            "probability_up": 0.72 if sig5 == "BULLISH" else 0.28,
+            "expected_move_pct": 2.5 if sig5 == "BULLISH" else -2.5,
+            "horizon_days": 5,
+            "horizons": {
+                "short": {"window": "5 trading days", "stance": "BUY" if sig5 == "BULLISH" else "AVOID", "conviction": conv5, "why": "5d setup"},
+                "medium": {"window": "20 trading days", "stance": med_stance, "conviction": med_conv, "why": "20d trend"},
+            },
+        }
+        return f"Signal: {sig5}\n```json\n{json.dumps(payload)}\n```"
+
+    pl.record_predictions(
+        {
+            "as_of_date": "2026-11-20",
+            "inputs_sha256": frozen["inputs_sha256"],
+            "model_id": "gemini-helium-medium",
+            "predictions": [
+                {
+                    "ticker": "NVDA",
+                    # 5d BUY, 20d AVOID (deliberately different from 5d to prove distinct grading!)
+                    "full_desk": {
+                        a.name: _spec_with_med("NVDA", "BULLISH", 4, "AVOID", 4)
+                        for a in BUILTIN_AGENTS
+                    },
+                    "single_llm": {
+                        "raw_response": _make_single_llm_response("NVDA", "BULLISH", 4, 0.70, 2.0)
+                    },
+                },
+                {
+                    "ticker": "0700.HK",
+                    # 5d SELL, 20d BUY
+                    "full_desk": {
+                        a.name: _spec_with_med("0700.HK", "BEARISH", 4, "BUY", 4)
+                        for a in BUILTIN_AGENTS
+                    },
+                },
+            ],
+        },
+        ledger_dir=ledger_dir,
+    )
+    ledger_bytes_before = (ledger_dir / "ledger.jsonl").read_bytes()
+
+    # Step A: At Day 6, 5d has matured while 20d is unfinished (returns None)
+    def _close_only_5d(ticker: str, as_of: str, trading_days: int = 5, execution: str = "next_open", use_hk_total_return_bench: bool = True) -> dict[str, Any] | None:
+        if trading_days == 5:
+            return {
+                "price_at": 100.0,
+                "price": 104.0 if ticker == "NVDA" else 96.0,
+                "change_pct": 4.0 if ticker == "NVDA" else -4.0,
+                "benchmark_ticker": "SPY" if ticker == "NVDA" else "2800.HK",
+                "benchmark_return_pct": 1.0 if ticker == "NVDA" else -0.5,
+                "excess_return_pct": 3.0 if ticker == "NVDA" else -3.5,
+                "realized_vol_pct": 3.0,
+                "resolution_status": "resolved",
+                "entry_date": "2026-11-23",
+                "settled_on": "2026-11-30",
+            }
+        return None
+
+    monkeypatch.setattr(pl, "close_at_horizon", _close_only_5d)
+    s_both_early = pl.settle(ledger_dir=ledger_dir, horizons=(5, 20))
+    assert s_both_early["newly_settled"] == 3  # 3 predictions settled at 5d
+    assert s_both_early["still_pending"] == 3  # all 3 remain pending at 20d
+    assert s_both_early["by_horizon"]["5d"]["newly_settled"] == 3
+    assert s_both_early["by_horizon"]["20d"]["still_pending"] == 3
+    assert pl.verify_integrity(ledger_dir=ledger_dir)["ok"] is True
+
+    # Step B: Premature 20d window (< 20 calendar days) MUST be rejected / kept pending!
+    def _close_premature_20d(ticker: str, as_of: str, trading_days: int = 5, execution: str = "next_open", use_hk_total_return_bench: bool = True) -> dict[str, Any] | None:
+        if trading_days == 20:
+            return {
+                "price_at": 100.0,
+                "price": 92.0,
+                "change_pct": -8.0,
+                "benchmark_ticker": "SPY",
+                "benchmark_return_pct": 1.0,
+                "excess_return_pct": -9.0,
+                "realized_vol_pct": 5.0,
+                "resolution_status": "resolved",
+                "entry_date": "2026-11-23",
+                "settled_on": "2026-12-03",  # only 10 calendar days < 20!
+            }
+        return _close_only_5d(ticker, as_of, trading_days, execution, use_hk_total_return_bench)
+
+    monkeypatch.setattr(pl, "close_at_horizon", _close_premature_20d)
+    s_premature = pl.settle(ledger_dir=ledger_dir, horizon_days=20)
+    assert s_premature["newly_settled"] == 0
+    assert s_premature["still_pending"] == 3
+
+    # Step C: Matured 20d horizon via CLI `settle --horizon-days 20`
+    def _close_matured_both(ticker: str, as_of: str, trading_days: int = 5, execution: str = "next_open", use_hk_total_return_bench: bool = True) -> dict[str, Any] | None:
+        if trading_days == 20:
+            # NVDA drops -6.0% (20d AVOID -> HIT!), 0700.HK rises +8.0% (20d BUY -> HIT!)
+            return {
+                "price_at": 100.0,
+                "price": 94.0 if ticker == "NVDA" else 108.0,
+                "change_pct": -6.0 if ticker == "NVDA" else 8.0,
+                "benchmark_ticker": "SPY" if ticker == "NVDA" else "2800.HK",
+                "benchmark_return_pct": 1.0 if ticker == "NVDA" else 2.0,
+                "excess_return_pct": -7.0 if ticker == "NVDA" else 6.0,
+                "realized_vol_pct": 5.0,
+                "resolution_status": "resolved",
+                "entry_date": "2026-11-23",
+                "settled_on": "2026-12-21",  # 28 calendar days >= 20
+            }
+        return _close_only_5d(ticker, as_of, trading_days, execution, use_hk_total_return_bench)
+
+    monkeypatch.setattr(pl, "close_at_horizon", _close_matured_both)
+    assert pl.main(["settle", "--ledger-dir", str(ledger_dir), "--horizon-days", "20", "--json"]) == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["newly_settled"] == 3
+    assert cli_out["total_settled"] == 6
+    assert cli_out["still_pending"] == 0
+
+    # ledger.jsonl MUST remain byte-identical!
+    assert (ledger_dir / "ledger.jsonl").read_bytes() == ledger_bytes_before
+    assert pl.verify_integrity(ledger_dir=ledger_dir)["ok"] is True
+
+    # Idempotency on --horizons 5,20 writes 0 rows
+    st_bytes = (ledger_dir / "settlements.jsonl").read_bytes()
+    assert pl.main(["settle", "--ledger-dir", str(ledger_dir), "--horizons", "5,20", "--json"]) == 0
+    again = json.loads(capsys.readouterr().out)
+    assert again["newly_settled"] == 0
+    assert (ledger_dir / "settlements.jsonl").read_bytes() == st_bytes
+
+    # Inspect 20d settlement rows: NVDA desk graded AVOID -> HIT, 0700.HK desk graded BUY -> HIT,
+    # NVDA single-llm had no medium horizon -> predicted_direction=None, correct=None
+    st_rows = [json.loads(line) for line in (ledger_dir / "settlements.jsonl").read_text(encoding="utf-8").splitlines()]
+    st_20 = {r["prediction_entry_id"]: r for r in st_rows if r["horizon_days"] == 20}
+    assert st_20["2026-11-20__NVDA__full-desk__gemini-helium-medium"]["predicted_direction"] == "AVOID"
+    assert st_20["2026-11-20__NVDA__full-desk__gemini-helium-medium"]["correct"] is True
+    assert st_20["2026-11-20__0700.HK__full-desk__gemini-helium-medium"]["predicted_direction"] == "BUY"
+    assert st_20["2026-11-20__0700.HK__full-desk__gemini-helium-medium"]["correct"] is True
+    assert st_20["2026-11-20__NVDA__single-llm__gemini-helium-medium"]["predicted_direction"] is None
+    assert st_20["2026-11-20__NVDA__single-llm__gemini-helium-medium"]["correct"] is None
+
+    # Report preserves 5d primary scorecard intact AND renders 20d multi-horizon scorecard
+    rep = pl.generate_report(ledger_dir=ledger_dir)
+    assert rep["integrity_ok"] is True
+    assert rep["settled"] == 3  # primary 5d settled count
+    assert "5d" in rep["by_horizon"] and "20d" in rep["by_horizon"]
+    assert rep["by_horizon"]["20d"]["cohorts"]["gemini-helium-medium::full-desk"]["directional_hit_rate"] == 1.0
+    md = (ledger_dir / "PROSPECTIVE_REPORT.md").read_text(encoding="utf-8")
+    assert "## Multi-Horizon Prospective Scorecard" in md
+    assert "20-Trading-Day Horizon" in md
+
+    # Tampering with 20d predicted_direction (even if re-hashed!) is caught by verify_integrity!
+    tampered_rows = list(st_rows)
+    row_20_idx = next(i for i, r in enumerate(tampered_rows) if r["horizon_days"] == 20 and r["ticker"] == "NVDA" and r["mode"] == "full-desk")
+    bad = dict(tampered_rows[row_20_idx])
+    bad["predicted_direction"] = "BUY"
+    bad["correct"] = False
+    bad_body = {k: v for k, v in bad.items() if k != "entry_sha256"}
+    bad["entry_sha256"] = pl.sha256_canonical(bad_body)
+    tampered_rows[row_20_idx] = bad
+    (ledger_dir / "settlements.jsonl").write_text(
+        "".join(pl.canonical_json_str(r) + "\n" for r in tampered_rows),
+        encoding="utf-8",
+    )
+    ver_bad = pl.verify_integrity(ledger_dir=ledger_dir)
+    assert ver_bad["ok"] is False
+    assert any("horizon_days=20" in e for e in ver_bad["errors"])
+
+
