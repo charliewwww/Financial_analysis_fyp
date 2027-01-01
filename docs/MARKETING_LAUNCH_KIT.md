@@ -342,3 +342,48 @@ I'm a Hong Kong software & AI engineer (~1.5 years experience) interested in [Te
 Best,
 Charlie Wong
 ```
+
+---
+
+## 5. GitHub Repository Launch Checklist
+
+### 5.1. Exact GitHub "About" Description (`151 / 160` characters)
+
+Paste directly into **GitHub Repo → About (gear icon) → Description**:
+
+```text
+Verified US & HKEX multi-agent equity research, risk-overlay & zero-lookahead LLM eval platform. 60 stocks, 5Y, 0 real hallucinations, $0 local Ollama.
+```
+
+- **Website field:** Set to your live public `/showcase` URL (e.g., `https://<your-domain>/showcase`) so first-time visitors can inspect the audited 60-stock proof in 1 click without logging in.
+
+### 5.2. 12 Curated GitHub Topics
+
+Paste into **GitHub Repo → About → Topics** (exact lowercase hyphenated tags):
+
+```text
+multi-agent, llm-evaluation, equity-research, hkex, hong-kong, quantitative-finance, rag, langgraph, ollama, fastapi, nextjs, fintech
+```
+
+### 5.3. Profile Pinning & First-Impression Strategy
+
+1. **Pin to Slot #1** on your GitHub profile (`github.com/charliewwww`) — pair with a crisp profile bio (`Software & AI Engineer in Hong Kong · Building verified financial AI & zero-lookahead LLM eval systems`).
+2. **Verify `README.md` 15-second scan** on desktop (`1440px`) and mobile: updated `9,978 Tests` badge, 5-year track record table with honest `p=0.16` caveats, 3 empirical findings, Mermaid diagram, and 60-second `seed_demo.py` Quickstart all render cleanly with zero broken links.
+3. **Link key artifacts directly from Releases / Discussions:** Cut an annotated release tag (e.g., `v2.0.0-audited-60stock-5y`) linking directly to [`evals/grand_60_ticker_5year_master_report.md`](../evals/grand_60_ticker_5year_master_report.md), [`docs/B2B_CAPABILITY_BRIEF.md`](B2B_CAPABILITY_BRIEF.md), and [`docs/DEMO_WALKTHROUGH_SCRIPT.md`](DEMO_WALKTHROUGH_SCRIPT.md).
+
+### 5.4. Uploading the `1280×640` GitHub Social Preview Image
+
+Once the Wave M2 browser-capture script generates `` `docs/screenshots/github-social-preview.png` `` (`1280×640` px, `< 1 MB` PNG):
+
+1. Open **GitHub Repository → Settings → General → Social preview → Edit → Upload an image...**.
+2. Select `` `docs/screenshots/github-social-preview.png` `` and verify safe margins (keep key text centered inside the inner `1120×560` safe frame so X/LinkedIn/Slack link-unfurl crops never clip KPIs).
+3. Verify the live unfurl immediately after saving using **LinkedIn Post Inspector**, **X Card Validator**, and a private Slack/WhatsApp paste of the repo URL (and separately test `/showcase` for `opengraph-image.tsx` / `twitter-image.tsx`).
+
+### 5.5. Launch Sequence (48–72 Hour Cadence)
+
+- **T-0 (Pre-flight):** Confirm 6/6 GitHub Actions CI green, run `python scripts/seed_demo.py` cleanly on a fresh DB, record the 90-second video using [`docs/DEMO_WALKTHROUGH_SCRIPT.md`](DEMO_WALKTHROUGH_SCRIPT.md).
+- **Day 1 Morning (`08:30 HKT`):** Publish **LinkedIn Post A** (Technical Deep-Dive + Retina 5-Year Proof PNG Card) and **X 7-Post Thread**; link GitHub in first comment / Post `7/7`.
+- **Day 1 Evening (`21:00 HKT` / `09:00 ET`):** Submit **Show HN** + **`r/LocalLLaMA`**; stay online for 2 hours to answer technical questions honestly with exact JSON/report links.
+- **Day 2 (`08:30 HKT`):** Publish **LinkedIn Post C** (Bilingual HK "上班族" 5-Minute Demo + 90s Loom clip) and **`r/algotrading`** (methodology-first post).
+- **Day 3 (`09:00 HKT`):** Publish **LinkedIn Post B** (HK FinTech / B2B Validator + Air-Gap Proof linking [`docs/B2B_CAPABILITY_BRIEF.md`](B2B_CAPABILITY_BRIEF.md)) and send 5–10 targeted **Cold Outreach** messages (Templates 1–3).
+

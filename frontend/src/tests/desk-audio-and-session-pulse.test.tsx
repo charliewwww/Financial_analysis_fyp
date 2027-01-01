@@ -1154,6 +1154,7 @@ describe("Cycle 98 Track 98A — computeDualMarketDeskSchedule & Interactive Des
       expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
       expect(trigger).toHaveAttribute("aria-controls");
       expect(trigger.className).toContain("max-w-[136px]");
+      expect(trigger.className).toContain("xl:max-w-[184px]");
       expect(trigger.className).toContain("2xl:max-w-[215px]");
       expect(
         screen.queryByTestId("session-clock-popover"),

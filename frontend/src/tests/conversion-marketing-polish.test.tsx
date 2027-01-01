@@ -368,6 +368,16 @@ describe("AppChrome guest-accessible /showcase route & footer utility link", () 
       within(quickLinks).getByRole("link", { name: "Settings" }),
     ).toHaveAttribute("href", "/settings");
 
+    // Primary navbar allocates xl:max-w-[88rem] width budget with flex-1 nav slot
+    // so the market countdown pill never collides with right-hand controls at 1440×900
+    const primaryNav = screen.getByRole("navigation", {
+      name: "Primary navigation",
+    });
+    expect(primaryNav).toHaveClass("max-w-7xl", "xl:max-w-[88rem]");
+    const appNavSlot = screen.getByTestId("mock-app-nav").parentElement;
+    expect(appNavSlot).toHaveClass("min-w-0", "flex-1");
+    expect(appNavSlot?.className).not.toContain("overflow-hidden");
+
     assertDomEditorialCraftClean(container);
   });
 });

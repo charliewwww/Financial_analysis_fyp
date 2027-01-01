@@ -75,7 +75,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
       <header className="sticky top-0 z-40 border-b border-[var(--al-outline)] bg-white dark:bg-[#0f172a] print:hidden">
         <nav
           aria-label="Primary navigation"
-          className="mx-auto flex w-full max-w-7xl items-center gap-1.5 px-3 py-2.5 sm:gap-2.5 sm:px-4 sm:py-3"
+          className="mx-auto flex w-full max-w-7xl xl:max-w-[88rem] items-center gap-1.5 px-3 py-2.5 sm:gap-2 sm:px-4 sm:py-3"
         >
           <Link
             href="/"
@@ -88,7 +88,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
             </span>
           </Link>
 
-          <div className="hidden md:flex min-w-0 items-center gap-0.5">
+          <div className="hidden md:flex min-w-0 flex-1 items-center gap-0.5">
             <AppNav />
           </div>
 

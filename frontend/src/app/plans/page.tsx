@@ -7,6 +7,7 @@ import {
   ArrowRight,
   BellRing,
   Briefcase,
+  Building2,
   CalendarClock,
   Check,
   ClipboardCheck,
@@ -29,7 +30,8 @@ import {
   X,
 } from "lucide-react";
 
-import { fetchPerformance } from "@/lib/api";
+import * as api from "@/lib/api";
+import type { BacktestProofResponse } from "@/lib/api";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
@@ -80,6 +82,100 @@ const VERIFIED_EVAL_BASELINE = {
   compression: "3 hrs → 60s",
   compressionSub: "4 desks + Trade Plan + Audit Proof",
 } as const;
+
+/**
+ * Audited 60-stock, 5-year (2022–2026) fallback snapshot sourced directly from
+ * `evals/backtest_results/grand_60_ticker_5year_master_results.json`. Used while
+ * live `/performance/backtest-proof` telemetry is loading or offline.
+ */
+const AUDITED_60_STOCK_PROOF_FALLBACK: BacktestProofResponse = {
+  available: true,
+  source_file: "grand_60_ticker_5year_master_results.json",
+  model_id: "gemini-helium-medium",
+  universe_stocks: 60,
+  years_covered: 5,
+  total_evaluations: 1538,
+  judgement_completion_pct: 100.0,
+  validator_real_hallucinations: 0,
+  overlay_20d: {
+    hit_rate: 0.5217,
+    net_excess_1x_pct: 0.71,
+    net_excess_2x_pct: 0.4543,
+    lo_sharpe: 0.97,
+    ls_return_pct: 33.2447,
+    ls_sharpe: 0.712,
+    loto_passes: true,
+    blinding_verdict: "NO_MEMORIZATION_ADVANTAGE_DETECTED",
+    blinding_unblinded_hit: 0.5,
+    blinding_blinded_hit: 0.5192,
+  },
+  pre_registered_20d: {
+    n: 440,
+    hit_rate: 0.5315,
+    net_excess_1x_pct: 1.3489,
+    ls_return_pct: 26.4552,
+    loto_passes: true,
+  },
+  short_5d_note:
+    "5d horizon is noise after frictions (overlay abstains on 94.9% of setups); 20d is the primary horizon.",
+  prospective_ledger: {
+    ok: true,
+    predictions_checked: 16,
+    settlements_checked: 0,
+    ledger_head_hash_short: "52d4a4b7156e",
+  },
+  caveats: [
+    "Backtest (2022–2026) is not statistically significant at p < 0.05 (20d net excess L1 p=0.16); research proof only.",
+  ],
+};
+
+const AUDITED_CI_TEST_TOTAL = "9,978";
+
+interface ChatGptComparisonRow {
+  id: string;
+  dimension: string;
+  genericChatGpt: string;
+  marketPulse: string;
+}
+
+const CHATGPT_COMPARISON_ROWS: readonly ChatGptComparisonRow[] = [
+  {
+    id: "hallucinated-numbers",
+    dimension: "Hallucinated Numbers",
+    genericChatGpt: "Unverified prose & drifting financial figures",
+    marketPulse: "0 real hallucinations (38,387 verified claims)",
+  },
+  {
+    id: "pit-blinding",
+    dimension: "Point-in-Time Blinding",
+    genericChatGpt: "Lookahead bias & training-set memorization",
+    marketPulse: "0 memorization bias (p=1.0 across 264 pairs)",
+  },
+  {
+    id: "hkex-dual-market",
+    dimension: "HKEX Rule 501 + Dual-Market",
+    genericChatGpt: "Generic US-centric text & odd-lot guesses",
+    marketPulse: "Official Rule 501 ticks, board lots & US+HKEX",
+  },
+  {
+    id: "on-prem-ollama",
+    dimension: "On-Prem Zero-Egress Ollama",
+    genericChatGpt: "Cloud-only prompts sent to external servers",
+    marketPulse: "Air-gapped Ollama ($0.00/board) or private VPC",
+  },
+];
+
+function getBacktestProofFetcher():
+  | (() => Promise<BacktestProofResponse>)
+  | null {
+  try {
+    if (!("fetchBacktestProof" in api)) return null;
+    const fn = api.fetchBacktestProof;
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
 
 interface ComparisonRow {
   capability: string;
@@ -1173,6 +1269,7 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
     `**Snapshot:** ${input.snapshotDate} · **Currency:** ${input.currency} · **Billing:** ${cadenceLabel}`,
     "",
     "## Verified Proof & Live Track Record",
+    `- **Audited 60-Stock, 5-Year Track Record (2022–2026 · 1,538 Real Evals):** Alpha-Risk-Overlay v2 positive in 5/5 calendar years (+33.24% 20d L/S, +0.71% 1x NetEx, 0 blinding bias p=1.0, 0 real hallucinations across 38,387 claims, ${AUDITED_CI_TEST_TOTAL} CI tests). Research proof only — pooled 20d net excess is p=0.16 (not statistically significant at p < 0.05); not SFC Type 4 regulated investment advice.`,
     `- **Zero-Lookahead 32-Cell US+HKEX Eval:** ${VERIFIED_EVAL_BASELINE.directionalHitPct} directional hit rate (p = 0.0139) · ${VERIFIED_EVAL_BASELINE.lookaheadLeaks} lookahead leaks`,
     `- **Filing Provenance & Compression:** ${VERIFIED_EVAL_BASELINE.citationGroundingPct} PageIndex SEC/HKEX citation grounding · ${VERIFIED_EVAL_BASELINE.compression} research compression`,
     "- **6/6 Complete US + HKEX Flagship `$0.00` Live Proof Record:** `MSFT 92% · LLY 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88% · 1299.HK 82%` — **37/37 (100%) verified claims · 89.0% mean audited evidence · 6/6 coherent Stage-2 Dossiers at `$0.00` marginal API cost**",
@@ -1488,10 +1585,53 @@ export default function PlansPage() {
 
   const perfQuery = useQuery({
     queryKey: ["plans", "performance", "5d"],
-    queryFn: () => fetchPerformance({ source: "all", horizon: "5" }),
+    queryFn: () => api.fetchPerformance({ source: "all", horizon: "5" }),
     retry: false,
     staleTime: 60_000,
   });
+
+  const hasBacktestProofFetcher = getBacktestProofFetcher() !== null;
+  const backtestProofQuery = useQuery<BacktestProofResponse | null>({
+    queryKey: ["performance-backtest-proof"],
+    queryFn: async () => {
+      const fn = getBacktestProofFetcher();
+      if (!fn) return null;
+      const res = await fn();
+      return res ?? null;
+    },
+    enabled: hasBacktestProofFetcher,
+    retry: false,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const liveAuditedProof = backtestProofQuery.data?.available
+    ? backtestProofQuery.data
+    : null;
+  const effectiveAuditedProof =
+    liveAuditedProof ?? AUDITED_60_STOCK_PROOF_FALLBACK;
+  const auditedProofSourceLabel = liveAuditedProof
+    ? "Live API verified"
+    : "Audited 60-stock snapshot";
+  const auditedOverlay = effectiveAuditedProof.overlay_20d;
+  const auditedLsPct =
+    typeof auditedOverlay?.ls_return_pct === "number" &&
+    Number.isFinite(auditedOverlay.ls_return_pct)
+      ? `${auditedOverlay.ls_return_pct >= 0 ? "+" : ""}${auditedOverlay.ls_return_pct.toFixed(2)}%`
+      : "+33.24%";
+  const auditedNetEx1xPct =
+    typeof auditedOverlay?.net_excess_1x_pct === "number" &&
+    Number.isFinite(auditedOverlay.net_excess_1x_pct)
+      ? `${auditedOverlay.net_excess_1x_pct >= 0 ? "+" : ""}${auditedOverlay.net_excess_1x_pct.toFixed(2)}%`
+      : "+0.71%";
+  const auditedHallucinations =
+    typeof effectiveAuditedProof.validator_real_hallucinations === "number" &&
+    Number.isFinite(effectiveAuditedProof.validator_real_hallucinations)
+      ? effectiveAuditedProof.validator_real_hallucinations
+      : 0;
+  const auditedLedgerHead =
+    effectiveAuditedProof.prospective_ledger?.ledger_head_hash_short ??
+    "52d4a4b7156e";
 
   // Close Pro Access Preview modal on Escape key.
   useEffect(() => {
@@ -1779,6 +1919,445 @@ export default function PlansPage() {
               </p>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Section 1B — Live Audited 60-Stock, 5-Year Track Record Anchor */}
+      <section
+        data-testid="plans-audited-60-stock-anchor"
+        aria-label="Audited 60-stock 5-year track record"
+        className="min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white p-5 shadow-2xs sm:p-6 dark:bg-[#161e2e]"
+      >
+        <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="al-eyebrow" style={{ color: "var(--al-gold)" }}>
+              AUDITED 60-STOCK · 5-YEAR TRACK RECORD (2022–2026)
+            </div>
+            <h2 className="font-heading text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
+              Audited across {effectiveAuditedProof.universe_stocks} US &amp; HKEX
+              stocks and {effectiveAuditedProof.years_covered} full market cycles
+            </h2>
+          </div>
+
+          <span
+            data-testid="plans-audited-proof-source-badge"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
+          >
+            <ShieldCheck
+              className="size-3.5 shrink-0 text-emerald-700 dark:text-emerald-300"
+              aria-hidden="true"
+            />
+            <span>{auditedProofSourceLabel}</span>
+          </span>
+        </div>
+
+        <div className="mt-4 grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+          <div
+            data-testid="audited-metric-years"
+            className="min-w-0 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-3 dark:bg-[#241d0c]"
+          >
+            <div className="text-[11px] font-semibold text-[#7c5a00] dark:text-[#f5d57a]">
+              Alpha-Risk-Overlay v2
+            </div>
+            <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+              5/5 Years
+            </div>
+            <div className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+              Positive 2022–2026 (sole arm)
+            </div>
+          </div>
+
+          <div
+            data-testid="audited-metric-ls"
+            className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-3 dark:bg-[#0f172a]"
+          >
+            <div className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+              20d Long / Short
+            </div>
+            <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-emerald-700 dark:text-emerald-300">
+              {auditedLsPct}
+            </div>
+            <div className="mt-0.5 text-[11px] leading-4 tabular-nums text-[var(--al-on-surface-muted)]">
+              1x {auditedNetEx1xPct} NetEx ·{" "}
+              {effectiveAuditedProof.total_evaluations.toLocaleString("en-US")}{" "}
+              evals
+            </div>
+          </div>
+
+          <div
+            data-testid="audited-metric-blinding"
+            className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-3 dark:bg-[#0f172a]"
+          >
+            <div className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+              Blinding Audit
+            </div>
+            <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+              0 Bias (p=1.0)
+            </div>
+            <div className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+              264 pairs · 0 memorization
+            </div>
+          </div>
+
+          <div
+            data-testid="audited-metric-hallucinations"
+            className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-3 dark:bg-[#0f172a]"
+          >
+            <div className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+              Numerical Validator
+            </div>
+            <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+              {auditedHallucinations} Hallucinations
+            </div>
+            <div className="mt-0.5 text-[11px] leading-4 tabular-nums text-[var(--al-on-surface-muted)]">
+              38,387 verified claims
+            </div>
+          </div>
+
+          <div
+            data-testid="audited-metric-ci"
+            className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-3 sm:col-span-2 lg:col-span-1 dark:bg-[#0f172a]"
+          >
+            <div className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+              CI &amp; Ledger Proof
+            </div>
+            <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+              {AUDITED_CI_TEST_TOTAL} CI Tests
+            </div>
+            <div className="mt-0.5 truncate font-mono text-[11px] leading-4 tabular-nums text-[var(--al-on-surface-muted)]">
+              SHA-256 #{auditedLedgerHead}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4 flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-[var(--al-outline)] pt-3.5">
+          <p className="min-w-0 flex-1 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+            Research proof only — pooled 20d net excess is p=0.16 (not
+            statistically significant at p &lt; 0.05) and 5d signals lose after
+            frictions.
+          </p>
+
+          <div className="al-print-hide flex shrink-0 flex-wrap items-center gap-2 print:hidden">
+            <Link
+              href="/showcase"
+              data-testid="plans-showcase-link"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[var(--al-gold-container)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+            >
+              <span>Explore interactive 60-stock showcase →</span>
+            </Link>
+
+            <Link
+              href="/performance"
+              data-testid="plans-live-audit-link"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
+            >
+              <span>Inspect live audit →</span>
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 1C — Sharp 3-Path B2C + B2B Commercial Deployment Positioning */}
+      <section
+        data-testid="plans-deployment-paths"
+        aria-label="Commercial deployment paths"
+        className="min-w-0 max-w-full space-y-4"
+      >
+        <div className="flex min-w-0 flex-wrap items-end justify-between gap-2">
+          <div className="min-w-0">
+            <div className="al-eyebrow">DEPLOYMENT &amp; PACKAGING</div>
+            <h2 className="mt-1 font-heading text-xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
+              Three clear paths — local, daily brief, or on-prem pilot
+            </h2>
+          </div>
+          <span className="text-xs text-[var(--al-on-surface-muted)]">
+            Strictly research &amp; risk-workflow software · zero vendor lock-in
+          </span>
+        </div>
+
+        <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
+          {/* Path 1: Self-Hosted / Local */}
+          <article
+            data-testid="deployment-path-local"
+            className="flex min-w-0 flex-col justify-between rounded-2xl border border-[var(--al-outline)] bg-white p-5 shadow-2xs dark:bg-[#161e2e]"
+          >
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] dark:bg-[#0f172a]">
+                  <Cpu className="size-4" aria-hidden="true" />
+                </span>
+                <span className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]">
+                  MIT Self-Hosted
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <h3 className="font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+                  Self-Hosted / Local
+                </h3>
+                <p className="font-mono text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
+                  $0 software + $0.00/board on Ollama
+                </p>
+                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                  Air-gapped local execution on Ollama or BYO Gemini API key
+                  with the full 4-analyst research desk and numerical validator.
+                </p>
+              </div>
+
+              <ul className="space-y-2 border-t border-[var(--al-outline)] pt-3 text-xs leading-5 text-[var(--al-on-surface)]">
+                <li className="flex items-start gap-2">
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0 text-emerald-700 dark:text-emerald-300"
+                    aria-hidden="true"
+                  />
+                  <span>Air-gapped Ollama ($0.00/board) or BYO Gemini key</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0 text-emerald-700 dark:text-emerald-300"
+                    aria-hidden="true"
+                  />
+                  <span>Full 4-analyst research desk &amp; numerical validator</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0 text-emerald-700 dark:text-emerald-300"
+                    aria-hidden="true"
+                  />
+                  <span>Local workspace export · zero cloud lock-in</span>
+                </li>
+              </ul>
+            </div>
+
+            <div className="mt-4 border-t border-[var(--al-outline)] pt-3">
+              <Link
+                href="/tickers"
+                className="inline-flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-2 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
+              >
+                <span>Start Local Desk</span>
+                <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
+              </Link>
+            </div>
+          </article>
+
+          {/* Path 2: Busy Investor Research Desk */}
+          <article
+            data-testid="deployment-path-busy-investor"
+            className="relative flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border border-[var(--al-gold)] bg-white p-5 shadow-sm dark:bg-[#161e2e]"
+          >
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+              style={{
+                background:
+                  "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+              }}
+            />
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
+                  <Briefcase className="size-4" aria-hidden="true" />
+                </span>
+                <span className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
+                  &quot;上班族&quot; US &amp; HKEX Brief
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <h3 className="font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+                  Busy Investor Research Desk
+                </h3>
+                <p
+                  data-testid="deployment-path-busy-price"
+                  className="font-mono text-xs font-bold tabular-nums"
+                  style={{ color: "var(--al-gold)" }}
+                >
+                  {formatMoney(activeProMonthly, currency)}/mo ·{" "}
+                  {billing === "annual" ? "billed annually" : "billed monthly"}
+                </p>
+                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                  5-minute daily verified briefs for US &amp; HKEX investors —
+                  strictly a research tool, not regulated investment advice.
+                </p>
+              </div>
+
+              <ul className="space-y-2 border-t border-[var(--al-outline)] pt-3 text-xs leading-5 text-[var(--al-on-surface)]">
+                <li className="flex items-start gap-2">
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>5-minute daily verified US &amp; HKEX commute briefs</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>HKEX Rule 501 tick precision &amp; board-lot sizing</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Calibrated conviction &amp; risk-overlay gates (research only)</span>
+                </li>
+              </ul>
+            </div>
+
+            <div className="mt-4 border-t border-[var(--al-outline)] pt-3">
+              <Link
+                href="/"
+                className="inline-flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[var(--al-gold-container)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                <span>Open Daily Brief</span>
+                <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
+              </Link>
+            </div>
+          </article>
+
+          {/* Path 3: On-Prem Enterprise & HK Family-Office Pilot */}
+          <article
+            data-testid="deployment-path-enterprise"
+            className="flex min-w-0 flex-col justify-between rounded-2xl border border-[var(--al-outline)] bg-white p-5 shadow-2xs dark:bg-[#161e2e]"
+          >
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] dark:bg-[#0f172a]">
+                  <Building2 className="size-4" aria-hidden="true" />
+                </span>
+                <span className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]">
+                  B2B · 2–4 Week Pilot
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <h3 className="font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+                  On-Prem Enterprise &amp; HK Family-Office Pilot
+                </h3>
+                <p className="font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]">
+                  2–4 week scoped architecture engagement
+                </p>
+                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                  Air-gapped Ollama or private cloud deployment tailored to
+                  internal filings, proprietary memos, and audit compliance.
+                </p>
+              </div>
+
+              <ul className="space-y-2 border-t border-[var(--al-outline)] pt-3 text-xs leading-5 text-[var(--al-on-surface)]">
+                <li className="flex items-start gap-2">
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+                    aria-hidden="true"
+                  />
+                  <span>Air-gapped Ollama or private cloud deployment</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+                    aria-hidden="true"
+                  />
+                  <span>Custom internal document &amp; filing RAG</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+                    aria-hidden="true"
+                  />
+                  <span>SHA-256 tamper-evident audit ledger &amp; scoped pilot</span>
+                </li>
+              </ul>
+            </div>
+
+            <div className="mt-4 border-t border-[var(--al-outline)] pt-3">
+              <Link
+                href="/showcase"
+                className="inline-flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-2 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
+              >
+                <span>Review Enterprise Proof</span>
+                <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
+              </Link>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      {/* Section 1D — Why Not Generic ChatGPT? 4-Row Focused Comparison Strip */}
+      <section
+        data-testid="plans-vs-chatgpt-strip"
+        aria-label="Why not generic ChatGPT comparison"
+        className="min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white p-5 shadow-2xs sm:p-6 dark:bg-[#161e2e]"
+      >
+        <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
+          <div className="min-w-0">
+            <div className="al-eyebrow">BUILT FOR FINANCIAL RIGOR</div>
+            <h2 className="mt-1 font-heading text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
+              Why Not Generic ChatGPT?
+            </h2>
+          </div>
+          <span className="text-xs text-[var(--al-on-surface-muted)]">
+            4 architectural invariants audited in CI
+          </span>
+        </div>
+
+        <div className="mt-4 overflow-x-auto rounded-xl border border-[var(--al-outline)]">
+          <table
+            data-testid="plans-vs-chatgpt-table"
+            className="w-full min-w-[560px] border-collapse text-left text-xs"
+          >
+            <thead>
+              <tr className="border-b border-[var(--al-outline)] bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]">
+                <th scope="col" className="w-[28%] px-3.5 py-2.5">
+                  Engineering Dimension
+                </th>
+                <th scope="col" className="w-[34%] px-3.5 py-2.5">
+                  Generic ChatGPT
+                </th>
+                <th
+                  scope="col"
+                  className="w-[38%] border-l border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2.5 text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                >
+                  MarketPulse Research Desk
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--al-outline)]">
+              {CHATGPT_COMPARISON_ROWS.map((row) => (
+                <tr
+                  key={row.id}
+                  data-testid={`vs-chatgpt-row-${row.id}`}
+                  className="bg-white dark:bg-[#161e2e]"
+                >
+                  <th
+                    scope="row"
+                    className="px-3.5 py-3 font-semibold text-[var(--al-on-surface)]"
+                  >
+                    {row.dimension}
+                  </th>
+                  <td className="px-3.5 py-3 text-[var(--al-on-surface-muted)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Minus className="size-3 shrink-0" aria-hidden="true" />
+                      <span>{row.genericChatGpt}</span>
+                    </span>
+                  </td>
+                  <td className="border-l border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-3 font-semibold tabular-nums text-[var(--al-on-surface)] dark:bg-[#241d0c]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Check
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>{row.marketPulse}</span>
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </section>
 
@@ -9125,6 +9704,41 @@ export default function PlansPage() {
             you keep final sizing and risk control — never investment advice.
           </p>
         </div>
+      </section>
+
+      {/* Section 5B — Honest SFC Type 4 Research & Statistical Caveat Notice */}
+      <section
+        data-testid="plans-sfc-disclaimer"
+        aria-label="SFC Type 4 regulatory and statistical disclaimer"
+        className="min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-slate-50 p-5 text-xs leading-5 text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
+      >
+        <div className="flex items-center gap-2">
+          <ShieldAlert
+            className="size-4 shrink-0"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden="true"
+          />
+          <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--al-on-surface)]">
+            Research Software Only — SFC Type 4 Regulatory &amp; Statistical Notice
+          </h3>
+        </div>
+        <p className="mt-2">
+          MarketPulse is an open-source research synthesis, quantitative
+          verification, and risk-workflow tool. Nothing on this page, inside the
+          workspace, or in historical evaluation reports constitutes regulated
+          investment advice under Hong Kong Securities and Futures Commission
+          (SFC Type 4 — Advising on Securities) or any other jurisdiction, nor a
+          personalized recommendation to buy, sell, or hold any security.
+        </p>
+        <p className="mt-1.5">
+          Honest statistical caveat: across 60 stocks and 5 years (2022–2026,
+          N=840), pooled 20d Alpha-Risk-Overlay v2 net excess return has p=0.16
+          (not statistically significant at p &lt; 0.05), 5d signals lose after
+          15/40 bps frictions, and the live SHA-256 prospective ledger holds 16
+          sealed calls (0/16 settled pending maturity). Past simulated backtests
+          never promise future returns or repeatable alpha. Always perform
+          independent due diligence and consult a licensed financial advisor.
+        </p>
       </section>
 
       {/* Honest Pro Access Preview Modal (zero fake credit card forms) */}

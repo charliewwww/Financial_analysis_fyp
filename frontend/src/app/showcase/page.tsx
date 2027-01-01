@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   FileCheck2,
+  Printer,
   ShieldAlert,
   ShieldCheck,
   TrendingUp,
@@ -175,10 +176,10 @@ export default function ShowcasePage() {
   return (
     <article
       data-testid="showcase-page"
-      className="mx-auto w-full min-w-0 max-w-5xl space-y-8 px-4 py-6 sm:space-y-10 sm:py-10"
+      className="mx-auto w-full min-w-0 max-w-6xl space-y-8 px-4 py-6 sm:space-y-10 sm:py-10 print:max-w-none print:space-y-4 print:px-0 print:py-0"
     >
       {/* Editorial Top Bar — crisp standalone when logged-out, unobtrusive inside AppChrome */}
-      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 border-b border-[var(--al-outline)] pb-4">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 border-b border-[var(--al-outline)] pb-4 print:pb-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <BrandMark size={24} aria-hidden />
           <span className="font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
@@ -189,48 +190,70 @@ export default function ShowcasePage() {
           </span>
         </div>
 
-        <nav
-          aria-label="Showcase quick navigation"
-          className="flex min-w-0 flex-wrap items-center gap-3 text-xs font-semibold"
-        >
-          <Link
-            href="/performance"
-            className="text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+        <div className="flex min-w-0 flex-wrap items-center gap-3 print:hidden">
+          <nav
+            aria-label="Showcase quick navigation"
+            className="flex min-w-0 flex-wrap items-center gap-3 text-xs font-semibold"
           >
-            Track Record
-          </Link>
-          <span aria-hidden="true" className="text-[var(--al-outline)]">
-            ·
-          </span>
-          <Link
-            href="/login"
-            className="text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+            <Link
+              href="/performance"
+              className="text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+            >
+              Track Record
+            </Link>
+            <span aria-hidden="true" className="text-[var(--al-outline)]">
+              ·
+            </span>
+            <Link
+              href="/plans"
+              data-testid="showcase-nav-plans"
+              className="text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+            >
+              Plans
+            </Link>
+            <span aria-hidden="true" className="text-[var(--al-outline)]">
+              ·
+            </span>
+            <Link
+              href="/login"
+              className="text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+            >
+              Sign in
+            </Link>
+          </nav>
+
+          <button
+            type="button"
+            data-testid="showcase-print-btn"
+            onClick={() => window.print()}
+            className="al-print-hide inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] print:hidden"
           >
-            Sign in
-          </Link>
-        </nav>
+            <Printer className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Print Brief</span>
+          </button>
+        </div>
       </div>
 
       {/* 1. Above-the-Fold Hero (<45 words) */}
       <section
         data-testid="showcase-hero"
-        className="min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-6 shadow-[var(--al-shadow-premium)] sm:p-9 dark:bg-[#161e2e]"
+        className="al-print-block min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-6 shadow-[var(--al-shadow-premium)] sm:p-9 dark:bg-[#161e2e] print:p-4 print:shadow-none"
       >
         <p className="al-eyebrow" style={{ color: "var(--al-gold)" }}>
           US &amp; HKEX Multi-Agent Research Desk
         </p>
 
-        <h1 className="mt-3 max-w-3xl font-heading text-3xl font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-4xl">
+        <h1 className="mt-3 max-w-3xl font-heading text-3xl font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-4xl print:mt-1.5 print:text-2xl">
           Four AI Specialists. One Audited Risk Overlay. Zero Hallucinated
           Numbers.
         </h1>
 
-        <p className="mt-3 max-w-2xl text-sm leading-6 text-[var(--al-on-surface-muted)] sm:text-base">
+        <p className="mt-3 max-w-2xl text-sm leading-6 text-[var(--al-on-surface-muted)] sm:text-base print:mt-1.5 print:text-xs">
           Point-in-time equity research audited across 60 liquid stocks and 5
           full market cycles.
         </p>
 
-        <div className="mt-6 flex min-w-0 max-w-full flex-wrap items-center gap-3">
+        <div className="mt-6 flex min-w-0 max-w-full flex-wrap items-center gap-3 print:hidden">
           <Link
             href="/"
             data-testid="showcase-cta-workspace"
@@ -255,7 +278,7 @@ export default function ShowcasePage() {
       <section
         data-testid="showcase-proof-strip-section"
         aria-label="Live Audited Proof Strip"
-        className="min-w-0 max-w-full space-y-2"
+        className="al-print-block min-w-0 max-w-full space-y-2"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
           <span className="al-eyebrow">Live Backtest &amp; Ledger Proof</span>
@@ -273,7 +296,7 @@ export default function ShowcasePage() {
       <section
         data-testid="showcase-cycle-table-section"
         aria-labelledby="cycle-proof-heading"
-        className="min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-5 shadow-[var(--al-shadow-premium)] sm:p-6 dark:bg-[#161e2e]"
+        className="al-print-block min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-5 shadow-[var(--al-shadow-premium)] sm:p-6 dark:bg-[#161e2e] print:p-4 print:shadow-none"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
@@ -305,7 +328,7 @@ export default function ShowcasePage() {
                 <th className="px-2.5 py-2.5 text-right tabular-nums">2026</th>
                 <th className="px-3 py-2.5 text-right tabular-nums">Pooled</th>
                 <th className="px-2.5 py-2.5 text-right tabular-nums">
-                  Sharpe
+                  L/S Sharpe
                 </th>
                 <th className="px-3.5 py-2.5 text-right">Blinding (264p)</th>
               </tr>
@@ -414,12 +437,12 @@ export default function ShowcasePage() {
           </h2>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-3 print:grid-cols-3 print:gap-3">
           {ARCHITECTURE_DECISIONS.map((card) => (
             <div
               key={card.id}
               data-testid={`showcase-decision-${card.id}`}
-              className="flex min-w-0 flex-col justify-between rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-5 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
+              className="al-print-block flex min-w-0 flex-col justify-between rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-5 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e] print:p-3.5 print:shadow-none"
             >
               <div>
                 <span className="inline-flex items-center rounded-md border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
@@ -453,10 +476,10 @@ export default function ShowcasePage() {
           </h2>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-4 md:grid-cols-2 print:grid-cols-2 print:gap-3">
           <div
             data-testid="showcase-audience-investors"
-            className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-6 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
+            className="al-print-block min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-6 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e] print:p-4 print:shadow-none"
           >
             <div className="flex items-center gap-2.5">
               <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
@@ -512,7 +535,7 @@ export default function ShowcasePage() {
 
           <div
             data-testid="showcase-audience-institutional"
-            className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-6 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
+            className="al-print-block min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-6 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e] print:p-4 print:shadow-none"
           >
             <div className="flex items-center gap-2.5">
               <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] dark:bg-[#0f172a]">
@@ -568,10 +591,11 @@ export default function ShowcasePage() {
         </div>
       </section>
 
-      {/* 6. Honest Research Footer (SFC Type 4 safe) */}
-      <footer
+      {/* 6. Honest Research Disclaimer (SFC Type 4 safe — section preserved in print PDF) */}
+      <section
+        aria-label="Research and compliance disclaimer"
         data-testid="showcase-honest-footer"
-        className="min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-slate-50 p-5 text-xs leading-5 text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
+        className="al-print-block min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-slate-50 p-5 text-xs leading-5 text-[var(--al-on-surface-muted)] dark:bg-[#0f172a] print:p-3.5"
       >
         <p className="font-semibold text-[var(--al-on-surface)]">
           Research &amp; Risk Intelligence Only — Not Regulated Investment
@@ -586,7 +610,7 @@ export default function ShowcasePage() {
           2022–2026 do not guarantee future results. Always conduct independent
           due diligence and consult a licensed advisor.
         </p>
-      </footer>
+      </section>
     </article>
   );
 }

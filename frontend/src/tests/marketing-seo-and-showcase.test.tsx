@@ -10,6 +10,7 @@ import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -355,11 +356,16 @@ describe("Public /showcase Product & Audited Proof Page", () => {
     expect(strip).toHaveTextContent("SHA-256 Verified");
   });
 
-  it("renders the 5-Year Cycle Proof Table (2022–2026) with exact audited metrics and Quorum blinding failure flag", () => {
+  it("renders the 5-Year Cycle Proof Table (2022–2026) with exact audited metrics, L/S Sharpe header, and Quorum blinding failure flag", () => {
     vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
       LIVE_60_STOCK_PROOF,
     );
     renderShowcase();
+
+    const table = screen.getByTestId("showcase-cycle-table");
+    expect(
+      within(table).getByRole("columnheader", { name: /^L\/S Sharpe$/i }),
+    ).toBeInTheDocument();
 
     const overlayRow = screen.getByTestId(
       "showcase-cycle-row-alpha-risk-overlay",
@@ -439,9 +445,37 @@ describe("Public /showcase Product & Audited Proof Page", () => {
     expect(institutionalCard).toHaveTextContent("9,978 automated CI tests");
 
     const footer = screen.getByTestId("showcase-honest-footer");
+    expect(footer.tagName).toBe("SECTION");
     expect(footer).toHaveTextContent("SFC Type 4");
     expect(footer).toHaveTextContent("p=0.16");
     expect(footer).toHaveTextContent("Not Regulated Investment Advice");
+  });
+
+  it("widens container to max-w-6xl, includes Plans nav link, and wires Print Brief button cleanly for 1-page PDF export", () => {
+    vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
+      LIVE_60_STOCK_PROOF,
+    );
+    const printSpy = vi
+      .spyOn(window, "print")
+      .mockImplementation(() => undefined);
+
+    renderShowcase();
+
+    const page = screen.getByTestId("showcase-page");
+    expect(page.className).toContain("max-w-6xl");
+    expect(page.className).toContain("print:max-w-none");
+
+    const plansLink = screen.getByTestId("showcase-nav-plans");
+    expect(plansLink).toHaveAttribute("href", "/plans");
+    expect(plansLink).toHaveTextContent("Plans");
+
+    const printBtn = screen.getByTestId("showcase-print-btn");
+    expect(printBtn).toHaveAttribute("type", "button");
+    expect(printBtn).toHaveTextContent("Print Brief");
+    expect(printBtn.className).toContain("print:hidden");
+
+    fireEvent.click(printBtn);
+    expect(printSpy).toHaveBeenCalledTimes(1);
   });
 });
 
