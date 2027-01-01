@@ -255,13 +255,46 @@ _PERCENT_OR_RATIO_SUBSTRINGS = (
 _BENCHMARK_TEXT_RE = re.compile(
     r"(?:(?<![A-Za-z0-9])\^(?:HSI|GSPC|IXIC|DJI)(?![A-Za-z0-9])"
     r"|(?<![A-Za-z0-9])2800\.HK(?![A-Za-z0-9])"
-    r"|(?<![A-Za-z0-9])(?:SPY|QQQ|HSI|HSCEI|HSTECH)(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])(?:SPY|HSI|HSCEI|HSTECH)(?![A-Za-z0-9])"
     r"|\bHang\s+Seng(?:\s+(?:Tech\s+)?Index)?\b"
-    r"|\bS&P\s*500\b"
+    r"|\bTracker\s+Fund\s+of\s+HK\b"
+    r"|\bS&P\s*500(?:\s+ETF)?\b"
     r"|恒生科技指數|恆生科技指數|恒生指數|恆生指數|恒指|恆指|國企指數|科指|標普500|納斯達克|納指)",
     re.IGNORECASE,
 )
-_CURRENCY_CODE_RE = re.compile(r"(?<![A-Za-z])(?:HKD|USD|CNY|RMB|EUR|GBP|JPY)(?![A-Za-z])")
+_SECTOR_ETF_TEXT_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])3067\.HK(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])(?:SOXX|SMH|IGV|QQQ|XLV|IBB|XLY|KWEB|FXI|XLF|XLE|XLI)(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
+_VOL_INDEX_TEXT_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])\^VIX(?![A-Za-z0-9])|(?<![A-Za-z0-9])VIXCLS(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
+_RATE_10Y_TEXT_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])\^TNX(?![A-Za-z0-9])|(?<![A-Za-z0-9])DGS10(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
+_FX_INDEX_TEXT_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])DX-Y\.NYB(?![A-Za-z0-9])|(?<![A-Za-z0-9])DXY(?![A-Za-z0-9])"
+    r"|\bUS\s+Dollar\s+Index\b)",
+    re.IGNORECASE,
+)
+_PROVIDER_HINT_RE = re.compile(
+    r"(?:\bYahoo\s+Finance(?:\s+(?:OHLCV|Macro|HK))?\b"
+    r"|\byfinance(?:_[A-Za-z0-9_]+)?\b"
+    r"|(?<![A-Za-z])FRED(?![A-Za-z]))",
+    re.IGNORECASE,
+)
+_FILING_REGULATOR_TEXT_RE = re.compile(
+    r"(?<![A-Za-z])(?:SEC(?:\s+(?i:EDGAR))?|(?i:EDGAR))(?![A-Za-z])"
+)
+_FILING_REGULATOR_STRICT_RE = re.compile(
+    r"(?<![A-Za-z])(?:SEC(?:\s+(?i:EDGAR))?|(?i:EDGAR|HKEXnews|HKEX|SEHK))(?![A-Za-z])"
+)
+_CURRENCY_CODE_RE = re.compile(
+    r"(?<![A-Za-z])(?:HKEX_REPORTED|HKD|USD|CNY|RMB|EUR|GBP|JPY)(?![A-Za-z])"
+)
 _CJK_CURRENCY_RE = re.compile(r"(?:港元|港幣|美元|美金|人民幣)")
 _CURRENCY_PREFIX_LEAK_RE = re.compile(r"(?<![A-Za-z])(?:HK|US)\$", re.IGNORECASE)
 _EXCHANGE_CODE_RE = re.compile(
@@ -310,7 +343,61 @@ _SAFE_TITLE_WORDS = frozenset({
     "April", "May", "June", "July", "August", "September", "October",
     "November", "December", "Monday", "Tuesday", "Wednesday", "Thursday",
     "Friday", "Saturday", "Sunday",
+    # Standard SEC 8-K / periodic filing & macro boilerplate terms (never entity names)
+    "Material", "Definitive", "Agreement", "Termination", "Bankruptcy",
+    "Receivership", "Cybersecurity", "Incident", "Acquisition", "Disposition",
+    "Assets", "Results", "Operations", "Release", "Creation", "Direct",
+    "Financial", "Obligation", "Exit", "Restructuring", "Costs", "Impairments",
+    "Delisting", "Listing", "Transfer", "Notice", "Unregistered", "Equity",
+    "Securities", "Changes", "Certifying", "Accountant", "Reliance",
+    "Statements", "Control", "Registrant", "Officer", "Director", "Departure",
+    "Appointment", "Amendments", "Articles", "Bylaws", "Shareholder", "Vote",
+    "Regulation", "Disclosure", "Other", "Events", "Exhibits", "Periodic",
+    "Filing", "Volatility", "Treasury", "Sovereign", "Broad", "Peer", "Basket",
 })
+
+_FUNDAMENTAL_ABS_SCALE_KEYS = frozenset({
+    "ttm_revenue",
+    "free_cash_flow_ttm",
+    "cash_and_equivalents",
+    "total_debt",
+    "ttm_eps",
+    "revenue_ttm",
+    "eps_ttm",
+    "market_cap",
+    "enterprise_value",
+})
+
+_PRICE_ABS_SCALE_KEYS = frozenset({
+    "revenue_ttm",
+    "eps_ttm",
+    "market_cap",
+    "enterprise_value",
+    "ttm_revenue",
+    "ttm_eps",
+    "free_cash_flow_ttm",
+    "cash_and_equivalents",
+    "total_debt",
+})
+
+_MACRO_DIMENSIONLESS_LEVEL_LABELS = frozenset({"VOL_INDEX", "RATE_10Y"})
+_MACRO_ABS_LEVEL_KEYS = frozenset({"spot", "value", "sma_50", "change"})
+_MACRO_UNIT_CURRENCY_CODES = frozenset({"USD", "HKD", "CNY", "RMB", "EUR", "GBP", "JPY"})
+_MACRO_NEUTRAL_NAMES: dict[str, str] = {
+    "VOL_INDEX": "Volatility Index",
+    "RATE_10Y": "10Y Sovereign Yield",
+    "FX_INDEX": "FX Trade-Weighted Index",
+    "BENCH_01": "Broad Benchmark 01",
+    "BENCH_02": "Broad Benchmark 02",
+    "SECTOR_ETF": "Sector Peer Basket",
+}
+_TTM_METHOD_BLIND_MAP: dict[str, str] = {
+    "annual_10k": "annual_filing",
+    "ytd_rollforward": "ytd_rollforward",
+    "four_quarters": "four_quarters",
+    "hkex_annual_lagged": "annual_lagged",
+    "hkex_quarterly_lagged": "quarterly_lagged",
+}
 
 
 def _is_leap_year(year: int) -> bool:
@@ -424,6 +511,37 @@ def _strip_anonymization_metadata(obj: Any) -> Any:
     return obj
 
 
+def macro_for_blinded_prompt(blinded_macro: dict[str, Any] | None) -> dict[str, Any]:
+    """Map anonymized `macro` keys (`VOL_INDEX`, `RATE_10Y`, `FX_INDEX`, `BENCH_01`,
+    `BENCH_02`, `SECTOR_ETF`) to the lookup slots expected by
+    `utils.prompts.format_pit_macro_section(..., blinded=True)`.
+
+    Every entry remains 100% blinded (shifted dates, zero real symbols/levels),
+    and `format_pit_macro_section(..., blinded=True)` never prints its lookup keys.
+    """
+    if not isinstance(blinded_macro, dict) or not blinded_macro:
+        return {}
+    remapped: dict[str, Any] = {}
+    slot_map = (
+        ("VOL_INDEX", "VIXCLS"),
+        ("RATE_10Y", "DGS10"),
+        ("FX_INDEX", "DXY"),
+        ("BENCH_01", "SPY"),
+        ("BENCH_02", "HSI"),
+        ("SECTOR_ETF", "SECTOR_ETF"),
+    )
+    for src_key, prompt_slot in slot_map:
+        if isinstance(blinded_macro.get(src_key), dict):
+            remapped[prompt_slot] = blinded_macro[src_key]
+        elif isinstance(blinded_macro.get(prompt_slot), dict):
+            remapped[prompt_slot] = blinded_macro[prompt_slot]
+    if isinstance(blinded_macro.get("_regime"), dict):
+        remapped["_regime"] = blinded_macro["_regime"]
+    if isinstance(blinded_macro.get("_meta"), dict):
+        remapped["_meta"] = blinded_macro["_meta"]
+    return remapped
+
+
 def anonymize_pit_snapshot(
     snapshot: dict[str, Any],
     ticker: str,
@@ -438,8 +556,16 @@ def anonymize_pit_snapshot(
     - Pure function: deep-copies `snapshot` and never mutates the input.
     - Maps `ticker` (and HKEX unpadded variants) + `company` + known English/CJK
       aliases from `utils.numerical_validator.company_names_for` to `ASSET_01`.
-    - Replaces benchmark (`^HSI`, `SPY`, ...) with `BENCH_01` and currency
-      (`HKD`, `USD`, ...) with `CCY`.
+    - Replaces benchmarks (`^HSI`, `2800.HK`, `SPY`, ...) with `BENCH_01`/`BENCH_02`,
+      sector ETFs (`SOXX`, `IGV`, `QQQ`, `XLV`, `XLY`, `KWEB`, `3067.HK`, ...) with
+      `SECTOR_ETF`, macro series (`^VIX`, `^TNX`, `DX-Y.NYB`) with `VOL_INDEX`,
+      `RATE_10Y`, `FX_INDEX`, and currency (`HKD`, `USD`, `HKEX_REPORTED`, ...) with `CCY`.
+    - Airtightly blinds enriched Wave 1 `fundamentals` (nulls absolute dollar/scale
+      identifiers while preserving dimensionless margins, growth & PIT P/E ratios),
+      `macro` (neutral labels, +10y bar dates, stripped Yahoo/FRED hints, preserved
+      dimensionless regime/return/excess/bps dynamics), and `filings` (empties
+      `accession_number`, scrubs `SEC`/`EDGAR`/`HKEX` -> `[FILING_REGULATOR]`,
+      shifts dates +10y, preserves scrubbed `form` & `item_descriptions`).
     - Strips URLs and shifts ISO dates + cutoff-era years by +10 years.
     - Rescales absolute price-level fields (and inline `$NNN.NN` prices) by a
       deterministic non-trivial factor while preserving all `%` changes,
@@ -522,12 +648,17 @@ def anonymize_pit_snapshot(
         for s in sorted(set(bare_hk_stems), key=len, reverse=True)
     ]
 
-    def _scrub_text(text: str) -> str:
+    def _scrub_text(text: str, *, filing_context: bool = False) -> str:
         if not text:
             return text
         out = _URL_RE.sub("[REDACTED_URL]", text)
         for pat in term_patterns:
             out = pat.sub(alias, out)
+        out = _PROVIDER_HINT_RE.sub("SOURCE_ARCHIVE", out)
+        out = _VOL_INDEX_TEXT_RE.sub("VOL_INDEX", out)
+        out = _RATE_10Y_TEXT_RE.sub("RATE_10Y", out)
+        out = _FX_INDEX_TEXT_RE.sub("FX_INDEX", out)
+        out = _SECTOR_ETF_TEXT_RE.sub("SECTOR_ETF", out)
         out = _BENCHMARK_TEXT_RE.sub("BENCH_01", out)
 
         def _scale_inline_price(match: re.Match[str]) -> str:
@@ -563,6 +694,10 @@ def anonymize_pit_snapshot(
         out = _CURRENCY_PREFIX_LEAK_RE.sub("$", out)
         out = _CURRENCY_CODE_RE.sub("CCY", out)
         out = _CJK_CURRENCY_RE.sub("CCY", out)
+        if filing_context:
+            out = _FILING_REGULATOR_STRICT_RE.sub("[FILING_REGULATOR]", out)
+        else:
+            out = _FILING_REGULATOR_TEXT_RE.sub("[FILING_REGULATOR]", out)
         out = _EXCHANGE_CODE_RE.sub("[EXCHANGE]", out)
         out = _REGIONAL_OUTLET_RE.sub("[SOURCE]", out)
 
@@ -579,12 +714,191 @@ def anonymize_pit_snapshot(
             out = pat.sub(alias, out)
         return out
 
+    def _anonymize_fundamental_entry(row: Any) -> Any:
+        if not isinstance(row, dict):
+            return _transform(row, parent_key="fundamentals")
+        out: dict[str, Any] = {}
+        for k, v in row.items():
+            k_low = str(k).strip().lower()
+            if k_low in {"ticker", "symbol", "company", "company_name", "name"} and isinstance(v, str):
+                out[k] = alias
+            elif k_low in _FUNDAMENTAL_ABS_SCALE_KEYS:
+                out[k] = None
+            elif k_low == "currency" and isinstance(v, str) and v.strip():
+                out[k] = "CCY"
+            elif k_low == "source" and isinstance(v, str) and v.strip():
+                out[k] = "SOURCE_ARCHIVE"
+            elif k_low == "latest_filing_form":
+                out[k] = "FILING" if (isinstance(v, str) and v.strip()) else None
+            elif k_low == "availability" and isinstance(v, str):
+                avail_low = v.strip().lower()
+                if avail_low == "ok":
+                    out[k] = "ok"
+                elif avail_low.startswith("unavailable"):
+                    out[k] = "unavailable_pit"
+                else:
+                    out[k] = _scrub_text(v, filing_context=True)
+            elif k_low == "ttm_method" and isinstance(v, str):
+                m_low = v.strip().lower()
+                out[k] = _TTM_METHOD_BLIND_MAP.get(m_low, _scrub_text(v, filing_context=True))
+            elif k_low in {"latest_filing_date", "latest_period_end", "as_of_date"} and isinstance(v, str):
+                out[k] = _shift_iso_dates_and_years(v, cutoff_year=cutoff_year, years=date_shift_years)
+            elif isinstance(v, str):
+                out[k] = _scrub_text(v, filing_context=True)
+            else:
+                out[k] = _transform(v, parent_key=k_low)
+        return out
+
+    def _anonymize_filing_entry(row: Any) -> Any:
+        if not isinstance(row, dict):
+            return _transform(row, parent_key="filings")
+        out: dict[str, Any] = {}
+        for k, v in row.items():
+            k_low = str(k).strip().lower()
+            if k_low in {"ticker", "symbol", "company", "company_name", "name"} and isinstance(v, str):
+                out[k] = alias
+            elif k_low == "accession_number":
+                out[k] = ""
+            elif k_low == "source" and isinstance(v, str) and v.strip():
+                out[k] = "SOURCE_ARCHIVE"
+            elif k_low in {"link", "url", "source_url", "publisher_url"} and isinstance(v, str):
+                out[k] = ""
+            elif k_low in {"filing_date", "report_date", "date", "as_of_date"} and isinstance(v, str):
+                out[k] = _shift_iso_dates_and_years(v, cutoff_year=cutoff_year, years=date_shift_years)
+            elif k_low in {"form", "type"} and isinstance(v, str):
+                out[k] = _scrub_text(v, filing_context=True)
+            elif k_low == "item_descriptions" and isinstance(v, list):
+                out[k] = [
+                    _scrub_text(item, filing_context=True) if isinstance(item, str) else _transform(item, parent_key=k_low)
+                    for item in v
+                ]
+            elif k_low == "items" and isinstance(v, list):
+                out[k] = [
+                    _scrub_text(item, filing_context=True) if isinstance(item, str) else item
+                    for item in v
+                ]
+            elif isinstance(v, str):
+                out[k] = _scrub_text(v, filing_context=True)
+            else:
+                out[k] = _transform(v, parent_key=k_low)
+        return out
+
+    def _macro_key_label(raw_key: str, *, has_spy: bool) -> str | None:
+        up = str(raw_key or "").strip().upper()
+        if up in {"VIXCLS", "^VIX", "VOL_INDEX"}:
+            return "VOL_INDEX"
+        if up in {"DGS10", "^TNX", "RATE_10Y"}:
+            return "RATE_10Y"
+        if up in {"DXY", "DX-Y.NYB", "FX_INDEX"}:
+            return "FX_INDEX"
+        if up in {"SPY", "^GSPC", "BENCH_01"}:
+            return "BENCH_01"
+        if up in {"HSI", "^HSI", "2800.HK", "BENCH_02"}:
+            return "BENCH_02" if has_spy else "BENCH_01"
+        if up in {
+            "SECTOR_ETF", "SOXX", "SMH", "IGV", "QQQ", "XLV", "IBB",
+            "XLY", "KWEB", "FXI", "3067.HK", "XLF", "XLE", "XLI",
+        }:
+            return "SECTOR_ETF"
+        return None
+
+    def _anonymize_macro_entry(entry: dict[str, Any], label: str) -> dict[str, Any]:
+        keep_level = label in _MACRO_DIMENSIONLESS_LEVEL_LABELS
+        out: dict[str, Any] = {}
+        for k, v in entry.items():
+            k_low = str(k).strip().lower()
+            if k_low == "interpretation":
+                continue
+            if k_low in {"symbol", "series_id"}:
+                out[k] = label
+            elif k_low == "name":
+                out[k] = _MACRO_NEUTRAL_NAMES.get(label, label)
+            elif k_low == "sector_label":
+                out[k] = "Sector Peer Basket"
+            elif k_low in {"benchmark", "benchmark_ticker"} and isinstance(v, str) and v.strip():
+                out[k] = "BENCH_01"
+            elif k_low == "source" and isinstance(v, str) and v.strip():
+                out[k] = "SOURCE_ARCHIVE"
+            elif k_low == "unit" and isinstance(v, str):
+                out[k] = "CCY" if v.strip().upper() in _MACRO_UNIT_CURRENCY_CODES else v
+            elif k_low in {"date", "as_of_bar_date", "as_of_date", "fetched_at"} and isinstance(v, str):
+                out[k] = _shift_iso_dates_and_years(v, cutoff_year=cutoff_year, years=date_shift_years)
+            elif not keep_level and k_low in _MACRO_ABS_LEVEL_KEYS:
+                out[k] = None
+            elif isinstance(v, str):
+                out[k] = _scrub_text(v)
+            else:
+                out[k] = _transform(v, parent_key=k_low)
+        return out
+
+    def _anonymize_macro_regime(regime: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in regime.items():
+            k_low = str(k).strip().lower()
+            if k_low == "dxy_spot":
+                continue
+            elif k_low == "dxy_20d_pct":
+                out["fx_index_20d_pct"] = v
+            elif k_low == "spy_above_sma50":
+                out["bench_01_above_sma50"] = v
+            elif k_low == "hsi_above_sma50":
+                out["bench_02_above_sma50"] = v
+            elif k_low == "sector_etf_symbol":
+                out[k] = "SECTOR_ETF" if (isinstance(v, str) and v.strip()) else None
+            elif isinstance(v, str):
+                out[k] = _scrub_text(v)
+            else:
+                out[k] = _transform(v, parent_key=k_low)
+        return out
+
+    def _anonymize_macro_meta(meta: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in meta.items():
+            k_low = str(k).strip().lower()
+            if k_low == "source" and isinstance(v, str) and v.strip():
+                out[k] = "SOURCE_ARCHIVE"
+            elif k_low in {"as_of_date", "fetched_at", "max_bar_date"} and isinstance(v, str):
+                out[k] = _shift_iso_dates_and_years(v, cutoff_year=cutoff_year, years=date_shift_years)
+            elif k_low == "errors" and isinstance(v, list):
+                out[k] = [_scrub_text(str(item)) for item in v]
+            elif isinstance(v, str):
+                out[k] = _scrub_text(v)
+            else:
+                out[k] = _transform(v, parent_key=k_low)
+        return out
+
+    def _anonymize_macro(macro_obj: dict[str, Any]) -> dict[str, Any]:
+        has_spy = any(str(k).strip().upper() in {"SPY", "^GSPC", "BENCH_01"} for k in macro_obj)
+        out: dict[str, Any] = {}
+        for k, v in macro_obj.items():
+            if k == "_regime" and isinstance(v, dict):
+                out["_regime"] = _anonymize_macro_regime(v)
+            elif k == "_meta" and isinstance(v, dict):
+                out["_meta"] = _anonymize_macro_meta(v)
+            elif isinstance(v, dict):
+                mapped = _macro_key_label(str(k), has_spy=has_spy)
+                if mapped is not None:
+                    out[mapped] = _anonymize_macro_entry(v, mapped)
+                else:
+                    out[_scrub_text(str(k))] = _transform(v, parent_key=str(k).lower())
+            elif isinstance(v, str):
+                out[k] = _scrub_text(v)
+            else:
+                out[k] = _transform(v, parent_key=str(k).lower())
+        return out
+
     def _transform(obj: Any, parent_key: str = "") -> Any:
         if isinstance(obj, dict):
             new_dict: dict[str, Any] = {}
             for k, v in obj.items():
                 k_low = str(k).strip().lower()
-                if k_low in {"ticker", "symbol"} and isinstance(v, str):
+                if k_low == "fundamentals" and isinstance(v, list):
+                    new_dict[k] = [_anonymize_fundamental_entry(item) for item in v]
+                elif k_low == "filings" and isinstance(v, list):
+                    new_dict[k] = [_anonymize_filing_entry(item) for item in v]
+                elif k_low == "macro" and isinstance(v, dict):
+                    new_dict[k] = _anonymize_macro(v)
+                elif k_low in {"ticker", "symbol"} and isinstance(v, str):
                     new_dict[k] = alias
                 elif k_low in {"name", "company", "shortname", "longname", "company_name"} and isinstance(v, str):
                     new_dict[k] = alias
@@ -592,10 +906,12 @@ def anonymize_pit_snapshot(
                     new_dict[k] = "BENCH_01"
                 elif k_low == "currency" and isinstance(v, str) and v.strip():
                     new_dict[k] = "CCY"
-                elif k_low == "source" and isinstance(v, str) and v.strip():
+                elif k_low in {"source", "fundamentals_source"} and isinstance(v, str) and v.strip():
                     new_dict[k] = "SOURCE_ARCHIVE"
                 elif k_low in {"link", "url", "source_url", "publisher_url"} and isinstance(v, str):
                     new_dict[k] = ""
+                elif parent_key == "prices" and k_low in _PRICE_ABS_SCALE_KEYS:
+                    new_dict[k] = None
                 elif _should_scale_price_key(k_low) and _is_finite_real(v):
                     new_dict[k] = round(float(v) * scale, 4)
                 else:
@@ -919,13 +1235,13 @@ def _anonymized_pit_context(
     orig_pit = pit_mod.fetch_point_in_time
     orig_nodes = getattr(nodes_mod, "fetch_point_in_time", None)
 
-    def _blinded_fetch(_tickers: list[str], _sector_dict: dict, _as_of_date: str) -> dict:
+    def _blinded_fetch(_tickers: list[str], _sector_dict: dict, _as_of_date: str, **kwargs: Any) -> dict:
         real_sector = make_sector(
             ticker,
             company,
             sector_name or _sector_dict.get("description", ""),
         )
-        raw = orig_pit([ticker], real_sector, cutoff)
+        raw = orig_pit([ticker], real_sector, cutoff, **kwargs) if kwargs else orig_pit([ticker], real_sector, cutoff)
         blinded = anonymize_pit_snapshot(raw, ticker, company, cutoff)
         return _strip_anonymization_metadata(blinded)
 
@@ -1411,26 +1727,172 @@ def _serialize_non_dict_json(value: Any, max_chars: int) -> str:
     return _fit_json_string(str(value), max_chars)
 
 
+def _compact_fundamentals_for_single_llm(fundamentals: Any) -> Any:
+    """Compact PIT fundamentals list for single-llm JSON without mutating input."""
+    if not isinstance(fundamentals, list):
+        return fundamentals
+    keep_keys = (
+        "ticker", "availability", "currency", "source",
+        "ttm_revenue", "yoy_revenue_growth_pct",
+        "gross_margin_pct", "operating_margin_pct", "net_margin_pct", "fcf_margin_pct",
+        "ttm_eps", "pit_pe_ratio",
+        "free_cash_flow_ttm", "cash_and_equivalents", "total_debt",
+        "latest_filing_form", "latest_filing_date", "latest_period_end",
+        "days_since_filing",
+    )
+    compact_rows: list[Any] = []
+    for row in fundamentals:
+        if not isinstance(row, dict):
+            compact_rows.append(row)
+            continue
+        entry = {k: row[k] for k in keep_keys if k in row and row[k] is not None}
+        if not entry:
+            entry = {k: v for k, v in row.items() if v is not None}
+        compact_rows.append(entry)
+    return compact_rows
+
+
+def _compact_macro_for_single_llm(macro: Any, *, minimal: bool = False) -> Any:
+    """Compact PIT cross-asset macro dict (`_regime` + key changes) without mutating input."""
+    if not isinstance(macro, dict) or not macro:
+        return macro
+    has_structured = any(
+        isinstance(v, dict) for v in macro.values()
+    )
+    if not has_structured:
+        return dict(macro)
+
+    out: dict[str, Any] = {}
+    if isinstance(macro.get("_regime"), dict):
+        out["_regime"] = {
+            k: v for k, v in macro["_regime"].items() if v is not None
+        }
+    if isinstance(macro.get("_meta"), dict):
+        meta = macro["_meta"]
+        compact_meta = {
+            k: meta[k]
+            for k in ("as_of_date", "max_bar_date", "api_status")
+            if meta.get(k) is not None
+        }
+        if compact_meta:
+            out["_meta"] = compact_meta
+
+    if minimal:
+        # Ultra-compact regime + key deltas only (fallback when space is tight)
+        key_changes: dict[str, Any] = {}
+        for k, v in macro.items():
+            if str(k).startswith("_") or not isinstance(v, dict):
+                continue
+            item = {
+                sk: v[sk]
+                for sk in (
+                    "spot", "regime", "trend",
+                    "change_5d", "change_20d",
+                    "change_5d_bps", "change_20d_bps",
+                    "change_5d_pct", "change_20d_pct",
+                    "return_5d_pct", "return_20d_pct",
+                    "excess_5d_pct", "excess_20d_pct",
+                    "above_sma_50", "date",
+                )
+                if v.get(sk) is not None
+            }
+            if item:
+                key_changes[k] = item
+        if key_changes:
+            out["changes"] = key_changes
+        return out
+
+    keep_indicator_keys = (
+        "symbol", "date", "spot", "regime", "trend",
+        "change_5d", "change_20d", "change_5d_pct", "change_20d_pct",
+        "change_5d_bps", "change_20d_bps",
+        "return_5d_pct", "return_20d_pct",
+        "above_sma_50", "dist_sma_50_pct", "realized_vol_20d_pct",
+        "benchmark", "excess_5d_pct", "excess_20d_pct",
+    )
+    for k, v in macro.items():
+        if str(k).startswith("_"):
+            continue
+        if isinstance(v, dict):
+            compact_ind = {
+                sk: v[sk] for sk in keep_indicator_keys if sk in v and v[sk] is not None
+            }
+            if not compact_ind:
+                compact_ind = {
+                    sk: sv for sk, sv in v.items() if sk != "interpretation" and sv is not None
+                }
+            out[k] = compact_ind
+        elif v is not None:
+            out[k] = v
+    return out
+
+
+def _compact_filings_for_single_llm(filings: Any) -> Any:
+    """Compact PIT filings list while preserving forms, dates, items & custom test keys."""
+    if not isinstance(filings, list):
+        return filings
+    drop_keys = frozenset({"text_extraction_note", "point_in_time", "as_of_date"})
+    compact_list: list[Any] = []
+    for item in filings:
+        if not isinstance(item, dict):
+            compact_list.append(item)
+            continue
+        entry: dict[str, Any] = {}
+        for k, v in item.items():
+            if k in drop_keys:
+                continue
+            if k == "type" and "form" in item and v == item.get("form"):
+                continue
+            if k == "date" and "filing_date" in item and v == item.get("filing_date"):
+                continue
+            if v is None or v == "" or v == []:
+                continue
+            if k in {"description", "summary"} and isinstance(v, str) and len(v) > 320:
+                v = v[:317] + "..."
+            entry[k] = v
+        if entry:
+            compact_list.append(entry)
+    return compact_list
+
+
 def _serialize_single_llm_snapshot(
     snapshot: Any, *, max_chars: int = 12000
 ) -> str:
     """Serialize PIT snapshot for `single-llm` strictly <= `max_chars` and ALWAYS
-    syntactically valid JSON, keeping `prices` and `technicals` intact whenever
-    they fit (never truncated by verbose `news` or oversized `filings`)."""
+    syntactically valid JSON.
+
+    Strict priority order (never mutating caller's `snapshot`):
+      1. `prices`
+      2. `technicals`
+      3. compact `fundamentals`
+      4. compact `macro` (`_regime` + key changes)
+      5. compact `filings`
+      6. `context` / extra keys
+      7. `news` (packed greedily into remaining budget)
+    """
     if max_chars < 2:
         raise ValueError(f"max_chars must be >= 2 for valid JSON, got {max_chars}")
 
     if not isinstance(snapshot, dict):
         return _serialize_non_dict_json(snapshot, max_chars)
 
-    # Put core market data FIRST so news/filings can never push prices/technicals out.
+    # Put core market data & enriched PIT signals FIRST in strict priority order.
     ordered: dict[str, Any] = {}
-    for key in ("prices", "technicals", "macro", "context", "filings"):
-        if key in snapshot:
-            ordered[key] = snapshot[key]
+    if "prices" in snapshot:
+        ordered["prices"] = copy.deepcopy(snapshot["prices"])
+    if "technicals" in snapshot:
+        ordered["technicals"] = copy.deepcopy(snapshot["technicals"])
+    if "fundamentals" in snapshot:
+        ordered["fundamentals"] = _compact_fundamentals_for_single_llm(snapshot["fundamentals"])
+    if "macro" in snapshot:
+        ordered["macro"] = _compact_macro_for_single_llm(snapshot["macro"], minimal=False)
+    if "filings" in snapshot:
+        ordered["filings"] = _compact_filings_for_single_llm(snapshot["filings"])
+    if "context" in snapshot:
+        ordered["context"] = copy.deepcopy(snapshot["context"])
     for key, val in snapshot.items():
         if key not in ordered and key != "news":
-            ordered[key] = val
+            ordered[key] = copy.deepcopy(val)
 
     raw_news = snapshot.get("news") if isinstance(snapshot.get("news"), list) else []
     compact_news: list[dict[str, Any]] = []
@@ -1481,13 +1943,14 @@ def _serialize_single_llm_snapshot(
     if len(candidate_json) <= max_chars:
         return candidate_json
 
-    # 3. Shrink/drop low-priority non-core sections before touching prices/technicals
+    # 3. Shrink/drop lower-priority sections in reverse priority before touching prices/technicals:
+    #    news -> context/extras -> filings -> macro (minimal first) -> fundamentals (ratios first)
     ordered["news"] = []
     extra_keys = [
         k for k in ordered
-        if k not in {"prices", "technicals", "macro", "context", "filings", "news"}
+        if k not in {"prices", "technicals", "fundamentals", "macro", "filings", "context", "news"}
     ]
-    trim_order = ["filings", "context", *extra_keys, "macro"]
+    trim_order = ["context", *extra_keys, "filings", "macro", "fundamentals"]
 
     def _dump_compact() -> str:
         return json.dumps(ordered, separators=(",", ":"), default=str)
@@ -1496,6 +1959,32 @@ def _serialize_single_llm_snapshot(
         if key not in ordered:
             continue
         val = ordered[key]
+        if key == "macro" and isinstance(val, dict):
+            # Step 3a: try ultra-compact regime + key changes before dropping macro
+            ordered["macro"] = _compact_macro_for_single_llm(snapshot.get("macro"), minimal=True)
+            if len(_dump_compact()) <= max_chars:
+                return _fill_news(ordered, compact=True)
+            if isinstance(ordered["macro"], dict) and "_regime" in ordered["macro"]:
+                ordered["macro"] = {"_regime": ordered["macro"]["_regime"]}
+                if len(_dump_compact()) <= max_chars:
+                    return _fill_news(ordered, compact=True)
+            val = ordered["macro"]
+        elif key == "fundamentals" and isinstance(val, list):
+            # Step 3b: keep core dimensionless ratios before emptying fundamentals
+            ratio_keys = (
+                "ticker", "availability", "yoy_revenue_growth_pct",
+                "gross_margin_pct", "operating_margin_pct", "net_margin_pct",
+                "fcf_margin_pct", "pit_pe_ratio", "latest_filing_date", "days_since_filing",
+            )
+            ordered["fundamentals"] = [
+                {rk: item[rk] for rk in ratio_keys if rk in item and item[rk] is not None}
+                if isinstance(item, dict) else item
+                for item in val
+            ]
+            if len(_dump_compact()) <= max_chars:
+                return _fill_news(ordered, compact=True)
+            val = ordered["fundamentals"]
+
         if isinstance(val, list):
             fitted = False
             for str_cap in (500, 160, 48):

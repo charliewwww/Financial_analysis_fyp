@@ -118,6 +118,11 @@ _EPS_TAGS = (
     "EarningsPerShareDiluted",
     "EarningsPerShareBasic",
 )
+_DILUTED_SHARES_TAGS = (
+    "WeightedAverageNumberOfDilutedSharesOutstanding",
+    "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
+    "WeightedAverageNumberOfSharesOutstandingBasic",
+)
 _OCF_TAGS = (
     "NetCashProvidedByUsedInOperatingActivities",
     "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
@@ -449,18 +454,20 @@ class _InstantFact:
     priority: int
 
 
-def _collect_duration_facts(
+def _collect_duration_fact_history(
     us_gaap: dict[str, Any],
     tag_candidates: tuple[str, ...],
     unit_key: str,
     cutoff: date,
 ) -> list[_DurationFact]:
-    """Filter duration XBRL facts strictly by ``filed <= cutoff`` and ``end <= cutoff``.
+    """Collect all periodic duration XBRL facts strictly with ``filed <= cutoff`` & ``end <= cutoff``.
 
-    Fail-closed on missing/unparseable ``filed``, ``start``, ``end``, or non-finite values.
-    Deduplicates by ``(start, end)`` keeping the most recently filed fact <= cutoff.
+    Preserves historical pre-restatement filings per ``(tag, start, end, filed)``
+    so stock-split restatements can be inferred strictly point-in-time without
+    ever looking past ``cutoff``. Fail-closed on missing/unparseable dates or
+    non-finite values.
     """
-    best_by_period: dict[tuple[date, date], _DurationFact] = {}
+    best_by_key: dict[tuple[str, date, date, date], _DurationFact] = {}
 
     for priority, tag in enumerate(tag_candidates):
         node = us_gaap.get(tag)
@@ -506,17 +513,11 @@ def _collect_duration_facts(
                 tag=tag,
                 priority=priority,
             )
-            key = (start_d, end_d)
-            existing = best_by_period.get(key)
-            if existing is None:
-                best_by_period[key] = fact
-            else:
-                # Keep the latest restatement/filing strictly <= cutoff;
-                # break same-date ties by tag priority
-                if (fact.filed, -fact.priority) > (existing.filed, -existing.priority):
-                    best_by_period[key] = fact
+            key = (tag, start_d, end_d, filed_d)
+            if key not in best_by_key:
+                best_by_key[key] = fact
 
-    facts = list(best_by_period.values())
+    facts = list(best_by_key.values())
     # Hard invariant assertion
     for f in facts:
         if f.filed > cutoff or f.end > cutoff:
@@ -525,6 +526,33 @@ def _collect_duration_facts(
                 f"filed={f.filed}, end={f.end}, cutoff={cutoff}"
             )
     return facts
+
+
+def _dedupe_latest_duration_facts(history: list[_DurationFact]) -> list[_DurationFact]:
+    """Deduplicate duration fact history by ``(start, end)``, keeping the latest filing <= cutoff."""
+    best_by_period: dict[tuple[date, date], _DurationFact] = {}
+    for fact in history:
+        key = (fact.start, fact.end)
+        existing = best_by_period.get(key)
+        if existing is None or (fact.filed, -fact.priority) > (existing.filed, -existing.priority):
+            best_by_period[key] = fact
+    return list(best_by_period.values())
+
+
+def _collect_duration_facts(
+    us_gaap: dict[str, Any],
+    tag_candidates: tuple[str, ...],
+    unit_key: str,
+    cutoff: date,
+) -> list[_DurationFact]:
+    """Filter duration XBRL facts strictly by ``filed <= cutoff`` and ``end <= cutoff``.
+
+    Fail-closed on missing/unparseable ``filed``, ``start``, ``end``, or non-finite values.
+    Deduplicates by ``(start, end)`` keeping the most recently filed fact <= cutoff.
+    """
+    return _dedupe_latest_duration_facts(
+        _collect_duration_fact_history(us_gaap, tag_candidates, unit_key, cutoff)
+    )
 
 
 def _collect_instant_facts(
@@ -589,32 +617,29 @@ def _collect_instant_facts(
     return facts
 
 
-def _compute_ttm_at_end(
+def _select_ttm_components(
     facts: list[_DurationFact],
     target_end: date,
-) -> tuple[float | None, str | None, date | None, str | None]:
-    """Compute exact Trailing-Twelve-Months ending at ``target_end``.
+) -> tuple[str | None, list[_DurationFact]]:
+    """Select the exact component duration facts for TTM ending at ``target_end``.
 
-    Returns ``(ttm_val, method, max_filed_date, latest_form)``.
-    Supports:
-      1. Direct annual 10-K (330..390 days) ending at ``target_end``.
-      2. YTD Roll-Forward: ``YTD_curr + FY_prior - YTD_prior`` (handles both
-         income statements and cumulative cash-flow statements across 52/53-week
-         fiscal calendars).
-      3. Fallback sum of 4 consecutive standalone quarters (70..110 days each).
+    Returns ``(method, components)`` where:
+      - ``"annual_10k"``      -> ``[annual_fact]``
+      - ``"ytd_rollforward"`` -> ``[ytd_curr, fy_prior, ytd_prior]``
+      - ``"four_quarters"``   -> ``[q4, q3, q2, q1]`` (newest to oldest)
     """
     if not facts:
-        return None, None, None, None
+        return None, []
 
     at_target = [f for f in facts if abs((f.end - target_end).days) <= 3]
     if not at_target:
-        return None, None, None, None
+        return None, []
 
     # 1. Direct annual period ending at target_end
     annuals_at_target = [f for f in at_target if 330 <= f.days <= 390]
     if annuals_at_target:
         best = max(annuals_at_target, key=lambda f: (f.filed, -f.priority))
-        return best.val, "annual_10k", best.filed, best.form
+        return "annual_10k", [best]
 
     # 2. YTD roll-forward: YTD_curr + FY_prior - YTD_prior
     # Pick longest cumulative YTD ending at target_end (< 320 days)
@@ -645,10 +670,7 @@ def _compute_ttm_at_end(
                         + abs(f.days - ytd_curr.days)
                     ),
                 )
-                ttm = ytd_curr.val + fy_prior.val - ytd_prior.val
-                if math.isfinite(ttm):
-                    max_filed = max(ytd_curr.filed, fy_prior.filed, ytd_prior.filed)
-                    return ttm, "ytd_rollforward", max_filed, ytd_curr.form
+                return "ytd_rollforward", [ytd_curr, fy_prior, ytd_prior]
 
     # 3. Fallback: 4 consecutive standalone quarters ending at target_end
     quarters = [f for f in facts if 70 <= f.days <= 110]
@@ -671,12 +693,536 @@ def _compute_ttm_at_end(
         if len(chain) == 4:
             span = (chain[0].end - chain[-1].start).days
             if 330 <= span <= 390:
-                ttm = sum(q.val for q in chain)
-                if math.isfinite(ttm):
-                    max_filed = max(q.filed for q in chain)
-                    return ttm, "four_quarters", max_filed, q4.form
+                return "four_quarters", chain
+
+    return None, []
+
+
+def _compute_ttm_at_end(
+    facts: list[_DurationFact],
+    target_end: date,
+) -> tuple[float | None, str | None, date | None, str | None]:
+    """Compute exact Trailing-Twelve-Months ending at ``target_end``.
+
+    Returns ``(ttm_val, method, max_filed_date, latest_form)``.
+    Supports:
+      1. Direct annual 10-K (330..390 days) ending at ``target_end``.
+      2. YTD Roll-Forward: ``YTD_curr + FY_prior - YTD_prior`` (handles both
+         income statements and cumulative cash-flow statements across 52/53-week
+         fiscal calendars).
+      3. Fallback sum of 4 consecutive standalone quarters (70..110 days each).
+    """
+    method, components = _select_ttm_components(facts, target_end)
+    if method is None or not components:
+        return None, None, None, None
+
+    if method == "annual_10k":
+        best = components[0]
+        return best.val, "annual_10k", best.filed, best.form
+
+    if method == "ytd_rollforward":
+        ytd_curr, fy_prior, ytd_prior = components
+        ttm = ytd_curr.val + fy_prior.val - ytd_prior.val
+        if math.isfinite(ttm):
+            max_filed = max(ytd_curr.filed, fy_prior.filed, ytd_prior.filed)
+            return ttm, "ytd_rollforward", max_filed, ytd_curr.form
+        return None, None, None, None
+
+    if method == "four_quarters":
+        ttm = sum(q.val for q in components)
+        if math.isfinite(ttm):
+            max_filed = max(q.filed for q in components)
+            return ttm, "four_quarters", max_filed, components[0].form
+        return None, None, None, None
 
     return None, None, None, None
+
+
+def _median_float(values: list[float]) -> float:
+    ordered = sorted(values)
+    n = len(ordered)
+    mid = n // 2
+    if n % 2 == 1:
+        return ordered[mid]
+    return 0.5 * (ordered[mid - 1] + ordered[mid])
+
+
+def _period_matches(a_start: date, a_end: date, b_start: date, b_end: date, tol_days: int = 3) -> bool:
+    return abs((a_start - b_start).days) <= tol_days and abs((a_end - b_end).days) <= tol_days
+
+
+def _resolve_share_scale_at_filing(
+    fact: _DurationFact,
+    shares_history: list[_DurationFact],
+    ni_history: list[_DurationFact],
+) -> tuple[float | None, str | None]:
+    """Return ``(share_count, source_tag)`` on ``fact.filed``'s exact share basis (strictly <= fact.filed)."""
+    same_filed_sh = [f for f in shares_history if f.filed == fact.filed and f.val > 0]
+    if same_filed_sh:
+        exact = [f for f in same_filed_sh if _period_matches(f.start, f.end, fact.start, fact.end)]
+        if exact:
+            best = min(exact, key=lambda f: (f.priority, abs(f.days - fact.days)))
+            return best.val, best.tag
+        best = min(same_filed_sh, key=lambda f: (f.priority, abs(f.days - fact.days), -f.end.toordinal()))
+        return best.val, best.tag
+
+    # Fallback for amendment filings (e.g. 10-K/A) that did not re-tag share counts:
+    # look up the latest share count for the exact same period filed <= fact.filed.
+    prior_same_period_sh = [
+        f
+        for f in shares_history
+        if f.filed <= fact.filed
+        and f.val > 0
+        and _period_matches(f.start, f.end, fact.start, fact.end)
+    ]
+    if prior_same_period_sh:
+        best = max(prior_same_period_sh, key=lambda f: (f.filed, -f.priority))
+        return best.val, best.tag
+
+    # Fallback when diluted-shares tags are absent: NetIncome / EPS implied shares.
+    if abs(fact.val) >= 0.05:
+        ni_matches = [
+            f
+            for f in ni_history
+            if f.filed <= fact.filed
+            and _period_matches(f.start, f.end, fact.start, fact.end)
+            and (f.val * fact.val) > 0
+        ]
+        if ni_matches:
+            same_day = [f for f in ni_matches if f.filed == fact.filed]
+            ni_best = (
+                min(same_day, key=lambda f: f.priority)
+                if same_day
+                else max(ni_matches, key=lambda f: (f.filed, -f.priority))
+            )
+            implied = ni_best.val / fact.val
+            if math.isfinite(implied) and implied > 0:
+                return implied, "__implied__"
+
+    return None, None
+
+
+def _has_earlier_split_restatement(
+    history: list[_DurationFact],
+    *,
+    after_filed: date,
+    up_to_filed: date,
+    target_ratio: float,
+    is_shares: bool,
+) -> bool:
+    """Return True if a same-period restatement matching ``target_ratio`` already occurred <= ``up_to_filed``."""
+    by_key: dict[tuple[str, date, date], list[_DurationFact]] = {}
+    for f in history:
+        by_key.setdefault((f.tag, f.start, f.end), []).append(f)
+
+    for recs in by_key.values():
+        mid_recs = [f for f in recs if after_filed < f.filed <= up_to_filed]
+        if not mid_recs:
+            continue
+        mid_f = max(mid_recs, key=lambda f: f.filed)
+        old_recs = [f for f in recs if f.filed < mid_f.filed]
+        if not old_recs:
+            continue
+        old_f = max(old_recs, key=lambda f: f.filed)
+        if is_shares:
+            if old_f.val <= 0 or mid_f.val <= 0:
+                continue
+            r = mid_f.val / old_f.val
+        else:
+            if (old_f.val * mid_f.val) <= 0 or abs(old_f.val) < 0.10 or abs(mid_f.val) < 0.02:
+                continue
+            r = old_f.val / mid_f.val
+        if r > 0 and abs(math.log(r / target_ratio)) <= math.log(1.25):
+            return True
+    return False
+
+
+def _infer_component_split_factor(
+    comp: _DurationFact,
+    anchor: _DurationFact,
+    *,
+    eps_history: list[_DurationFact],
+    shares_history: list[_DurationFact],
+    ni_history: list[_DurationFact],
+    preferred_periods: tuple[tuple[date, date], ...] = (),
+) -> tuple[float, bool]:
+    """Infer exact PIT stock-split factor ``S`` converting ``comp.val`` onto ``anchor.filed``'s basis.
+
+    Convention: ``S = new_shares / old_shares = old_eps / new_eps`` (e.g. ``10.0`` for
+    a 10:1 forward split, ``0.1`` for a 1:10 reverse split, ``1.0`` for no split).
+    Per-share values are adjusted onto ``anchor.filed``'s basis via ``comp.val / S``.
+    Strictly uses only facts already filtered to ``filed <= cutoff``.
+    """
+    if comp.filed >= anchor.filed:
+        return 1.0, False
+
+    comp_sh, comp_sh_tag = _resolve_share_scale_at_filing(comp, shares_history, ni_history)
+    anchor_sh, anchor_sh_tag = _resolve_share_scale_at_filing(anchor, shares_history, ni_history)
+
+    direct_ratio: float | None = None
+    direct_is_real_shares = False
+    if (
+        comp_sh is not None
+        and anchor_sh is not None
+        and comp_sh > 0
+        and anchor_sh > 0
+        and (
+            comp_sh_tag == anchor_sh_tag
+            or (comp_sh_tag != "__implied__" and anchor_sh_tag != "__implied__")
+        )
+    ):
+        cand_direct = anchor_sh / comp_sh
+        if math.isfinite(cand_direct) and cand_direct > 0:
+            direct_ratio = cand_direct
+            direct_is_real_shares = comp_sh_tag != "__implied__" and anchor_sh_tag != "__implied__"
+
+    # ── Tier 1: Exact same-period comparative restatement in diluted shares ──
+    # Determine the anchor share filing date (normally anchor.filed; fallback to
+    # latest share filing strictly between comp.filed and anchor.filed for 10-Q/A).
+    sh_anchor_filed: date | None = None
+    if any(f.filed == anchor.filed and f.val > 0 for f in shares_history):
+        sh_anchor_filed = anchor.filed
+    else:
+        later_sh = [f.filed for f in shares_history if comp.filed < f.filed <= anchor.filed and f.val > 0]
+        if later_sh:
+            sh_anchor_filed = max(later_sh)
+
+    unchanged_shares_comparative = False
+    if sh_anchor_filed is not None:
+        sh_by_period: dict[tuple[str, date, date], list[_DurationFact]] = {}
+        for f in shares_history:
+            if f.val > 0:
+                sh_by_period.setdefault((f.tag, f.start, f.end), []).append(f)
+
+        confirmed_sh_ratios: list[tuple[bool, int, float]] = []
+        for (tag, p_start, p_end), recs in sh_by_period.items():
+            new_cands = [f for f in recs if f.filed == sh_anchor_filed]
+            old_cands = [f for f in recs if f.filed <= comp.filed]
+            if not new_cands or not old_cands:
+                continue
+            new_f = new_cands[0]
+            old_f = max(old_cands, key=lambda f: f.filed)
+            s_ratio = new_f.val / old_f.val
+            if not (math.isfinite(s_ratio) and s_ratio > 0):
+                continue
+
+            if 0.95 <= s_ratio <= 1.05:
+                unchanged_shares_comparative = True
+                continue
+
+            if not (s_ratio >= 1.20 or s_ratio <= (1.0 / 1.20)):
+                continue
+
+            # Guard against Q4 / post-10-K splits where `old_f` was pre-split but `comp`
+            # itself was ALREADY filed post-split (e.g. AAPL FY20 10-K, NVDA FY25 10-K).
+            if direct_ratio is not None:
+                d_split = abs(math.log(direct_ratio / s_ratio))
+                d_same = abs(math.log(direct_ratio))
+                if not (d_split <= math.log(1.33) and (d_split * 2.0) < d_same):
+                    continue
+            elif _has_earlier_split_restatement(
+                shares_history,
+                after_filed=old_f.filed,
+                up_to_filed=comp.filed,
+                target_ratio=s_ratio,
+                is_shares=True,
+            ):
+                continue
+
+            is_pref = any(_period_matches(p_start, p_end, ps, pe) for ps, pe in preferred_periods)
+            confirmed_sh_ratios.append((is_pref, new_f.priority, s_ratio))
+
+        if confirmed_sh_ratios:
+            pref_hits = [r for is_pref, _, r in confirmed_sh_ratios if is_pref]
+            if pref_hits:
+                return _median_float(pref_hits), True
+            min_prio = min(prio for _, prio, _ in confirmed_sh_ratios)
+            best_hits = [r for _, prio, r in confirmed_sh_ratios if prio == min_prio]
+            return _median_float(best_hits), True
+
+    # ── Tier 2: Direct real diluted-share jump (e.g. 4-quarter summation without comparative rows
+    #    or double-split across comp.filed) ──
+    if (
+        direct_ratio is not None
+        and direct_is_real_shares
+        and not unchanged_shares_comparative
+        and (direct_ratio >= 1.50 or direct_ratio <= (1.0 / 1.50))
+    ):
+        return direct_ratio, True
+
+    # If real diluted-share comparative periods proved NO split occurred between
+    # <= comp.filed and anchor.filed, do NOT misread GAAP earnings restatements
+    # (e.g. ASC 606 or crypto fair-value ASU 2023-08) as stock splits!
+    if unchanged_shares_comparative:
+        return 1.0, False
+
+    # ── Tier 3: Exact same-period EPS restatement fallback (when share tags are absent) ──
+    eps_by_period: dict[tuple[str, date, date], list[_DurationFact]] = {}
+    for f in eps_history:
+        eps_by_period.setdefault((f.tag, f.start, f.end), []).append(f)
+
+    ni_by_period_filed: dict[tuple[date, date, date], _DurationFact] = {}
+    for f in ni_history:
+        k = (f.start, f.end, f.filed)
+        prev_ni = ni_by_period_filed.get(k)
+        if prev_ni is None or f.priority < prev_ni.priority:
+            ni_by_period_filed[k] = f
+
+    unchanged_eps_comparative = False
+    confirmed_eps_ratios: list[tuple[bool, int, float]] = []
+    for (tag, p_start, p_end), recs in eps_by_period.items():
+        new_cands = [f for f in recs if f.filed == anchor.filed]
+        old_cands = [f for f in recs if f.filed <= comp.filed]
+        if not new_cands or not old_cands:
+            continue
+        new_f = new_cands[0]
+        old_f = max(old_cands, key=lambda f: f.filed)
+        if (old_f.val * new_f.val) <= 0 or abs(old_f.val) < 0.10 or abs(new_f.val) < 0.02:
+            continue
+        eps_ratio = old_f.val / new_f.val
+        if not (math.isfinite(eps_ratio) and eps_ratio > 0):
+            continue
+
+        if 0.90 <= eps_ratio <= 1.11:
+            unchanged_eps_comparative = True
+            continue
+
+        if not (eps_ratio >= 1.40 or eps_ratio <= (1.0 / 1.40)):
+            continue
+
+        # Reject accounting earnings restatements where NetIncome moved by the same ratio as EPS
+        old_ni = ni_by_period_filed.get((p_start, p_end, old_f.filed))
+        new_ni = ni_by_period_filed.get((p_start, p_end, new_f.filed))
+        if (
+            old_ni is not None
+            and new_ni is not None
+            and (old_ni.val * new_ni.val) > 0
+            and abs(old_ni.val) > 0
+        ):
+            ni_ratio = old_ni.val / new_ni.val
+            if abs(math.log(eps_ratio / ni_ratio)) <= math.log(1.25):
+                continue
+
+        # Guard against comp already being post-split
+        if direct_ratio is not None:
+            d_split = abs(math.log(direct_ratio / eps_ratio))
+            d_same = abs(math.log(direct_ratio))
+            if not (d_split <= math.log(1.33) and (d_split * 2.0) < d_same):
+                continue
+        elif _has_earlier_split_restatement(
+            eps_history,
+            after_filed=old_f.filed,
+            up_to_filed=comp.filed,
+            target_ratio=eps_ratio,
+            is_shares=False,
+        ):
+            continue
+
+        is_pref = any(_period_matches(p_start, p_end, ps, pe) for ps, pe in preferred_periods)
+        confirmed_eps_ratios.append((is_pref, new_f.priority, eps_ratio))
+
+    if confirmed_eps_ratios:
+        pref_hits = [r for is_pref, _, r in confirmed_eps_ratios if is_pref]
+        if pref_hits:
+            return _median_float(pref_hits), True
+        min_prio = min(prio for _, prio, _ in confirmed_eps_ratios)
+        best_hits = [r for _, prio, r in confirmed_eps_ratios if prio == min_prio]
+        return _median_float(best_hits), True
+
+    # ── Tier 4: NetIncome/EPS implied-share jump fallback (when share tags & comparative rows absent) ──
+    if (
+        direct_ratio is not None
+        and not direct_is_real_shares
+        and not unchanged_eps_comparative
+        and abs(comp.val) >= 0.10
+        and abs(anchor.val) >= 0.10
+        and (direct_ratio >= 1.80 or direct_ratio <= (1.0 / 1.80))
+    ):
+        return direct_ratio, True
+
+    return 1.0, False
+
+
+def _eps_disagrees_materially(eps_val: float, ni_implied_eps: float) -> bool:
+    """Return True when TTM EPS diverges wildly from ``ttm_net_income / latest_diluted_shares``."""
+    if not (math.isfinite(eps_val) and math.isfinite(ni_implied_eps)):
+        return False
+    if abs(eps_val - ni_implied_eps) <= 0.10:
+        return False
+    if ni_implied_eps == 0.0:
+        return False
+    if (eps_val > 0) != (ni_implied_eps > 0):
+        return True
+    ratio = eps_val / ni_implied_eps
+    return ratio > 1.5 or ratio < (1.0 / 1.5)
+
+
+def _compute_split_consistent_ttm_eps(
+    us_gaap: dict[str, Any],
+    cutoff: date,
+    *,
+    anchor_end: date | None = None,
+    ttm_net_income: float | None = None,
+    ni_end: date | None = None,
+    ni_filed: date | None = None,
+) -> tuple[float | None, str | None, date | None, date | None, str | None]:
+    """Compute strictly point-in-time, split-consistent TTM Diluted EPS.
+
+    Safeguards both ``ytd_rollforward`` and ``four_quarters`` EPS calculations
+    across forward and reverse stock-split boundaries using ONLY facts with
+    ``filed <= cutoff``:
+      1. Infers the exact SEC-derived split factor per prior-filing component
+         from same-period comparative restatements in diluted shares (preferred)
+         or EPS (verified against prior-filing share scale & NetIncome so Q4
+         splits and accounting restatements never false-trigger), and normalizes
+         each earlier component onto the latest filing's post-split share basis.
+      2. Cross-checks the resulting TTM EPS against the split-invariant identity
+         ``ttm_net_income / latest_post_split_diluted_shares``; if a material
+         disagreement persists and within-latest-filing ``NetIncome / shares``
+         matches reported latest EPS, falls back to ``ttm_net_income / latest_shares``.
+    """
+    eps_history = _collect_duration_fact_history(us_gaap, _EPS_TAGS, "USD/shares", cutoff)
+    if not eps_history:
+        return None, None, None, None, None
+
+    eps_facts = _dedupe_latest_duration_facts(eps_history)
+    target_end = anchor_end
+    if target_end is None:
+        target_end = _latest_end_date(eps_facts)
+    else:
+        near = [f.end for f in eps_facts if abs((f.end - target_end).days) <= 5]
+        if near:
+            target_end = max(near)
+        else:
+            latest = _latest_end_date(eps_facts)
+            if latest is None or abs((target_end - latest).days) > 105:
+                return None, None, None, None, None
+            target_end = latest
+
+    if target_end is None:
+        return None, None, None, None, None
+
+    method, components = _select_ttm_components(eps_facts, target_end)
+    if method is None or not components:
+        return None, None, target_end, None, None
+
+    # Direct annual 10-K is from a single filing and cannot cross a split boundary
+    if method == "annual_10k":
+        best = components[0]
+        return best.val, "annual_10k", target_end, best.filed, best.form
+
+    shares_history = _collect_duration_fact_history(us_gaap, _DILUTED_SHARES_TAGS, "shares", cutoff)
+    ni_history = _collect_duration_fact_history(us_gaap, _NET_INCOME_TAGS, "USD", cutoff)
+
+    anchor = components[0]
+    any_split_detected = False
+
+    if method == "ytd_rollforward":
+        ytd_curr, fy_prior, ytd_prior = components
+        pref_periods = ((ytd_prior.start, ytd_prior.end),)
+        s_fy, fy_split = _infer_component_split_factor(
+            fy_prior,
+            ytd_curr,
+            eps_history=eps_history,
+            shares_history=shares_history,
+            ni_history=ni_history,
+            preferred_periods=pref_periods,
+        )
+        s_yp, yp_split = _infer_component_split_factor(
+            ytd_prior,
+            ytd_curr,
+            eps_history=eps_history,
+            shares_history=shares_history,
+            ni_history=ni_history,
+            preferred_periods=pref_periods,
+        )
+        any_split_detected = fy_split or yp_split
+        ttm_eps = ytd_curr.val + (fy_prior.val / s_fy) - (ytd_prior.val / s_yp)
+        max_filed = max(ytd_curr.filed, fy_prior.filed, ytd_prior.filed)
+    elif method == "four_quarters":
+        q4 = components[0]
+        total = q4.val
+        for q in components[1:]:
+            s_q, q_split = _infer_component_split_factor(
+                q,
+                q4,
+                eps_history=eps_history,
+                shares_history=shares_history,
+                ni_history=ni_history,
+            )
+            any_split_detected = any_split_detected or q_split
+            total += q.val / s_q
+        ttm_eps = total
+        max_filed = max(q.filed for q in components)
+    else:
+        return None, None, target_end, None, None
+
+    if not math.isfinite(ttm_eps):
+        return None, None, target_end, None, None
+
+    # ── Layer 2 Cross-Check: split-invariant TTM Net Income / latest post-split diluted shares ──
+    if (
+        ttm_net_income is not None
+        and math.isfinite(ttm_net_income)
+        and ni_end is not None
+        and abs((ni_end - target_end).days) <= 5
+        and shares_history
+    ):
+        shares_latest = _dedupe_latest_duration_facts(shares_history)
+        near_sh = [
+            f for f in shares_latest
+            if abs((f.end - target_end).days) <= 5 and f.val > 0
+        ]
+        if near_sh:
+            latest_sh = max(
+                near_sh,
+                key=lambda f: (f.filed == anchor.filed, f.filed, -f.priority, f.days),
+            )
+            ni_implied_eps = ttm_net_income / latest_sh.val
+            if _eps_disagrees_materially(ttm_eps, ni_implied_eps):
+                # Confirm NetIncome/shares is a faithful proxy for Diluted EPS inside the
+                # latest filing itself (avoids overriding issuers with large preferred dividends
+                # or noncontrolling interests when no split occurred).
+                ni_latest = _dedupe_latest_duration_facts(ni_history)
+                ni_anchor_cands = [
+                    f for f in ni_latest
+                    if _period_matches(f.start, f.end, anchor.start, anchor.end)
+                ]
+                sh_anchor_cands = [
+                    f for f in shares_latest
+                    if _period_matches(f.start, f.end, anchor.start, anchor.end) and f.val > 0
+                ]
+                ni_proxy_faithful = any_split_detected
+                if ni_anchor_cands and sh_anchor_cands:
+                    ni_a = max(ni_anchor_cands, key=lambda f: (f.filed, -f.priority))
+                    sh_a = max(sh_anchor_cands, key=lambda f: (f.filed, -f.priority))
+                    anchor_ni_eps = ni_a.val / sh_a.val
+                    if abs(anchor.val - anchor_ni_eps) <= 0.10:
+                        ni_proxy_faithful = True
+                    elif (anchor.val * anchor_ni_eps) > 0:
+                        a_ratio = anchor.val / anchor_ni_eps
+                        ni_proxy_faithful = (1.0 / 1.43) <= a_ratio <= 1.43
+                    else:
+                        ni_proxy_faithful = False
+
+                if ni_proxy_faithful:
+                    logger.debug(
+                        "Split-consistency EPS cross-check fallback at %s: "
+                        "computed=%.4f vs ni/shares=%.4f -> using ni/shares",
+                        target_end.isoformat(),
+                        ttm_eps,
+                        ni_implied_eps,
+                    )
+                    ttm_eps = ni_implied_eps
+                    filed_candidates = [d for d in (max_filed, latest_sh.filed, ni_filed) if d is not None]
+                    max_filed = max(filed_candidates)
+
+    if max_filed > cutoff:
+        raise RuntimeError(
+            f"PIT lookahead violation in split-consistent TTM EPS: filed={max_filed} > cutoff={cutoff}"
+        )
+
+    return ttm_eps, method, target_end, max_filed, anchor.form
 
 
 def _latest_end_date(facts: list[_DurationFact]) -> date | None:
@@ -889,13 +1435,18 @@ def extract_pit_fundamentals_from_facts(
                 op_filed = max(d for d in (pt_filed, nonop_filed) if d is not None)
 
     # 4. Net Income TTM
-    ttm_ni, _, _, ni_filed, _, _ = _compute_ttm_for_concept(
+    ttm_ni, _, ni_end, ni_filed, _, _ = _compute_ttm_for_concept(
         us_gaap, _NET_INCOME_TAGS, "USD", cutoff, anchor_end=rev_end
     )
 
-    # 5. Diluted EPS TTM
-    ttm_eps, _, _, eps_filed, _, _ = _compute_ttm_for_concept(
-        us_gaap, _EPS_TAGS, "USD/shares", cutoff, anchor_end=rev_end
+    # 5. Diluted EPS TTM (strictly point-in-time & stock-split consistent)
+    ttm_eps, _, _, eps_filed, _ = _compute_split_consistent_ttm_eps(
+        us_gaap,
+        cutoff,
+        anchor_end=rev_end,
+        ttm_net_income=ttm_ni,
+        ni_end=ni_end,
+        ni_filed=ni_filed,
     )
     if ttm_eps is not None:
         ttm_eps = round(ttm_eps, 4)

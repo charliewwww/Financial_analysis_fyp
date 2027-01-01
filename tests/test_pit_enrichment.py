@@ -512,6 +512,446 @@ class TestPitFundamentalsSecZeroLookahead:
         assert f_2026["ttm_revenue"] == 500_000_000_000.0
         assert f_2026["latest_filing_date"] == "2026-02-25"
 
+    def test_ytd_rollforward_10_to_1_split_boundary_exact_and_zero_lookahead(self):
+        """10:1 split between FY_prior 10-K and post-split Q3 10-Q normalizes FY_prior onto post-split basis with zero lookahead."""
+        def _facts(*, include_shares: bool = True, include_post_cutoff_poison: bool = False) -> dict:
+            rev = [
+                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2023-11-21", "form": "10-Q", "val": 38_819_000_000},
+                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2024-11-20", "form": "10-Q", "val": 38_819_000_000},
+                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 60_922_000_000},
+                {"start": "2024-01-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 91_166_000_000},
+            ]
+            ni = [
+                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2023-11-21", "form": "10-Q", "val": 17_475_000_000},
+                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2024-11-20", "form": "10-Q", "val": 17_475_000_000},
+                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 29_760_000_000},
+                {"start": "2024-01-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 50_789_000_000},
+            ]
+            eps = [
+                # Pre-split 9M FY24 (filed 2023-11-21) vs restated post-split 9M FY24 (filed 2024-11-20)
+                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2023-11-21", "form": "10-Q", "val": 7.01},
+                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2024-11-20", "form": "10-Q", "val": 0.70},
+                # Pre-split FY24 10-K (filed 2024-02-21; NOT yet restated as of 2025-01-17!)
+                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 11.93},
+                # Post-split 9M FY25 (filed 2024-11-20)
+                {"start": "2024-01-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 2.04},
+            ]
+            shares = [
+                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2023-11-21", "form": "10-Q", "val": 2_494_000_000},
+                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2024-11-20", "form": "10-Q", "val": 24_940_000_000},
+                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 2_494_000_000},
+                {"start": "2024-01-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 24_837_000_000},
+            ]
+            if include_post_cutoff_poison:
+                # Post-cutoff FY25 10-K & a fake +1d future 5:1 split canary MUST be 100% ignored on 2025-01-17
+                eps.extend([
+                    {"start": "2023-01-30", "end": "2024-01-28", "filed": "2025-02-26", "form": "10-K", "val": 1.19},
+                    {"start": "2024-01-29", "end": "2025-01-26", "filed": "2025-02-26", "form": "10-K", "val": 2.94},
+                    {"start": "2023-01-30", "end": "2023-10-29", "filed": "2025-01-18", "form": "10-Q/A", "val": 0.14},
+                ])
+                shares.extend([
+                    {"start": "2023-01-30", "end": "2024-01-28", "filed": "2025-02-26", "form": "10-K", "val": 24_940_000_000},
+                    {"start": "2023-01-30", "end": "2023-10-29", "filed": "2025-01-18", "form": "10-Q/A", "val": 124_700_000_000},
+                ])
+            us_gaap = {
+                "Revenues": {"units": {"USD": rev}},
+                "NetIncomeLoss": {"units": {"USD": ni}},
+                "EarningsPerShareDiluted": {"units": {"USD/shares": eps}},
+            }
+            if include_shares:
+                us_gaap["WeightedAverageNumberOfDilutedSharesOutstanding"] = {"units": {"shares": shares}}
+            return {"entityName": "SPLIT CORP", "facts": {"us-gaap": us_gaap}}
+
+        res_clean = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "SPLT", "2025-01-17", _facts(include_shares=True, include_post_cutoff_poison=False), spot_price=137.13
+        )
+        res_poison = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "SPLT", "2025-01-17", _facts(include_shares=True, include_post_cutoff_poison=True), spot_price=137.13
+        )
+
+        # Bit-for-bit identical despite post-cutoff restatements & +1d future split canary
+        assert res_clean == res_poison
+        assert res_clean["ttm_method"] == "ytd_rollforward"
+        assert res_clean["latest_filing_date"] == "2024-11-20"
+        # 2.04 + (11.93 / 10.0) - 0.70 = 2.533 (NOT 13.27!)
+        assert res_clean["ttm_eps"] == pytest.approx(2.533, abs=0.002)
+        assert res_clean["pit_pe_ratio"] == pytest.approx(54.14, abs=0.1)
+
+        # Even when WeightedAverageNumberOfDilutedSharesOutstanding is absent (e.g. multi-class issuer),
+        # Tier 3 same-period EPS restatement (7.01 / 0.70) still resolves the 10:1 split cleanly!
+        res_no_shares = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "SPLT", "2025-01-17", _facts(include_shares=False), spot_price=137.13
+        )
+        assert res_no_shares["ttm_eps"] == pytest.approx(2.5313, abs=0.005)
+        assert res_no_shares["pit_pe_ratio"] == pytest.approx(54.17, abs=0.2)
+
+    def test_four_quarter_split_boundary_pre_and_post_split_quarters(self):
+        """4-quarter EPS summation across a 10:1 split boundary adjusts only pre-split quarters."""
+        # Case A: 1 pre-split quarter (Q1) + 3 post-split quarters (Q2, Q3, Q4), no annual 10-K
+        facts_1_pre = {
+            "entityName": "QTR SPLIT CO",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-01", "form": "10-Q", "val": 10_000_000_000},
+                                {"start": "2024-04-01", "end": "2024-06-30", "filed": "2024-08-01", "form": "10-Q", "val": 12_000_000_000},
+                                {"start": "2024-07-01", "end": "2024-09-30", "filed": "2024-11-01", "form": "10-Q", "val": 14_000_000_000},
+                                {"start": "2024-10-01", "end": "2024-12-31", "filed": "2025-02-01", "form": "10-Q", "val": 16_000_000_000},
+                            ]
+                        }
+                    },
+                    "NetIncomeLoss": {
+                        "units": {
+                            "USD": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-01", "form": "10-Q", "val": 5_000_000_000},
+                                {"start": "2024-04-01", "end": "2024-06-30", "filed": "2024-08-01", "form": "10-Q", "val": 6_000_000_000},
+                                {"start": "2024-07-01", "end": "2024-09-30", "filed": "2024-11-01", "form": "10-Q", "val": 7_000_000_000},
+                                {"start": "2024-10-01", "end": "2024-12-31", "filed": "2025-02-01", "form": "10-Q", "val": 8_000_000_000},
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                # Pre-split Q1 (1B shares -> $5.00); split 10:1 before Q2 -> $0.60, $0.70, $0.80
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-01", "form": "10-Q", "val": 5.00},
+                                {"start": "2024-04-01", "end": "2024-06-30", "filed": "2024-08-01", "form": "10-Q", "val": 0.60},
+                                {"start": "2024-07-01", "end": "2024-09-30", "filed": "2024-11-01", "form": "10-Q", "val": 0.70},
+                                {"start": "2024-10-01", "end": "2024-12-31", "filed": "2025-02-01", "form": "10-Q", "val": 0.80},
+                            ]
+                        }
+                    },
+                    "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                        "units": {
+                            "shares": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-01", "form": "10-Q", "val": 1_000_000_000},
+                                {"start": "2024-04-01", "end": "2024-06-30", "filed": "2024-08-01", "form": "10-Q", "val": 10_000_000_000},
+                                {"start": "2024-07-01", "end": "2024-09-30", "filed": "2024-11-01", "form": "10-Q", "val": 10_000_000_000},
+                                {"start": "2024-10-01", "end": "2024-12-31", "filed": "2025-02-01", "form": "10-Q", "val": 10_000_000_000},
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+        res_a = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "QSP", "2025-03-01", facts_1_pre, spot_price=104.0
+        )
+        assert res_a["ttm_method"] == "four_quarters"
+        # 0.50 + 0.60 + 0.70 + 0.80 = 2.60 (NOT 7.10!)
+        assert res_a["ttm_eps"] == pytest.approx(2.60, abs=0.002)
+        assert res_a["pit_pe_ratio"] == pytest.approx(40.0, abs=0.1)
+
+        # Case B: 2 pre-split quarters + 2 post-split quarters WITH comparative restatement in Q4
+        facts_2_pre = {
+            "entityName": "QTR SPLIT2 CO",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2023-10-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-Q", "val": 22_000_000_000},
+                                {"start": "2024-01-29", "end": "2024-04-28", "filed": "2024-05-29", "form": "10-Q", "val": 26_000_000_000},
+                                {"start": "2024-04-29", "end": "2024-07-28", "filed": "2024-08-28", "form": "10-Q", "val": 30_000_000_000},
+                                {"start": "2024-07-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 35_000_000_000},
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                # Prior-year comparative Q3 (pre-split 3.71 -> post-split 0.37)
+                                {"start": "2023-07-31", "end": "2023-10-29", "filed": "2023-11-21", "form": "10-Q", "val": 3.71},
+                                {"start": "2023-07-31", "end": "2023-10-29", "filed": "2024-11-20", "form": "10-Q", "val": 0.37},
+                                # 2 pre-split + 2 post-split quarters
+                                {"start": "2023-10-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-Q", "val": 4.92},
+                                {"start": "2024-01-29", "end": "2024-04-28", "filed": "2024-05-29", "form": "10-Q", "val": 5.98},
+                                {"start": "2024-04-29", "end": "2024-07-28", "filed": "2024-08-28", "form": "10-Q", "val": 0.67},
+                                {"start": "2024-07-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 0.78},
+                            ]
+                        }
+                    },
+                    "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                        "units": {
+                            "shares": [
+                                {"start": "2023-07-31", "end": "2023-10-29", "filed": "2023-11-21", "form": "10-Q", "val": 2_494_000_000},
+                                {"start": "2023-07-31", "end": "2023-10-29", "filed": "2024-11-20", "form": "10-Q", "val": 24_940_000_000},
+                                {"start": "2023-10-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-Q", "val": 2_494_000_000},
+                                {"start": "2024-01-29", "end": "2024-04-28", "filed": "2024-05-29", "form": "10-Q", "val": 2_489_000_000},
+                                {"start": "2024-04-29", "end": "2024-07-28", "filed": "2024-08-28", "form": "10-Q", "val": 24_848_000_000},
+                                {"start": "2024-07-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 24_774_000_000},
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+        res_b = pit_fundamentals.extract_pit_fundamentals_from_facts("QSP2", "2025-01-17", facts_2_pre)
+        assert res_b["ttm_method"] == "four_quarters"
+        # 0.78 + 0.67 + 5.98/10 + 4.92/10 = 2.54 (NOT 12.35!)
+        assert res_b["ttm_eps"] == pytest.approx(2.54, abs=0.002)
+
+    def test_reverse_split_and_no_false_trigger_on_q4_split_or_gaap_restatement(self):
+        """Handles 1:10 reverse splits cleanly, while never double-adjusting Q4 splits or GAAP earnings restatements."""
+        # 1) 1-for-10 reverse split (S = 0.1): FY_prior $0.50 -> $5.00 post-split; TTM = 4.00 + 5.00 - 3.00 = 6.00
+        rev_split_facts = {
+            "entityName": "REV SPLIT CO",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2023-01-01", "end": "2023-09-30", "filed": "2024-11-05", "form": "10-Q", "val": 300_000_000},
+                                {"start": "2023-01-01", "end": "2023-12-31", "filed": "2024-02-20", "form": "10-K", "val": 500_000_000},
+                                {"start": "2024-01-01", "end": "2024-09-30", "filed": "2024-11-05", "form": "10-Q", "val": 400_000_000},
+                            ]
+                        }
+                    },
+                    "NetIncomeLoss": {
+                        "units": {
+                            "USD": [
+                                {"start": "2023-01-01", "end": "2023-09-30", "filed": "2023-11-05", "form": "10-Q", "val": 30_000_000},
+                                {"start": "2023-01-01", "end": "2023-09-30", "filed": "2024-11-05", "form": "10-Q", "val": 30_000_000},
+                                {"start": "2023-01-01", "end": "2023-12-31", "filed": "2024-02-20", "form": "10-K", "val": 50_000_000},
+                                {"start": "2024-01-01", "end": "2024-09-30", "filed": "2024-11-05", "form": "10-Q", "val": 40_000_000},
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                {"start": "2023-01-01", "end": "2023-09-30", "filed": "2023-11-05", "form": "10-Q", "val": 0.30},
+                                {"start": "2023-01-01", "end": "2023-09-30", "filed": "2024-11-05", "form": "10-Q", "val": 3.00},
+                                {"start": "2023-01-01", "end": "2023-12-31", "filed": "2024-02-20", "form": "10-K", "val": 0.50},
+                                {"start": "2024-01-01", "end": "2024-09-30", "filed": "2024-11-05", "form": "10-Q", "val": 4.00},
+                            ]
+                        }
+                    },
+                    "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                        "units": {
+                            "shares": [
+                                {"start": "2023-01-01", "end": "2023-09-30", "filed": "2023-11-05", "form": "10-Q", "val": 100_000_000},
+                                {"start": "2023-01-01", "end": "2023-09-30", "filed": "2024-11-05", "form": "10-Q", "val": 10_000_000},
+                                {"start": "2023-01-01", "end": "2023-12-31", "filed": "2024-02-20", "form": "10-K", "val": 100_000_000},
+                                {"start": "2024-01-01", "end": "2024-09-30", "filed": "2024-11-05", "form": "10-Q", "val": 10_000_000},
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+        res_rev = pit_fundamentals.extract_pit_fundamentals_from_facts("RVSP", "2025-01-17", rev_split_facts)
+        assert res_rev["ttm_eps"] == pytest.approx(6.00, abs=0.002)
+
+        # 2) Q4 split where FY_prior 10-K is ALREADY post-split (like AAPL FY20 10-K & NVDA FY25 10-K):
+        #    old ytd_prior (2020-05-01) was pre-split, split happened in Aug 2020, FY20 10-K (2020-10-30) is ALREADY post-split!
+        q4_split_facts = {
+            "entityName": "Q4 SPLIT CO",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2019-09-29", "end": "2020-03-28", "filed": "2021-04-29", "form": "10-Q", "val": 150_000_000_000},
+                                {"start": "2019-09-29", "end": "2020-09-26", "filed": "2020-10-30", "form": "10-K", "val": 274_515_000_000},
+                                {"start": "2020-09-27", "end": "2021-03-27", "filed": "2021-04-29", "form": "10-Q", "val": 201_023_000_000},
+                            ]
+                        }
+                    },
+                    "NetIncomeLoss": {
+                        "units": {
+                            "USD": [
+                                {"start": "2019-09-29", "end": "2020-03-28", "filed": "2020-05-01", "form": "10-Q", "val": 33_485_000_000},
+                                {"start": "2019-09-29", "end": "2020-03-28", "filed": "2021-04-29", "form": "10-Q", "val": 33_485_000_000},
+                                {"start": "2019-09-29", "end": "2020-09-26", "filed": "2020-10-30", "form": "10-K", "val": 57_411_000_000},
+                                {"start": "2020-09-27", "end": "2021-03-27", "filed": "2021-04-29", "form": "10-Q", "val": 52_385_000_000},
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                {"start": "2019-09-29", "end": "2020-03-28", "filed": "2020-05-01", "form": "10-Q", "val": 7.56},
+                                {"start": "2019-09-29", "end": "2020-03-28", "filed": "2021-04-29", "form": "10-Q", "val": 1.89},
+                                {"start": "2019-09-29", "end": "2020-09-26", "filed": "2020-10-30", "form": "10-K", "val": 3.28},
+                                {"start": "2020-09-27", "end": "2021-03-27", "filed": "2021-04-29", "form": "10-Q", "val": 3.08},
+                            ]
+                        }
+                    },
+                    "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                        "units": {
+                            "shares": [
+                                {"start": "2019-09-29", "end": "2020-03-28", "filed": "2020-05-01", "form": "10-Q", "val": 4_429_648_000},
+                                {"start": "2019-09-29", "end": "2020-03-28", "filed": "2021-04-29", "form": "10-Q", "val": 17_718_591_000},
+                                {"start": "2019-09-29", "end": "2020-09-26", "filed": "2020-10-30", "form": "10-K", "val": 17_528_214_000},
+                                {"start": "2020-09-27", "end": "2021-03-27", "filed": "2021-04-29", "form": "10-Q", "val": 17_021_423_000},
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+        res_q4 = pit_fundamentals.extract_pit_fundamentals_from_facts("Q4SP", "2021-05-15", q4_split_facts)
+        # MUST keep exact 3.08 + 3.28 - 1.89 = 4.47 (NOT falsely divide 3.28 by 4!)
+        assert res_q4["ttm_eps"] == pytest.approx(4.47, abs=0.002)
+
+        # 3) Non-split GAAP earnings restatement (like TSLA ASU 2023-08 crypto fair value): shares unchanged -> S = 1.0
+        gaap_restate_facts = {
+            "entityName": "GAAP RESTATE CO",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2025-04-23", "form": "10-Q", "val": 21_301_000_000},
+                                {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-01-30", "form": "10-K", "val": 97_690_000_000},
+                                {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-04-23", "form": "10-Q", "val": 19_335_000_000},
+                            ]
+                        }
+                    },
+                    "NetIncomeLoss": {
+                        "units": {
+                            "USD": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-04-24", "form": "10-Q", "val": 1_129_000_000},
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2025-04-23", "form": "10-Q", "val": 1_390_000_000},
+                                {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-01-30", "form": "10-K", "val": 7_091_000_000},
+                                {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-04-23", "form": "10-Q", "val": 409_000_000},
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-04-24", "form": "10-Q", "val": 0.34},
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2025-04-23", "form": "10-Q", "val": 0.41},
+                                {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-01-30", "form": "10-K", "val": 2.04},
+                                {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-04-23", "form": "10-Q", "val": 0.12},
+                            ]
+                        }
+                    },
+                    "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                        "units": {
+                            "shares": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-04-24", "form": "10-Q", "val": 3_484_000_000},
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2025-04-23", "form": "10-Q", "val": 3_484_000_000},
+                                {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-01-30", "form": "10-K", "val": 3_498_000_000},
+                                {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-04-23", "form": "10-Q", "val": 3_521_000_000},
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+        res_gaap = pit_fundamentals.extract_pit_fundamentals_from_facts("GRST", "2025-06-06", gaap_restate_facts)
+        # 0.12 + 2.04 - 0.41 = 1.75 exact (NOT distorted by 0.34/0.41!)
+        assert res_gaap["ttm_eps"] == pytest.approx(1.75, abs=0.002)
+
+    def test_layer2_ni_per_diluted_share_fallback_and_preferred_dividend_guard(self):
+        """Layer 2 falls back to TTM Net Income / latest diluted shares when rollforward EPS is corrupted without historical shares,
+        while preserving exact GAAP EPS for non-split preferred-dividend issuers."""
+        # 1) Corrupted split rollforward with ONLY latest post-split diluted shares (no historical share tags, no old ytd_prior)
+        fallback_facts = {
+            "entityName": "FALLBACK CO",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2024-11-20", "form": "10-Q", "val": 38_819_000_000},
+                                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 60_922_000_000},
+                                {"start": "2024-01-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 91_166_000_000},
+                            ]
+                        }
+                    },
+                    "NetIncomeLoss": {
+                        "units": {
+                            "USD": [
+                                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2024-11-20", "form": "10-Q", "val": 17_475_000_000},
+                                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 29_760_000_000},
+                                {"start": "2024-01-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 50_789_000_000},
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                {"start": "2023-01-30", "end": "2023-10-29", "filed": "2024-11-20", "form": "10-Q", "val": 0.70},
+                                # Pre-split FY_prior without any earlier ytd_prior filing
+                                {"start": "2023-01-30", "end": "2024-01-28", "filed": "2024-02-21", "form": "10-K", "val": 11.93},
+                                {"start": "2024-01-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 2.04},
+                            ]
+                        }
+                    },
+                    "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                        "units": {
+                            "shares": [
+                                {"start": "2024-01-29", "end": "2024-10-27", "filed": "2024-11-20", "form": "10-Q", "val": 24_837_000_000},
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+        res_fb = pit_fundamentals.extract_pit_fundamentals_from_facts(
+            "FBCO", "2025-01-17", fallback_facts, spot_price=137.13
+        )
+        # TTM NI = 50.789B + 29.760B - 17.475B = 63.074B; 63.074B / 24.837B = 2.5395
+        assert res_fb["ttm_eps"] == pytest.approx(2.5395, abs=0.005)
+        assert res_fb["pit_pe_ratio"] == pytest.approx(54.0, abs=0.2)
+
+        # 2) Preferred-dividend issuer with NO split: NetIncome/shares is 2x Diluted EPS even inside latest 10-Q
+        pref_div_facts = {
+            "entityName": "PREF BANK",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2025-05-01", "form": "10-Q", "val": 10_000_000_000},
+                                {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 40_000_000_000},
+                                {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-01", "form": "10-Q", "val": 11_000_000_000},
+                            ]
+                        }
+                    },
+                    "NetIncomeLoss": {
+                        "units": {
+                            "USD": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-01", "form": "10-Q", "val": 2_000_000_000},
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2025-05-01", "form": "10-Q", "val": 2_000_000_000},
+                                {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 8_000_000_000},
+                                {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-01", "form": "10-Q", "val": 2_200_000_000},
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-01", "form": "10-Q", "val": 1.00},
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2025-05-01", "form": "10-Q", "val": 1.00},
+                                {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 4.00},
+                                {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-01", "form": "10-Q", "val": 1.10},
+                            ]
+                        }
+                    },
+                    "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                        "units": {
+                            "shares": [
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2024-05-01", "form": "10-Q", "val": 1_000_000_000},
+                                {"start": "2024-01-01", "end": "2024-03-31", "filed": "2025-05-01", "form": "10-Q", "val": 1_000_000_000},
+                                {"start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-20", "form": "10-K", "val": 1_000_000_000},
+                                {"start": "2025-01-01", "end": "2025-03-31", "filed": "2025-05-01", "form": "10-Q", "val": 1_000_000_000},
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+        res_pref = pit_fundamentals.extract_pit_fundamentals_from_facts("PBNK", "2025-06-06", pref_div_facts)
+        # MUST keep true GAAP Diluted EPS = 1.10 + 4.00 - 1.00 = 4.10 (NOT overwritten by 8.20!)
+        assert res_pref["ttm_eps"] == pytest.approx(4.10, abs=0.002)
+
 
 # ═══════════════════════════════════════════════════════════════════
 # 3. HKEX (.HK) 60-Day Statutory Lag Guard & No stock.info Tripwire
