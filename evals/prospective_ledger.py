@@ -75,6 +75,10 @@ from app.services import horizon as horizon_svc  # noqa: E402
 from app.services.chief_strategist import (  # noqa: E402
     _clamp_conviction,
     _rule_based_verdict,
+    alpha_risk_overlay_horizon_verdict,
+    calibrated_house_horizons,
+    calibrated_rule_based_verdict,
+    evaluate_live_alpha_risk_overlay,
 )
 from data_sources.price_horizon import close_at_horizon  # noqa: E402
 from evals.point_in_time import _parse_cutoff_date, fetch_point_in_time  # noqa: E402
@@ -143,6 +147,8 @@ SINGLE_LLM_PROMPT_TEMPLATE = (
 
 _VALID_MODES = frozenset({"full-desk", "single-llm"})
 _VALID_EXECUTIONS = frozenset({"next_open", "close"})
+DEFAULT_VERDICT_POLICY = "baseline"
+VALID_VERDICT_POLICIES = frozenset({"baseline", "quorum", "alpha_risk_overlay"})
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _SNAPSHOT_FILENAME_RE = re.compile(r"^week_(\d{4}-\d{2}-\d{2})_inputs\.json$")
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
@@ -323,6 +329,32 @@ def _normalize_horizon_stance(raw_val: Any) -> str | None:
     if text in {"ABSTAIN", "INSUFFICIENT", "PASS"}:
         return "NO_EDGE"
     return None
+
+
+def _normalize_verdict_policy(raw_val: Any) -> str:
+    """Validate and normalize full-desk House verdict policy (default 'baseline')."""
+    if raw_val is None:
+        return DEFAULT_VERDICT_POLICY
+    text = str(raw_val).strip().lower()
+    if not text:
+        return DEFAULT_VERDICT_POLICY
+    if text not in VALID_VERDICT_POLICIES:
+        raise LedgerError(
+            f"Unsupported verdict_policy {raw_val!r}: expected one of {sorted(VALID_VERDICT_POLICIES)}"
+        )
+    return text
+
+
+def _record_verdict_policy(row: dict[str, Any]) -> str:
+    """Resolve the effective verdict policy of a ledger prediction row (Week 1 compatible)."""
+    if str(row.get("mode") or "").strip().lower() != "full-desk":
+        return DEFAULT_VERDICT_POLICY
+    raw = row.get("verdict_policy")
+    if raw is None and isinstance(row.get("house_verdict"), dict):
+        raw = row["house_verdict"].get("verdict_policy")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_VERDICT_POLICY
+    return str(raw).strip().lower()
 
 
 def _prediction_direction_for_horizon(
@@ -1089,6 +1121,11 @@ def _parse_model_response(
         if iv > 0:
             invalidation_price = iv
 
+    veto_directional = bool(
+        raw_json.get("veto_directional") is True
+        or (not text.strip() and fb.get("veto_directional") is True)
+    )
+
     return {
         "direction": signal,
         "unparsed": signal is None,
@@ -1100,6 +1137,7 @@ def _parse_model_response(
         "invalidation_price": invalidation_price,
         "one_line": one_line[:400],
         "horizons": horizons,
+        "veto_directional": veto_directional,
     }
 
 
@@ -1215,11 +1253,228 @@ def _expand_incoming_predictions(payload: dict[str, Any]) -> list[tuple[str, str
     return expanded
 
 
+def _validation_weight_for_status(val_status: Any) -> float:
+    text = str(val_status or "").upper()
+    return 0.5 if ("FAIL" in text or "WARN" in text) else 1.0
+
+
+def _synthesize_full_desk_for_policy(
+    ticker: str,
+    specialist_votes: list[dict[str, Any]],
+    pit_snapshot: dict[str, Any],
+    generated_at: str,
+    *,
+    verdict_policy: str = DEFAULT_VERDICT_POLICY,
+) -> dict[str, Any]:
+    """Synthesize full-desk 5d + multi-horizon House verdict under ``baseline``,
+    ``quorum``, or ``alpha_risk_overlay`` from parsed ``specialist_votes``."""
+    pol = _normalize_verdict_policy(verdict_policy)
+
+    analyst_views: list[ChiefVerdictAnalystView] = []
+    horizon_inputs: list[dict[str, Any]] = []
+    overlay_views: list[dict[str, Any]] = []
+    overlay_horizon_inputs: list[dict[str, Any]] = []
+    val_weights: dict[Any, float] = {}
+    probs: list[float] = []
+    exp_moves: list[float] = []
+    weighted_probs: list[tuple[float, float]] = []
+    weighted_exps: list[tuple[float, float]] = []
+    unparsed_count = 0
+
+    for idx, vote in enumerate(specialist_votes, start=1):
+        agent_id = vote.get("agent_id") if isinstance(vote.get("agent_id"), int) else idx
+        agent_name = str(vote.get("agent_name") or f"Analyst_{idx}")
+        direction = vote.get("direction")
+        conviction = vote.get("conviction")
+        is_unparsed = bool(vote.get("unparsed")) or direction is None
+        if is_unparsed:
+            unparsed_count += 1
+
+        w = _validation_weight_for_status(vote.get("validation_status"))
+        val_weights[agent_id] = w
+
+        p_up = vote.get("probability_up")
+        if horizon_svc._is_finite_real(p_up):
+            probs.append(float(p_up))
+            weighted_probs.append((float(p_up), w))
+        e_mv = vote.get("expected_move_pct")
+        if horizon_svc._is_finite_real(e_mv):
+            exp_moves.append(float(e_mv))
+            weighted_exps.append((float(e_mv), w))
+
+        one_line = str(vote.get("one_line") or "")
+        if direction in {"BULLISH", "BEARISH", "NEUTRAL"} and conviction is not None:
+            analyst_views.append(
+                ChiefVerdictAnalystView(
+                    agent_id=agent_id,
+                    agent_name=agent_name,
+                    signal=direction,
+                    conviction=conviction,
+                    one_line=one_line,
+                )
+            )
+        horizons_dict = vote.get("horizons") if isinstance(vote.get("horizons"), dict) else {}
+        horizon_inputs.append({
+            "agent_id": agent_id,
+            "name": agent_name,
+            "horizons": horizons_dict,
+            "hit_rate": None,
+            "hit_rates": {},
+        })
+        overlay_views.append({
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "signal": direction or "NO_EDGE",
+            "conviction": conviction if conviction is not None else 1,
+            "one_line": one_line,
+            "weight": w,
+            "probability_up": p_up if horizon_svc._is_finite_real(p_up) else None,
+            "expected_move_pct": e_mv if horizon_svc._is_finite_real(e_mv) else None,
+            "veto_directional": bool(vote.get("veto_directional", False)),
+            "error": bool(vote.get("error")),
+        })
+        overlay_horizon_inputs.append({
+            "agent_id": agent_id,
+            "name": agent_name,
+            "weight": w,
+            "probability_up": p_up if horizon_svc._is_finite_real(p_up) else None,
+            "expected_move_pct": e_mv if horizon_svc._is_finite_real(e_mv) else None,
+            "veto_directional": bool(vote.get("veto_directional", False)),
+            "error": bool(vote.get("error")),
+            "horizons": horizons_dict,
+            "hit_rate": None,
+            "hit_rates": {},
+        })
+
+    all_unparsed = bool(specialist_votes) and unparsed_count == len(specialist_votes)
+
+    if pol == "alpha_risk_overlay":
+        overlay_res = evaluate_live_alpha_risk_overlay(
+            ticker,
+            overlay_views,
+            market_snapshot=pit_snapshot,
+            generated_at=generated_at,
+            weights=val_weights,
+        )
+        house_horizons = horizon_svc.combine_horizon_stances(horizon_inputs)
+        house_horizons["short"] = alpha_risk_overlay_horizon_verdict(
+            ticker,
+            overlay_horizon_inputs,
+            horizon_key="short",
+            generated_at=generated_at,
+            weights=val_weights,
+            vix_level=overlay_res["vix_level"],
+            round_trip_cost_bps=overlay_res["round_trip_cost_bps"],
+        )
+        house_horizons["medium"] = alpha_risk_overlay_horizon_verdict(
+            ticker,
+            overlay_horizon_inputs,
+            horizon_key="medium",
+            generated_at=generated_at,
+            weights=val_weights,
+            vix_level=overlay_res["vix_level"],
+            round_trip_cost_bps=overlay_res["round_trip_cost_bps"],
+        )
+        action = overlay_res["action"]
+        return {
+            "predicted_direction": None if all_unparsed else action,
+            "conviction": None if all_unparsed else int(overlay_res["conviction"]),
+            "probability_up": None if (all_unparsed or action == "NO_EDGE") else overlay_res["probability_up"],
+            "expected_move_pct": None if (all_unparsed or action == "NO_EDGE") else overlay_res["expected_move_pct"],
+            "unparsed": all_unparsed,
+            "unparsed_specialists": unparsed_count,
+            "house_verdict": {
+                "action": action,
+                "conviction": int(overlay_res["conviction"]),
+                "agreement": overlay_res["agreement"],
+                "deciding_reason": overlay_res["deciding_reason"],
+                "summary": overlay_res["summary"],
+                "risk_assessment": overlay_res["risk_assessment"],
+                "synthesizer": "alpha_risk_overlay",
+                "verdict_policy": "alpha_risk_overlay",
+                "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
+                "overlay_metadata": overlay_res["overlay_metadata"],
+            },
+            "house_horizons": house_horizons,
+        }
+
+    if pol == "quorum":
+        house_verdict_obj = calibrated_rule_based_verdict(
+            ticker,
+            analyst_views,
+            generated_at=generated_at,
+            weights=val_weights,
+            total_bench_size=len(specialist_votes),
+        )
+        house_horizons = calibrated_house_horizons(
+            horizon_inputs,
+            weights=val_weights,
+        )
+        action = house_verdict_obj.action
+        if all_unparsed or action == "NO_EDGE":
+            house_prob = None
+            house_exp = None
+        else:
+            p_wsum = sum(w for _, w in weighted_probs)
+            e_wsum = sum(w for _, w in weighted_exps)
+            house_prob = round(sum(v * w for v, w in weighted_probs) / p_wsum, 4) if p_wsum > 0 else None
+            house_exp = round(sum(v * w for v, w in weighted_exps) / e_wsum, 4) if e_wsum > 0 else None
+        return {
+            "predicted_direction": None if all_unparsed else action,
+            "conviction": None if all_unparsed else int(house_verdict_obj.conviction),
+            "probability_up": house_prob,
+            "expected_move_pct": house_exp,
+            "unparsed": all_unparsed,
+            "unparsed_specialists": unparsed_count,
+            "house_verdict": {
+                "action": action,
+                "conviction": int(house_verdict_obj.conviction),
+                "agreement": house_verdict_obj.agreement,
+                "deciding_reason": house_verdict_obj.deciding_reason,
+                "summary": house_verdict_obj.summary,
+                "synthesizer": "calibrated_quorum",
+                "verdict_policy": "quorum",
+                "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
+            },
+            "house_horizons": house_horizons,
+        }
+
+    # Default "baseline" policy — 100% identical to original Week 1 deterministic synthesis
+    house_verdict_obj = _rule_based_verdict(
+        ticker,
+        analyst_views,
+        generated_at=generated_at,
+    )
+    house_horizons = horizon_svc.combine_horizon_stances(horizon_inputs)
+    house_prob = round(sum(probs) / len(probs), 4) if probs else None
+    house_exp = round(sum(exp_moves) / len(exp_moves), 4) if exp_moves else None
+    return {
+        "predicted_direction": None if all_unparsed else house_verdict_obj.action,
+        "conviction": None if all_unparsed else int(house_verdict_obj.conviction),
+        "probability_up": house_prob,
+        "expected_move_pct": house_exp,
+        "unparsed": all_unparsed,
+        "unparsed_specialists": unparsed_count,
+        "house_verdict": {
+            "action": house_verdict_obj.action,
+            "conviction": int(house_verdict_obj.conviction),
+            "agreement": house_verdict_obj.agreement,
+            "deciding_reason": house_verdict_obj.deciding_reason,
+            "summary": house_verdict_obj.summary,
+            "synthesizer": "rule_based_verdict",
+            "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
+        },
+        "house_horizons": house_horizons,
+    }
+
+
 def _build_full_desk_record_fields(
     ticker: str,
     item: dict[str, Any],
     pit_snapshot: dict[str, Any],
     recorded_at_utc: str,
+    *,
+    verdict_policy: str = DEFAULT_VERDICT_POLICY,
 ) -> dict[str, Any]:
     """Parse 4 specialist outputs and compute deterministic House verdict."""
     specialists = item.get("specialists")
@@ -1251,12 +1506,7 @@ def _build_full_desk_record_fields(
     pit_technicals = list(pit_snapshot.get("technicals") or [])
 
     specialist_votes: list[dict[str, Any]] = []
-    analyst_views: list[ChiefVerdictAnalystView] = []
-    horizon_inputs: list[dict[str, Any]] = []
-    probs: list[float] = []
-    exp_moves: list[float] = []
     raw_hashes: dict[str, str] = {}
-    unparsed_count = 0
 
     for agent_id, agent_name in enumerate(BUILTIN_AGENT_NAMES, start=1):
         spec = by_name[agent_name]
@@ -1267,8 +1517,6 @@ def _build_full_desk_record_fields(
         raw_hashes[agent_name] = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
 
         parsed = _parse_model_response(raw_text, fallback_fields=spec)
-        if parsed["unparsed"]:
-            unparsed_count += 1
 
         val_status = ""
         val_discrepancies = 0
@@ -1280,19 +1528,12 @@ def _build_full_desk_record_fields(
             except Exception:
                 val_status = ""
 
-        direction = parsed["direction"]
-        conviction = parsed["conviction"]
-        if horizon_svc._is_finite_real(parsed["probability_up"]):
-            probs.append(float(parsed["probability_up"]))
-        if horizon_svc._is_finite_real(parsed["expected_move_pct"]):
-            exp_moves.append(float(parsed["expected_move_pct"]))
-
-        specialist_votes.append({
+        vote_entry: dict[str, Any] = {
             "agent_id": agent_id,
             "agent_name": agent_name,
-            "direction": direction,
+            "direction": parsed["direction"],
             "unparsed": bool(parsed["unparsed"]),
-            "conviction": conviction,
+            "conviction": parsed["conviction"],
             "probability_up": parsed["probability_up"],
             "expected_move_pct": parsed["expected_move_pct"],
             "catalyst": parsed["catalyst"],
@@ -1304,53 +1545,21 @@ def _build_full_desk_record_fields(
             "validation_discrepancies": val_discrepancies,
             "error": str(spec.get("error") or ""),
             "raw_response_sha256": raw_hashes[agent_name],
-        })
+        }
+        if parsed.get("veto_directional"):
+            vote_entry["veto_directional"] = True
+        specialist_votes.append(vote_entry)
 
-        if direction in {"BULLISH", "BEARISH", "NEUTRAL"} and conviction is not None:
-            analyst_views.append(
-                ChiefVerdictAnalystView(
-                    agent_id=agent_id,
-                    agent_name=agent_name,
-                    signal=direction,
-                    conviction=conviction,
-                    one_line=parsed["one_line"],
-                )
-            )
-        horizon_inputs.append({
-            "name": agent_name,
-            "horizons": parsed["horizons"],
-            "hit_rate": None,
-            "hit_rates": {},
-        })
-
-    house_verdict_obj = _rule_based_verdict(
+    synthesized = _synthesize_full_desk_for_policy(
         ticker,
-        analyst_views,
-        generated_at=recorded_at_utc,
+        specialist_votes,
+        pit_snapshot,
+        recorded_at_utc,
+        verdict_policy=verdict_policy,
     )
-    house_horizons = horizon_svc.combine_horizon_stances(horizon_inputs)
-
-    all_unparsed = unparsed_count == len(BUILTIN_AGENT_NAMES)
-    house_prob = round(sum(probs) / len(probs), 4) if probs else None
-    house_exp = round(sum(exp_moves) / len(exp_moves), 4) if exp_moves else None
 
     return {
-        "predicted_direction": None if all_unparsed else house_verdict_obj.action,
-        "conviction": None if all_unparsed else int(house_verdict_obj.conviction),
-        "probability_up": house_prob,
-        "expected_move_pct": house_exp,
-        "unparsed": all_unparsed,
-        "unparsed_specialists": unparsed_count,
-        "house_verdict": {
-            "action": house_verdict_obj.action,
-            "conviction": int(house_verdict_obj.conviction),
-            "agreement": house_verdict_obj.agreement,
-            "deciding_reason": house_verdict_obj.deciding_reason,
-            "summary": house_verdict_obj.summary,
-            "synthesizer": "rule_based_verdict",
-            "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
-        },
-        "house_horizons": house_horizons,
+        **synthesized,
         "specialist_votes": specialist_votes,
         "single_llm_detail": None,
         "raw_response_sha256": sha256_canonical(raw_hashes),
@@ -1421,6 +1630,7 @@ def record_predictions(
     model_id_override: str | None = None,
     recorded_at_utc: str | None = None,
     horizon_days: int | None = None,
+    verdict_policy: str | None = None,
 ) -> dict[str, Any]:
     """Validate and append hash-chained prediction records into `ledger.jsonl`.
 
@@ -1429,7 +1639,10 @@ def record_predictions(
       - Exact `inputs_sha256` match against the sealed snapshot on disk.
       - Anti-backdating (`recorded_at_utc >= snapshot.created_at_utc` and
         `recorded_at_utc.date() >= as_of_date`).
-      - All-or-nothing duplicate rejection on `(as_of_date, ticker, mode, model_id)`.
+      - All-or-nothing duplicate rejection on `(as_of_date, ticker, mode, model_id, verdict_policy)`.
+      - Optional `verdict_policy` (`baseline` | `quorum` | `alpha_risk_overlay`,
+        default `baseline`) for `full-desk` House verdicts without ever mutating
+        historical Week 1 records.
     """
     ledger_root = Path(ledger_dir)
 
@@ -1458,6 +1671,9 @@ def record_predictions(
     model_id = str(model_id_override or payload.get("model_id") or "").strip()
     if not model_id:
         raise LedgerError("Missing required non-empty 'model_id'")
+
+    raw_policy = verdict_policy if verdict_policy is not None else payload.get("verdict_policy")
+    resolved_policy = _normalize_verdict_policy(raw_policy)
 
     # 1. Verify existing ledger integrity before appending anything.
     integrity = verify_integrity(ledger_dir=ledger_root)
@@ -1523,19 +1739,20 @@ def record_predictions(
     snap_inputs = snapshot["inputs"]
 
     existing_rows = _read_jsonl_strict(_ledger_path(ledger_root))
-    existing_keys: set[tuple[str, str, str, str]] = {
+    existing_keys: set[tuple[str, str, str, str, str]] = {
         (
             str(r["as_of_date"]),
             canonicalize_ticker(str(r["ticker"])),
             str(r["mode"]).strip().lower(),
             str(r["model_id"]).strip(),
+            _record_verdict_policy(r),
         )
         for r in existing_rows
     }
     prev_hash = existing_rows[-1]["entry_sha256"] if existing_rows else GENESIS_HASH
     next_seq = len(existing_rows) + 1
 
-    batch_keys: set[tuple[str, str, str, str]] = set()
+    batch_keys: set[tuple[str, str, str, str, str]] = set()
     new_records: list[dict[str, Any]] = []
     snap_prompt_hashes = snap_prov.get("prompt_hashes") or {}
 
@@ -1545,31 +1762,43 @@ def record_predictions(
                 f"Ticker {ticker!r} is not in sealed snapshot for {as_of_date} "
                 f"(allowed: {sorted(snap_tickers)})"
             )
-        dedup_key = (as_of_date, ticker, mode, model_id)
+        effective_policy = resolved_policy if mode == "full-desk" else DEFAULT_VERDICT_POLICY
+        dedup_key = (as_of_date, ticker, mode, model_id, effective_policy)
         if dedup_key in existing_keys:
             raise DuplicatePredictionError(
                 f"Duplicate prediction rejected for key (as_of_date={as_of_date}, "
-                f"ticker={ticker}, mode={mode}, model_id={model_id})"
+                f"ticker={ticker}, mode={mode}, model_id={model_id}, verdict_policy={effective_policy})"
             )
         if dedup_key in batch_keys:
             raise DuplicatePredictionError(
                 f"Duplicate prediction within incoming batch for key (as_of_date={as_of_date}, "
-                f"ticker={ticker}, mode={mode}, model_id={model_id})"
+                f"ticker={ticker}, mode={mode}, model_id={model_id}, verdict_policy={effective_policy})"
             )
         batch_keys.add(dedup_key)
 
         pit_snapshot = (snap_inputs[ticker] or {}).get("pit_snapshot") or {}
         if mode == "full-desk":
-            mode_fields = _build_full_desk_record_fields(ticker, item_payload, pit_snapshot, rec_ts)
+            mode_fields = _build_full_desk_record_fields(
+                ticker,
+                item_payload,
+                pit_snapshot,
+                rec_ts,
+                verdict_policy=resolved_policy,
+            )
         else:
             mode_fields = _build_single_llm_record_fields(ticker, item_payload, pit_snapshot)
 
         mode_prompt_hash = str(snap_prompt_hashes.get(mode) or compute_mode_prompt_hash(mode))
+        entry_id = (
+            f"{as_of_date}__{ticker}__{mode}__{model_id}__{effective_policy}"
+            if (mode == "full-desk" and effective_policy != DEFAULT_VERDICT_POLICY)
+            else f"{as_of_date}__{ticker}__{mode}__{model_id}"
+        )
         record_body: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "record_type": "prediction",
             "seq": next_seq,
-            "entry_id": f"{as_of_date}__{ticker}__{mode}__{model_id}",
+            "entry_id": entry_id,
             "as_of_date": as_of_date,
             "ticker": ticker,
             "market": horizon_svc.market_of(ticker),
@@ -1587,6 +1816,8 @@ def record_predictions(
             **mode_fields,
             "prev_hash": prev_hash,
         }
+        if mode == "full-desk":
+            record_body["verdict_policy"] = effective_policy
         entry_sha256 = sha256_canonical(record_body)
         record = {**record_body, "entry_sha256": entry_sha256}
         new_records.append(record)
@@ -1598,6 +1829,7 @@ def record_predictions(
     return {
         "as_of_date": as_of_date,
         "model_id": model_id,
+        "verdict_policy": resolved_policy,
         "appended_count": len(new_records),
         "total_ledger_entries": len(existing_rows) + len(new_records),
         "ledger_head_hash": prev_hash,
@@ -1633,7 +1865,7 @@ def verify_integrity(*, ledger_dir: Path | str = DEFAULT_LEDGER_DIR) -> dict[str
 
     # 2. Verify ledger.jsonl hash chain and snapshot bindings
     predictions_by_sha: dict[str, dict[str, Any]] = {}
-    seen_pred_keys: set[tuple[str, str, str, str]] = set()
+    seen_pred_keys: set[tuple[str, str, str, str, str]] = set()
     ledger_head = GENESIS_HASH
     predictions_checked = 0
 
@@ -1677,7 +1909,29 @@ def verify_integrity(*, ledger_dir: Path | str = DEFAULT_LEDGER_DIR) -> dict[str
             ticker = canonicalize_ticker(str(row.get("ticker") or ""))
             mode = str(row.get("mode") or "").strip().lower()
             model_id = str(row.get("model_id") or "").strip()
-            dedup_key = (as_of, ticker, mode, model_id)
+            raw_row_policy = row.get("verdict_policy")
+            if raw_row_policy is not None and str(raw_row_policy).strip().lower() not in VALID_VERDICT_POLICIES:
+                errors.append(f"{label}: invalid verdict_policy {raw_row_policy!r}")
+            row_policy = _record_verdict_policy(row)
+            if mode == "full-desk":
+                hv_obj = row.get("house_verdict")
+                if isinstance(hv_obj, dict) and hv_obj.get("verdict_policy") is not None:
+                    hv_pol = str(hv_obj.get("verdict_policy")).strip().lower()
+                    if hv_pol != row_policy:
+                        errors.append(
+                            f"{label}: verdict_policy mismatch between record ({row_policy!r}) "
+                            f"and house_verdict ({hv_pol!r})"
+                        )
+                expected_eid = (
+                    f"{as_of}__{ticker}__{mode}__{model_id}__{row_policy}"
+                    if row_policy != DEFAULT_VERDICT_POLICY
+                    else f"{as_of}__{ticker}__{mode}__{model_id}"
+                )
+                if row.get("entry_id") and row.get("entry_id") != expected_eid:
+                    errors.append(
+                        f"{label}: entry_id {row.get('entry_id')!r} does not match expected {expected_eid!r}"
+                    )
+            dedup_key = (as_of, ticker, mode, model_id, row_policy)
             if dedup_key in seen_pred_keys:
                 errors.append(f"{label}: duplicate prediction key {dedup_key}")
             seen_pred_keys.add(dedup_key)
@@ -2254,12 +2508,26 @@ def _fmt_pp(val: float | None, *, digits: int = 2) -> str:
     return f"{val:+.{digits}f}%"
 
 
+def _cohort_display_key(model_id: str, mode: str, policy: str) -> str:
+    if mode == "full-desk" and policy != DEFAULT_VERDICT_POLICY:
+        return f"{model_id}::{mode}::{policy}"
+    return f"{model_id}::{mode}"
+
+
+def _cohort_mode_label(mode: str, policy: str) -> str:
+    if mode == "full-desk" and policy != DEFAULT_VERDICT_POLICY:
+        return f"{mode} ({policy})"
+    return mode
+
+
 def generate_report(
     *,
     ledger_dir: Path | str = DEFAULT_LEDGER_DIR,
     output_path: Path | str | None = None,
+    verdict_policy: str = DEFAULT_VERDICT_POLICY,
 ) -> dict[str, Any]:
     """Generate `PROSPECTIVE_REPORT.md` from sealed snapshots, ledger, and settlements."""
+    resolved_policy = _normalize_verdict_policy(verdict_policy)
     ledger_root = Path(ledger_dir)
     out_file = Path(output_path) if output_path is not None else (ledger_root / "PROSPECTIVE_REPORT.md")
 
@@ -2267,6 +2535,7 @@ def generate_report(
 
     # Load snapshots (tolerant of errors so failed integrity still renders clearly)
     snapshots: list[dict[str, Any]] = []
+    snapshots_by_date: dict[str, dict[str, Any]] = {}
     snapshots_dir = ledger_root / "snapshots"
     if snapshots_dir.exists():
         for sp in sorted(snapshots_dir.glob("*.json")):
@@ -2274,6 +2543,8 @@ def generate_report(
                 doc = json.loads(sp.read_text(encoding="utf-8"))
                 if isinstance(doc, dict):
                     snapshots.append({**doc, "_filename": sp.name})
+                    if doc.get("as_of_date"):
+                        snapshots_by_date[str(doc["as_of_date"])] = doc
             except Exception:
                 snapshots.append({"as_of_date": sp.name, "_filename": sp.name, "_corrupt": True})
 
@@ -2303,10 +2574,14 @@ def generate_report(
     settled_count = sum(1 for p in predictions if str(p.get("entry_sha256")) in settlement_by_pred_sha)
     pending_count = len(predictions) - settled_count
 
-    # Group by (model_id, mode) so full-desk vs single-llm never pool sample sizes
-    cohorts: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    # Group by (model_id, mode, verdict_policy) so full-desk policies and single-llm never pool sample sizes
+    cohorts: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for pred in predictions:
-        key = (str(pred.get("model_id") or "unknown"), str(pred.get("mode") or "unknown"))
+        key = (
+            str(pred.get("model_id") or "unknown"),
+            str(pred.get("mode") or "unknown"),
+            _record_verdict_policy(pred),
+        )
         cohorts.setdefault(key, []).append(pred)
     cohort_scorecards = {
         key: _compute_cohort_scorecard(rows, settlement_by_pred_sha)
@@ -2326,10 +2601,103 @@ def generate_report(
             "settled": sum(1 for p in predictions if str(p.get("entry_sha256")) in h_map),
             "pending": sum(1 for p in predictions if str(p.get("entry_sha256")) not in h_map),
             "cohorts": {
-                f"{m}::{mode}": _compute_cohort_scorecard(rows, h_map, horizon_days=h_val)
-                for (m, mode), rows in sorted(cohorts.items())
+                _cohort_display_key(m, mode, pol): _compute_cohort_scorecard(rows, h_map, horizon_days=h_val)
+                for (m, mode, pol), rows in sorted(cohorts.items())
             },
         }
+
+    # Optional read-only policy projection for non-baseline report views (never mutates ledger.jsonl)
+    baseline_5d_by_key: dict[tuple[str, str, str], Any] = {
+        (
+            str(p.get("as_of_date") or ""),
+            canonicalize_ticker(str(p.get("ticker") or "")),
+            str(p.get("model_id") or ""),
+        ): p.get("predicted_direction")
+        for p in predictions
+        if p.get("mode") == "full-desk" and _record_verdict_policy(p) == DEFAULT_VERDICT_POLICY
+    }
+    recorded_policy_keys: set[tuple[str, str, str]] = {
+        (
+            str(p.get("as_of_date") or ""),
+            canonicalize_ticker(str(p.get("ticker") or "")),
+            str(p.get("model_id") or ""),
+        )
+        for p in predictions
+        if p.get("mode") == "full-desk" and _record_verdict_policy(p) == resolved_policy
+    }
+    policy_projection_rows: list[dict[str, Any]] = []
+    if resolved_policy != DEFAULT_VERDICT_POLICY:
+        for pred in predictions:
+            if pred.get("mode") != "full-desk":
+                continue
+            as_of = str(pred.get("as_of_date") or "")
+            tk = canonicalize_ticker(str(pred.get("ticker") or ""))
+            m_id = str(pred.get("model_id") or "")
+            row_pol = _record_verdict_policy(pred)
+            if row_pol == resolved_policy:
+                hv = pred.get("house_verdict") if isinstance(pred.get("house_verdict"), dict) else {}
+                om = hv.get("overlay_metadata") if isinstance(hv.get("overlay_metadata"), dict) else {}
+                hh = pred.get("house_horizons") if isinstance(pred.get("house_horizons"), dict) else {}
+                q_detail = (hh.get("short") or {}).get("quorum_detail") if isinstance(hh.get("short"), dict) else {}
+                med_dir = _prediction_direction_for_horizon(pred, MEDIUM_HORIZON_DAYS)
+                p5_dir = pred.get("predicted_direction")
+                gate_reason = (
+                    om.get("risk_gate_reason")
+                    if om
+                    else (
+                        (q_detail.get("gate_reason") if isinstance(q_detail, dict) else None)
+                        or ("quorum_met" if p5_dir in {"BUY", "SELL"} else "abstained")
+                    )
+                )
+                policy_projection_rows.append({
+                    "source": "recorded",
+                    "as_of_date": as_of,
+                    "ticker": tk,
+                    "model_id": m_id,
+                    "baseline_5d": baseline_5d_by_key.get((as_of, tk, m_id)),
+                    "policy_5d": p5_dir,
+                    "policy_20d": med_dir,
+                    "risk_gate_reason": gate_reason,
+                    "vix_level": om.get("vix_level"),
+                    "cost_hurdle_pct": om.get("cost_hurdle_pct"),
+                })
+            elif row_pol == DEFAULT_VERDICT_POLICY and (as_of, tk, m_id) not in recorded_policy_keys:
+                votes = pred.get("specialist_votes") if isinstance(pred.get("specialist_votes"), list) else []
+                snap_doc = snapshots_by_date.get(as_of) or {}
+                pit_snap = ((snap_doc.get("inputs") or {}).get(tk) or {}).get("pit_snapshot") or {}
+                synth = _synthesize_full_desk_for_policy(
+                    tk,
+                    votes,
+                    pit_snap,
+                    str(pred.get("recorded_at_utc") or _utc_now_iso()),
+                    verdict_policy=resolved_policy,
+                )
+                hv = synth.get("house_verdict") if isinstance(synth.get("house_verdict"), dict) else {}
+                om = hv.get("overlay_metadata") if isinstance(hv.get("overlay_metadata"), dict) else {}
+                hh = synth.get("house_horizons") if isinstance(synth.get("house_horizons"), dict) else {}
+                med_b = hh.get("medium") if isinstance(hh.get("medium"), dict) else {}
+                q_detail = (hh.get("short") or {}).get("quorum_detail") if isinstance(hh.get("short"), dict) else {}
+                p5_dir = synth.get("predicted_direction")
+                gate_reason = (
+                    om.get("risk_gate_reason")
+                    if om
+                    else (
+                        (q_detail.get("gate_reason") if isinstance(q_detail, dict) else None)
+                        or ("quorum_met" if p5_dir in {"BUY", "SELL"} else "abstained")
+                    )
+                )
+                policy_projection_rows.append({
+                    "source": "projected_read_only",
+                    "as_of_date": as_of,
+                    "ticker": tk,
+                    "model_id": m_id,
+                    "baseline_5d": pred.get("predicted_direction"),
+                    "policy_5d": p5_dir,
+                    "policy_20d": med_b.get("stance") or med_b.get("action"),
+                    "risk_gate_reason": gate_reason,
+                    "vix_level": om.get("vix_level"),
+                    "cost_hurdle_pct": om.get("cost_hurdle_pct"),
+                })
 
     max_eff_n = max((sc["effective_n"] for sc in cohort_scorecards.values()), default=0.0)
     min_samples = horizon_svc.MIN_MEANINGFUL_SAMPLES
@@ -2345,6 +2713,8 @@ def generate_report(
 
     A("# Track 2 — Frozen Prospective Weekly Walk-Forward Ledger Report\n")
     A(f"> Generated (UTC): `{_utc_now_iso()}`  ")
+    if resolved_policy != DEFAULT_VERDICT_POLICY:
+        A(f"> Verdict Policy View: `{resolved_policy}`  ")
     A(
         f"> Hash-Chain Integrity: **{'VERIFIED PASS' if integrity['ok'] else 'INTEGRITY FAILURE'}** "
         f"(snapshots=`{integrity['snapshots_checked']}`, predictions=`{integrity['predictions_checked']}`, "
@@ -2405,10 +2775,11 @@ def generate_report(
     if cohort_scorecards:
         A("| Model | Mode | Total | Settled | Pending | Distinct Weeks | Active Dir. Settled | Effective N | Progress | Gate Status |")
         A("|---|---|---:|---:|---:|---:|---:|---:|---:|---|")
-        for (model_id, mode), sc in cohort_scorecards.items():
+        for (model_id, mode, pol), sc in cohort_scorecards.items():
             status = "POWERED" if sc["powered"] else "ACCUMULATING"
+            mode_lbl = _cohort_mode_label(mode, pol)
             A(
-                f"| `{model_id}` | `{mode}` | {sc['total_predictions']} | {sc['settled']} | "
+                f"| `{model_id}` | `{mode_lbl}` | {sc['total_predictions']} | {sc['settled']} | "
                 f"{sc['pending']} | {sc['distinct_weeks']} | {sc['directional_scored']} | "
                 f"{sc['effective_n']:.2f} | {sc['progress_pct']:.1f}% | {status} |"
             )
@@ -2437,7 +2808,8 @@ def generate_report(
     else:
         A("| Model | Mode | Settled | Graded | Dir. Hit Rate | 95% Wilson CI | p vs Coin | Always-Up | p vs Up | Coverage | Net Avg Ret | Net Excess Alpha | Brier | BSS | Rank IC |")
         A("|---|---|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-        for (model_id, mode), sc in cohort_scorecards.items():
+        for (model_id, mode, pol), sc in cohort_scorecards.items():
+            mode_lbl = _cohort_mode_label(mode, pol)
             dhr = (
                 f"{sc['directional_hit_rate']:.1%} ({sc['directional_correct']}/{sc['directional_scored']})"
                 if sc["directional_hit_rate"] is not None
@@ -2458,7 +2830,7 @@ def generate_report(
             bss = f"{sc['brier_skill_score']:+.4f}" if sc["brier_skill_score"] is not None else "n/a"
             ic = f"{sc['rank_ic']:+.4f}" if sc["rank_ic"] is not None else "n/a"
             A(
-                f"| `{model_id}` | `{mode}` | {sc['settled']} | {sc['graded']} | {dhr} | {ci} | "
+                f"| `{model_id}` | `{mode_lbl}` | {sc['settled']} | {sc['graded']} | {dhr} | {ci} | "
                 f"{p_coin} | {au} | {p_up} | {cov} | {net_ret} | {net_ex} | {br} | {bss} | {ic} |"
             )
         A("")
@@ -2501,7 +2873,9 @@ def generate_report(
             A("| Model | Mode | Settled | Graded | Dir. Hit Rate | Coverage | Net Avg Ret | Net Excess Alpha |")
             A("|---|---|---:|---:|---|---:|---:|---:|")
             for ck, sc in (h_sc.get("cohorts") or {}).items():
-                m_id, m_mode = ck.split("::", 1) if "::" in ck else (ck, "")
+                parts = ck.split("::")
+                m_id = parts[0] if parts else ck
+                m_mode = _cohort_mode_label(parts[1], parts[2]) if len(parts) >= 3 else (parts[1] if len(parts) == 2 else "")
                 dhr = (
                     f"{sc['directional_hit_rate']:.1%} ({sc['directional_correct']}/{sc['directional_scored']})"
                     if sc["directional_hit_rate"] is not None
@@ -2514,6 +2888,26 @@ def generate_report(
                 )
             A("")
 
+    if resolved_policy != DEFAULT_VERDICT_POLICY:
+        A(f"## Verdict Policy View (`{resolved_policy}`)\n")
+        if policy_projection_rows:
+            A("| Source | As-Of | Ticker | Model | Baseline 5d | Policy 5d | Policy 20d | Gate Reason | VIX | Cost Hurdle |")
+            A("|---|---|---|---|---|---|---|---|---:|---:|")
+            for prow in policy_projection_rows:
+                b5 = prow["baseline_5d"] or "—"
+                p5 = prow["policy_5d"] or "UNPARSED"
+                p20 = prow["policy_20d"] or "—"
+                gr = prow["risk_gate_reason"] or "passed"
+                vx = f"{float(prow['vix_level']):.2f}" if horizon_svc._is_finite_real(prow.get("vix_level")) else "n/a"
+                ch = f"{float(prow['cost_hurdle_pct']):.3f}%" if horizon_svc._is_finite_real(prow.get("cost_hurdle_pct")) else "n/a"
+                A(
+                    f"| `{prow['source']}` | `{prow['as_of_date']}` | `{prow['ticker']}` | "
+                    f"`{prow['model_id']}` | {b5} | **{p5}** | **{p20}** | `{gr}` | {vx} | {ch} |"
+                )
+            A("")
+        else:
+            A(f"*No full-desk entries available for `{resolved_policy}` policy view.*\n")
+
     A("## Ledger Audit Trail\n")
     if predictions:
         A("| Seq | As-Of | Ticker | Mode | Model | Signal | Conv | P(up) | Status | Entry -> Settle | Stock Ret | Bench Ret | Net Excess | Correct | Hash |")
@@ -2523,6 +2917,7 @@ def generate_report(
             sig = pred.get("predicted_direction") or "UNPARSED"
             conv = str(pred.get("conviction")) if pred.get("conviction") is not None else "—"
             prob = f"{float(pred['probability_up']):.2f}" if horizon_svc._is_finite_real(pred.get("probability_up")) else "—"
+            mode_lbl = _cohort_mode_label(str(pred.get("mode") or ""), _record_verdict_policy(pred))
             if st is None:
                 status_txt = "pending"
                 window_txt = "—"
@@ -2541,7 +2936,7 @@ def generate_report(
                 corr_txt = "HIT" if corr_val is True else ("MISS" if corr_val is False else "ABSTAIN")
             A(
                 f"| {pred.get('seq')} | `{pred.get('as_of_date')}` | `{pred.get('ticker')}` | "
-                f"`{pred.get('mode')}` | `{pred.get('model_id')}` | **{sig}** | {conv} | {prob} | "
+                f"`{mode_lbl}` | `{pred.get('model_id')}` | **{sig}** | {conv} | {prob} | "
                 f"{status_txt} | {window_txt} | {stock_txt} | {bench_txt} | {ex_txt} | {corr_txt} | "
                 f"`{str(pred.get('entry_sha256', ''))[:12]}` |"
             )
@@ -2555,14 +2950,19 @@ def generate_report(
     return {
         "report_path": str(out_file),
         "report_file": _portable_path_label(out_file),
+        "verdict_policy": resolved_policy,
         "integrity_ok": integrity["ok"],
         "sealed_weeks": len(snapshots),
         "total_predictions": len(predictions),
         "settled": settled_count,
         "pending": pending_count,
         "max_effective_n": max_eff_n,
-        "cohorts": {f"{m}::{mode}": sc for (m, mode), sc in cohort_scorecards.items()},
+        "cohorts": {
+            _cohort_display_key(m, mode, pol): sc
+            for (m, mode, pol), sc in cohort_scorecards.items()
+        },
         "by_horizon": by_horizon_scorecards,
+        "policy_projection": policy_projection_rows,
     }
 
 
@@ -2596,6 +2996,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--input", required=True, help="Path to raw predictions JSON file.")
     p_rec.add_argument("--ledger-dir", default=str(DEFAULT_LEDGER_DIR), help="Ledger root directory.")
     p_rec.add_argument("--model-id", default=None, help="Optional model_id override.")
+    p_rec.add_argument(
+        "--verdict-policy",
+        choices=sorted(VALID_VERDICT_POLICIES),
+        default=None,
+        help=f"Full-desk House verdict synthesis policy (default: {DEFAULT_VERDICT_POLICY}).",
+    )
 
     p_ver = sub.add_parser(
         "verify-integrity",
@@ -2619,6 +3025,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_rep.add_argument("--ledger-dir", default=str(DEFAULT_LEDGER_DIR), help="Ledger root directory.")
     p_rep.add_argument("--output", default=None, help="Output Markdown path (defaults to <ledger-dir>/PROSPECTIVE_REPORT.md).")
+    p_rep.add_argument(
+        "--verdict-policy",
+        choices=sorted(VALID_VERDICT_POLICIES),
+        default=DEFAULT_VERDICT_POLICY,
+        help=f"Verdict policy view for report display (default: {DEFAULT_VERDICT_POLICY}).",
+    )
 
     return parser
 
@@ -2652,6 +3064,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.input),
             ledger_dir=Path(args.ledger_dir),
             model_id_override=args.model_id,
+            verdict_policy=args.verdict_policy,
         )
         print(json.dumps(res, indent=2))
         return 0
@@ -2696,6 +3109,7 @@ def main(argv: list[str] | None = None) -> int:
         res = generate_report(
             ledger_dir=Path(args.ledger_dir),
             output_path=Path(args.output) if args.output else None,
+            verdict_policy=args.verdict_policy,
         )
         print(json.dumps(res, indent=2))
         return 0

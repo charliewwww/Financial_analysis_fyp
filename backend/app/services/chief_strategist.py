@@ -40,7 +40,13 @@ from app.schemas.analysis import (
     ChiefVerdictResponse,
     SignalCardSchema,
 )
-from app.services.horizon import FRESH_CARD_DAYS, HORIZON_TRADING_DAYS, combine_horizon_stances
+from app.services.horizon import (
+    FRESH_CARD_DAYS,
+    HORIZON_TRADING_DAYS,
+    combine_horizon_stances,
+    market_of,
+    round_trip_cost_bps,
+)
 from app.services.prediction_resolver import _canonicalize_ticker, _is_valid_price
 
 logger = logging.getLogger(__name__)
@@ -1985,6 +1991,130 @@ def alpha_risk_overlay_horizon_verdict(
     }
 
 
+def _extract_vix_from_macro_obj(macro: Any) -> float | None:
+    """Extract a finite, non-negative VIX spot level from a macro dict or scalar."""
+    if isinstance(macro, (int, float)) and not isinstance(macro, bool):
+        val = _optional_float(macro)
+        return val if (val is not None and val >= 0.0) else None
+    if not isinstance(macro, dict):
+        return None
+    for direct_key in ("VIXCLS", "vix", "^VIX", "VIX", "vix_spot", "vix_level", "vix_close"):
+        if direct_key not in macro:
+            continue
+        cand = macro.get(direct_key)
+        if isinstance(cand, dict):
+            for sub_key in ("spot", "value", "close", "price", "level", "current", "last"):
+                val = _optional_float(cand.get(sub_key))
+                if val is not None and val >= 0.0:
+                    return val
+        else:
+            val = _optional_float(cand)
+            if val is not None and val >= 0.0:
+                return val
+    for nested_key in (
+        "_regime",
+        "risk",
+        "indicators",
+        "series",
+        "market_regime",
+        "volatility",
+        "indices",
+        "benchmarks",
+    ):
+        nested = macro.get(nested_key)
+        if isinstance(nested, dict):
+            val = _extract_vix_from_macro_obj(nested)
+            if val is not None:
+                return val
+    return None
+
+
+def _extract_vix_from_market_snapshot(market_snapshot: Any) -> float | None:
+    """Extract point-in-time / live VIX level from a market snapshot payload."""
+    if not isinstance(market_snapshot, dict):
+        return None
+    for macro_key in ("macro", "pit_macro", "pit_macro_regime", "benchmarks"):
+        val = _extract_vix_from_macro_obj(market_snapshot.get(macro_key))
+        if val is not None:
+            return val
+    for snap_key in ("pit_snapshot", "pit_snapshot_raw"):
+        nested_snap = market_snapshot.get(snap_key)
+        if isinstance(nested_snap, dict):
+            val = _extract_vix_from_market_snapshot(nested_snap)
+            if val is not None:
+                return val
+    return _extract_vix_from_macro_obj(market_snapshot)
+
+
+def evaluate_live_alpha_risk_overlay(
+    ticker: str,
+    views: Sequence[ChiefVerdictAnalystView | dict[str, Any]],
+    *,
+    vix_level: float | None = None,
+    market_snapshot: dict[str, Any] | None = None,
+    generated_at: str | None = None,
+    policy: AlphaRiskOverlayPolicy | None = None,
+    weights: dict[Any, float] | None = None,
+    expected_move_pct: float | None = None,
+) -> dict[str, Any]:
+    """Production telemetry helper for the Alpha-Desk + Risk-Overlay verdict engine.
+
+    Automatically:
+      1. Canonicalizes ``ticker`` and resolves market round-trip transaction cost
+         via ``horizon.round_trip_cost_bps(horizon.market_of(ticker))``
+         (``15 bps`` US / ``40 bps`` HKEX).
+      2. Resolves ``vix_level`` from the explicit argument or, when omitted, from
+         ``market_snapshot["macro"]`` (supporting FRED ``VIXCLS``, Yahoo ``^VIX``,
+         and nested regime payloads).
+      3. Runs ``alpha_risk_overlay_verdict(...)`` and returns a structured,
+         strictly JSON-safe (no NaN/Inf) decision + ``overlay_metadata`` dict
+         ready for live API responses and prospective ledger runs.
+    """
+    canonical_symbol = _canonicalize_ticker(ticker) or str(ticker or "").strip().upper()
+    market = market_of(canonical_symbol)
+    cost_bps = float(round_trip_cost_bps(market))
+
+    resolved_vix: float | None
+    if vix_level is not None:
+        parsed_vix = _optional_float(vix_level)
+        resolved_vix = parsed_vix if (parsed_vix is not None and parsed_vix >= 0.0) else None
+    else:
+        resolved_vix = _extract_vix_from_market_snapshot(market_snapshot)
+
+    verdict = alpha_risk_overlay_verdict(
+        canonical_symbol,
+        views,
+        generated_at=generated_at,
+        policy=policy,
+        weights=weights,
+        vix_level=resolved_vix,
+        round_trip_cost_bps=cost_bps,
+        expected_move_pct=expected_move_pct,
+    )
+    meta = dict(verdict.overlay_metadata)
+    return {
+        "policy": "alpha_risk_overlay",
+        "ticker": verdict.ticker,
+        "market": market,
+        "action": verdict.action,
+        "conviction": int(verdict.conviction),
+        "probability_up": verdict.probability_up,
+        "expected_move_pct": verdict.expected_move_pct,
+        "horizon_days": int(verdict.horizon_days),
+        "agreement": verdict.agreement,
+        "deciding_reason": verdict.deciding_reason,
+        "summary": verdict.summary,
+        "dissent": verdict.dissent,
+        "risk_assessment": verdict.risk_assessment,
+        "generated_at": verdict.generated_at,
+        "round_trip_cost_bps": cost_bps,
+        "vix_level": meta.get("vix_level"),
+        "gating_passed": bool(meta.get("gating_passed", False)),
+        "risk_gate_reason": meta.get("risk_gate_reason"),
+        "overlay_metadata": meta,
+    }
+
+
 
 def _normalize_action(value: Any) -> str:
     text = str(value or "").strip().upper()
@@ -2113,6 +2243,10 @@ async def generate_verdict(
     use_lessons: bool = True,
     strict_quorum: bool = False,
     quorum_policy: QuorumPolicy | None = None,
+    apply_risk_overlay: bool = False,
+    risk_overlay_policy: AlphaRiskOverlayPolicy | None = None,
+    vix_level: float | None = None,
+    market_snapshot: dict[str, Any] | None = None,
 ) -> ChiefVerdictResponse | None:
     """
     Build (and optionally persist) the Chief Strategist's house verdict.
@@ -2178,6 +2312,15 @@ async def generate_verdict(
             strict_quorum=strict_quorum,
             quorum_policy=quorum_policy,
         )
+        if apply_risk_overlay:
+            verdict.risk_overlay = evaluate_live_alpha_risk_overlay(
+                symbol,
+                [],
+                vix_level=vix_level,
+                market_snapshot=market_snapshot,
+                generated_at=generated_at,
+                policy=risk_overlay_policy,
+            )
         if persist:
             await _persist_verdict(db, verdict, user_email, run_id, symbol, [])
         return verdict
@@ -2185,6 +2328,7 @@ async def generate_verdict(
     analysts: list[ChiefVerdictAnalystView] = []
     weights: dict[Any, float] = {}
     validation_weights: dict[Any, float] = {}
+    card_weights: list[float] = []
     lines: list[str] = [
         f"Ticker: {symbol}",
         "Horizon: the next 5 trading days.",
@@ -2220,6 +2364,7 @@ async def generate_verdict(
             mult *= 0.5 + float(record["hit_rate"])
             record_note = f"hit rate {float(record['hit_rate']):.0%} over {int(record['n'])} scored calls"
         weights[card.agent_id] = mult
+        card_weights.append(mult)
         age = _card_age_days(card.created_at)
         age_text = "unknown age" if age is None else f"{age:.0f}d old"
         evidence = _clamp_confidence(card.confidence, default=0.0)
@@ -2363,6 +2508,41 @@ async def generate_verdict(
         quorum_policy=quorum_policy,
         weights=validation_weights,
     )
+
+    if apply_risk_overlay:
+        overlay_views: list[dict[str, Any]] = []
+        overlay_weights: dict[Any, float] = {}
+        for card, view, card_weight in zip(fresh_cards, analysts, card_weights):
+            short_block = (
+                card.horizons.get("short")
+                if isinstance(getattr(card, "horizons", None), dict)
+                and isinstance(card.horizons.get("short"), dict)
+                else {}
+            )
+            if card.agent_id is not None:
+                overlay_weights[card.agent_id] = card_weight
+            else:
+                overlay_weights[view.agent_name] = card_weight
+            overlay_views.append({
+                "agent_id": view.agent_id,
+                "agent_name": view.agent_name,
+                "signal": view.signal,
+                "conviction": view.conviction,
+                "one_line": view.one_line,
+                "weight": card_weight,
+                "probability_up": short_block.get("probability_up"),
+                "expected_move_pct": short_block.get("expected_move_pct"),
+                "veto_directional": bool(short_block.get("veto_directional", False)),
+            })
+        verdict.risk_overlay = evaluate_live_alpha_risk_overlay(
+            symbol,
+            overlay_views,
+            vix_level=vix_level,
+            market_snapshot=market_snapshot,
+            generated_at=generated_at,
+            policy=risk_overlay_policy,
+            weights=overlay_weights,
+        )
 
     if persist:
         await _persist_verdict(db, verdict, user_email, run_id, symbol, fresh_cards)

@@ -330,6 +330,7 @@ class ChiefVerdictResponse(BaseModel):
     analysts: list[ChiefVerdictAnalystView] = Field(default_factory=list)
     generated_at: str = ""
     horizons: dict = Field(default_factory=dict)
+    risk_overlay: dict[str, Any] | None = None
 
 
 class ChiefVerdictRecord(BaseModel):

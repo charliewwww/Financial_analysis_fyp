@@ -1468,6 +1468,565 @@ class TestWave3SecXbrlEpsFundamentalsMacroAndDeltas:
         ), f"{label}: missing discrepancy for {expected_type} in {result.checks}"
 
 
+class TestWave5QuarterlyEpsExcerptsAndSupportLists:
+    """Wave 5A regressions & adversarial probes: quarterly-vs-TTM EPS disambiguation,
+    SEC filing_excerpts grounding (explicit + auto-detected from pit_snapshot/fundamentals/prices),
+    multi-level support/resistance/invalidation lists, and 100% adversarial hallucination capture."""
+
+    _CVX_EXCERPTS = [
+        {
+            "form": "8-K",
+            "filing_date": "2024-04-26",
+            "section": "Exhibit 99.1 Earnings Release",
+            "excerpt": (
+                "Chevron Corporation (NYSE: CVX) reported earnings of $5.5 billion "
+                "($2.97 per share - diluted) for first quarter 2024, compared with "
+                "$6.6 billion ($3.46 per share - diluted) in first quarter 2023. "
+                "Adjusted earnings of $5.4 billion ($2.93 per share - diluted) in "
+                "first quarter 2024 compared to adjusted earnings of $6.7 billion "
+                "($3.55 per share - diluted) in first quarter 2023."
+            ),
+        }
+    ]
+    _JPM_EXCERPTS = [
+        {
+            "form": "10-Q",
+            "filing_date": "2024-05-01",
+            "section": "10-Q Financial Commentary",
+            "excerpt": (
+                "For the first quarter of 2024, JPMorgan Chase reported net income of "
+                "$13.4 billion, up 6%, earnings per share of $4.44, ROE of 17% and ROTCE of 21%."
+            ),
+        }
+    ]
+
+    def test_quarterly_eps_phrasings_without_filing_excerpts_no_false_flags(self):
+        """Quarterly EPS phrasings (Q1-Q4, first/second/third/fourth quarter, /sh,
+        diluted EPS for Q...) never trigger false hard flags against TTM EPS or spot price."""
+        analysis = (
+            "JPM closed at $188.76 on $16.23 TTM EPS [SOURCE: SEC JPM 10-Q]. "
+            "Q1 EPS $4.44/sh and first-quarter net income of $13.4B ($4.44 EPS, 21% ROTCE) beat views. "
+            "CVX trades at $148.18 on $10.87 TTM EPS; diluted EPS for Q1 of $2.93 (adjusted) "
+            "and first quarter earnings of $5.5B ($2.97 diluted EPS) beat estimates. "
+            "Quarterly EPS of $2.97/sh and second-quarter diluted EPS of $3.10 keep dividends covered; "
+            "third quarter earnings came in at $4.5B ($2.48/share diluted) and fourth quarter "
+            "adjusted profit reached $3.6B ($2.06/sh)."
+        )
+        prices = [
+            {"ticker": "JPM", "price": 188.76, "eps_ttm": 16.23},
+            {"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87},
+        ]
+        res = validate_numbers(analysis, prices, [])
+        assert res.status == "PASSED", res.to_markdown()
+        assert res.hard_discrepancy_count == 0
+        assert res.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in res.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("JPM", "price", 188.76) in verified
+        assert ("JPM", "eps_ttm", 16.23) in verified
+        assert ("CVX", "price", 148.18) in verified
+        assert ("CVX", "eps_ttm", 10.87) in verified
+        q_vals = {
+            round(c.claimed_value, 2)
+            for c in res.checks
+            if c.claim_type == "eps_quarterly" and c.status == "UNCHECKED"
+        }
+        assert {4.44, 2.93, 2.97, 3.10, 2.48, 2.06} <= q_vals
+
+    def test_quarterly_and_unadorned_excerpt_eps_verified_with_filing_excerpts(self):
+        """With filing_excerpts passed, both explicit quarterly EPS ('Q1 EPS $4.44/sh')
+        and unadorned excerpt-grounded EPS ('diluted EPS of $2.93') verify cleanly."""
+        cvx_text = (
+            "CVX trades at $148.18 on $10.87 TTM EPS. "
+            "Fresh Q1 8-K reported $5.5B earnings ($2.97 diluted EPS) and "
+            "adjusted diluted EPS of $2.93 [SOURCE: SEC CVX 8-K]."
+        )
+        cvx_prices = [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87}]
+        res_cvx = validate_numbers(cvx_text, cvx_prices, [], filing_excerpts=self._CVX_EXCERPTS)
+        assert res_cvx.status == "PASSED", res_cvx.to_markdown()
+        assert res_cvx.hard_discrepancy_count == 0
+        cvx_verified = {
+            (c.claim_type, round(c.claimed_value, 2))
+            for c in res_cvx.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("price", 148.18) in cvx_verified
+        assert ("eps_ttm", 10.87) in cvx_verified
+        assert ("eps_quarterly", 2.97) in cvx_verified
+        assert ("eps_quarterly", 2.93) in cvx_verified
+
+        # Unadorned "diluted EPS of $2.93" (no Q1/TTM tag) verbatim in filing_excerpts
+        res_unadorned = validate_numbers(
+            "CVX reported diluted EPS of $2.93 [SOURCE: SEC CVX 8-K].",
+            cvx_prices,
+            [],
+            filing_excerpts=self._CVX_EXCERPTS,
+        )
+        assert res_unadorned.status == "PASSED", res_unadorned.to_markdown()
+        assert res_unadorned.hard_discrepancy_count == 0
+        assert any(
+            c.claim_type == "eps_quarterly"
+            and round(c.claimed_value, 2) == 2.93
+            and c.status == "VERIFIED"
+            for c in res_unadorned.checks
+        )
+
+        # JPM Q1 EPS $4.44/sh verified against 10-Q excerpt
+        jpm_res = validate_numbers(
+            "JPM closed at $188.76 after Q1 EPS $4.44/sh [SOURCE: SEC JPM 10-Q].",
+            [{"ticker": "JPM", "price": 188.76, "eps_ttm": 16.23}],
+            [],
+            filing_excerpts=self._JPM_EXCERPTS,
+        )
+        assert jpm_res.status == "PASSED", jpm_res.to_markdown()
+        assert any(
+            c.claim_type == "eps_quarterly"
+            and round(c.claimed_value, 2) == 4.44
+            and c.status == "VERIFIED"
+            for c in jpm_res.checks
+        )
+
+    def test_filing_excerpts_auto_detected_from_pit_snapshot_fundamentals_and_prices(self):
+        """Auto-detect filing_excerpts embedded in pit_snapshot, fundamentals, or prices rows."""
+        good_text = "CVX trades at $148.18; Q1 diluted EPS of $2.93 matched adjusted earnings."
+        bad_text = "CVX trades at $148.18; Q1 diluted EPS of $7.50 beat estimates."
+        base_prices = [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87}]
+
+        # 1. pit_snapshot kwarg
+        ok_snap = validate_numbers(good_text, base_prices, [], pit_snapshot={"filing_excerpts": self._CVX_EXCERPTS})
+        bad_snap = validate_numbers(bad_text, base_prices, [], pit_snapshot={"filing_excerpts": self._CVX_EXCERPTS})
+        assert ok_snap.status == "PASSED"
+        assert any(c.claim_type == "eps_quarterly" and c.status == "VERIFIED" for c in ok_snap.checks)
+        assert bad_snap.status == "FAILED" and bad_snap.hard_discrepancy_count == 1
+
+        # 2. fundamentals kwarg
+        ok_fund = validate_numbers(good_text, base_prices, [], fundamentals={"filing_excerpts": self._CVX_EXCERPTS})
+        bad_fund = validate_numbers(bad_text, base_prices, [], fundamentals={"filing_excerpts": self._CVX_EXCERPTS})
+        assert ok_fund.status == "PASSED"
+        assert any(c.claim_type == "eps_quarterly" and c.status == "VERIFIED" for c in ok_fund.checks)
+        assert bad_fund.status == "FAILED" and bad_fund.hard_discrepancy_count == 1
+
+        # 3. Embedded inside prices[0] dict (preserving exact 3-arg call signature!)
+        embedded_prices = [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87, "filing_excerpts": self._CVX_EXCERPTS}]
+        ok_row = validate_numbers(good_text, embedded_prices, [])
+        bad_row = validate_numbers(bad_text, embedded_prices, [])
+        assert ok_row.status == "PASSED"
+        assert any(c.claim_type == "eps_quarterly" and c.status == "VERIFIED" for c in ok_row.checks)
+        assert bad_row.status == "FAILED" and bad_row.hard_discrepancy_count == 1
+
+    def test_track1f_verbatim_eps_and_parenthetical_shorthand_patterns(self):
+        """Verbatim Track 1F structures: long first-sentence Q1/Q4 EPS, parenthetical
+        '$3.2B ($1.84)' shorthand, '($2.48 vs $3.48/share)', prior-month comparison,
+        and 'TTM EPS down to $5.74'."""
+        googl_text = (
+            "First-order, Q1 revenues jumped 15% YoY to $80.5B with operating margin expansion "
+            "(TTM 29.0%) and $1.89 diluted EPS (including $0.15 equity-security gain) "
+            "[SOURCE: SEC GOOGL 8-K; SEC GOOGL 10-Q]."
+        )
+        googl_res = validate_numbers(
+            googl_text,
+            [{"ticker": "GOOGL", "price": 166.93, "eps_ttm": 6.52, "operating_margin": 0.29}],
+            [],
+        )
+        assert googl_res.status == "PASSED", googl_res.to_markdown()
+        assert googl_res.hard_discrepancy_count == 0
+
+        cvx_q4_text = (
+            "First-order, CVX reported Q4 2025 earnings of $2.8B ($1.39 diluted EPS) vs "
+            "$3.2B ($1.84) a year prior, with adjusted earnings down to $3.0B ($1.52) from "
+            "$3.6B ($2.06) [SOURCE: SEC CVX 8-K].\n"
+            "At $177.28, CVX trades on $7.11 TTM EPS (down from 15.7x / $9.10 EPS in August), "
+            "while Q3 earnings dropped from $6.5B to $4.5B YoY ($2.48 vs $3.48/share).\n"
+        )
+        cvx_res = validate_numbers(
+            cvx_q4_text,
+            [{"ticker": "CVX", "price": 177.28, "eps_ttm": 7.11}],
+            [],
+        )
+        assert cvx_res.status == "PASSED", cvx_res.to_markdown()
+        assert cvx_res.hard_discrepancy_count == 0
+        assert any(
+            c.claim_type == "eps_ttm" and round(c.claimed_value, 2) == 7.11 and c.status == "VERIFIED"
+            for c in cvx_res.checks
+        )
+
+        # "TTM EPS down to $5.74" must be verified as eps_ttm, NOT misclassified as spot price
+        ttm_down = validate_numbers(
+            "Key catalyst: May 7 Form 10-Q showing TTM EPS down to $5.74, net margin at 5.9%.",
+            [{"ticker": "CVX", "price": 176.95, "eps_ttm": 5.74, "profit_margin": 0.059}],
+            [],
+        )
+        assert ttm_down.status == "PASSED", ttm_down.to_markdown()
+        assert ttm_down.hard_discrepancy_count == 0
+        assert any(
+            c.claim_type == "eps_ttm" and round(c.claimed_value, 2) == 5.74 and c.status == "VERIFIED"
+            for c in ttm_down.checks
+        )
+
+    def test_tabular_sec_10q_excerpts_and_dividend_isolation(self):
+        """Tabular SEC 10-Q EPS excerpts extract accurately while dividend-only excerpts
+        do not create phantom EPS ground truth."""
+        tabular_excerpts = [
+            {
+                "form": "10-Q",
+                "excerpt": (
+                    "Basic and diluted net income per share of Class A, Class B, and Class C stock "
+                    "$1.17 $1.89. Income (loss) per share from continuing operations $(0.31) $0.80 $0.43 $2.54."
+                ),
+            }
+        ]
+        ok = validate_numbers(
+            "GOOGL closed at $166.93; Q1 diluted EPS was $1.89, improving from Q2 EPS of -$0.31.",
+            [{"ticker": "GOOGL", "price": 166.93, "eps_ttm": 6.52}],
+            [],
+            filing_excerpts=tabular_excerpts,
+        )
+        assert ok.status == "PASSED", ok.to_markdown()
+        verified_q = {
+            round(c.claimed_value, 2)
+            for c in ok.checks
+            if c.claim_type == "eps_quarterly" and c.status == "VERIFIED"
+        }
+        assert {1.89, -0.31} <= verified_q
+
+        # Dividend-only excerpt contains no EPS -> quarterly EPS stays UNCHECKED (no false contradiction)
+        div_only = [
+            {
+                "form": "8-K",
+                "excerpt": "Increasing our quarterly common stock dividend by 11% to $0.59 per share for fiscal year 2025.",
+            }
+        ]
+        div_res = validate_numbers(
+            "AVGO closed at $144.99; Q1 diluted EPS of $1.42 and dividend lifted to $0.59/sh.",
+            [{"ticker": "AVGO", "price": 144.99, "eps_ttm": 2.33}],
+            [],
+            filing_excerpts=div_only,
+        )
+        assert div_res.status == "PASSED", div_res.to_markdown()
+        assert div_res.hard_discrepancy_count == 0
+
+    def test_quarterly_eps_with_boilerplate_excerpt_lacking_eps_stays_unchecked(self):
+        """A filing_excerpt containing only boilerplate (no EPS figures) never falsely flags quarterly EPS."""
+        boilerplate = [
+            {
+                "form": "10-Q",
+                "excerpt": "This quarterly report contains forward-looking statements relating to operations.",
+            }
+        ]
+        res = validate_numbers(
+            "CVX closed at $148.18; Q1 diluted EPS was $2.97.",
+            [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87}],
+            [],
+            filing_excerpts=boilerplate,
+        )
+        assert res.status == "PASSED"
+        assert res.hard_discrepancy_count == 0
+        assert any(c.claim_type == "eps_quarterly" and c.status == "UNCHECKED" for c in res.checks)
+
+    def test_multi_level_support_resistance_invalidation_and_risk_levels_clean(self):
+        """Enumerated support/resistance/invalidation lists and technical risk phrasings
+        are never misclassified as spot price, while single-level support watches still verify."""
+        analysis = (
+            "JPM at **$169.03** has support at $164/$160/$159.55 and invalidation $158.00.\n"
+            "JPM support sits firmly below at SMA20 ($164.59), SMA50 ($160.05), and $159.55.\n"
+            "AMZN at $169.51 carries a tight invalidation level at $164.83 (5d) / $156.41 (20d) "
+            "and resistance at $174.45/$178.58.\n"
+            "0005.HK at HK$51.16: Support is tightly layered at SMA50 (HK$50.40), SMA20 (HK$50.13), and HK$48.31.\n"
+            "0700.HK at HK$434.60: watch HK$411.80 as key support.\n"
+            "0388.HK at HK$319.38: Hold existing exposure with respect for HK$296.97.\n"
+            "1810.HK at HK$28.30: Trail risk near HK$25.65; look to buy dips near HK$26.98.\n"
+            "9618.HK at HK$113.30: +12.8% spike stretching price HK$7.85 above SMA50 (HK$105.45).\n"
+            "AVGO at $144.99: Price violates $133.27 and trends toward the 52-week midpoint near $128.20.\n"
+            "CVX at $130.88: Hold until price tests deeper value near $124.17.\n"
+            "ASSET_01 at $271.2189: Keep core sizing neutral with $263.5217 / $257.6224 as well-defined downside anchors.\n"
+        )
+        prices = [
+            {"ticker": "JPM", "price": 169.03},
+            {"ticker": "AMZN", "price": 169.51},
+            {"ticker": "0005.HK", "price": 51.16, "currency": "HKD"},
+            {"ticker": "0700.HK", "price": 434.60, "currency": "HKD"},
+            {"ticker": "0388.HK", "price": 319.38, "currency": "HKD"},
+            {"ticker": "1810.HK", "price": 28.30, "currency": "HKD"},
+            {"ticker": "9618.HK", "price": 113.30, "currency": "HKD"},
+            {"ticker": "AVGO", "price": 144.99},
+            {"ticker": "CVX", "price": 130.88},
+            {"ticker": "ASSET_01", "price": 271.2189, "currency": "CCY"},
+        ]
+        technicals = [
+            {"ticker": "JPM", "sma_20": 164.59, "sma_50": 160.05, "support_level": 159.55},
+            {"ticker": "0005.HK", "sma_50": 50.40, "sma_20": 50.13, "support_level": 48.31},
+            {"ticker": "0700.HK", "support_level": 411.80},
+            {"ticker": "9618.HK", "sma_50": 105.45},
+        ]
+        res = validate_numbers(analysis, prices, technicals)
+        assert res.status == "PASSED", res.to_markdown()
+        assert res.hard_discrepancy_count == 0
+        assert res.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in res.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("JPM", "support_level", 159.55) in verified
+        assert ("0005.HK", "support_level", 48.31) in verified
+        assert ("0700.HK", "support_level", 411.80) in verified
+        assert ("9618.HK", "sma_50", 105.45) in verified
+
+    @pytest.mark.parametrize(
+        "label,analysis,prices,technicals,excerpts,expected_type",
+        [
+            (
+                "fabricated_ttm_eps_without_excerpts",
+                "CVX trades at $148.18 on $25.00 TTM EPS.",
+                [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87}],
+                [],
+                None,
+                "eps_ttm",
+            ),
+            (
+                "fabricated_ttm_eps_down_to",
+                "CVX Form 10-Q showing TTM EPS down to $2.00.",
+                [{"ticker": "CVX", "price": 176.95, "eps_ttm": 5.74}],
+                [],
+                None,
+                "eps_ttm",
+            ),
+            (
+                "mislabeled_quarterly_eps_as_ttm_even_with_excerpts",
+                "CVX trades at $148.18 on $2.97 TTM EPS [SOURCE: SEC CVX 8-K].",
+                [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87}],
+                [],
+                _CVX_EXCERPTS,
+                "eps_ttm",
+            ),
+            (
+                "fabricated_ttm_eps_same_sentence_as_q1_revenue",
+                "NVDA Q1 revenue jumped 20%, lifting TTM EPS to $25.00.",
+                [{"ticker": "NVDA", "price": 177.12, "eps_ttm": 4.90}],
+                [],
+                None,
+                "eps_ttm",
+            ),
+            (
+                "fabricated_unadorned_diluted_eps_without_excerpts",
+                "CVX reported diluted EPS of $2.93.",
+                [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87}],
+                [],
+                None,
+                "eps_ttm",
+            ),
+            (
+                "fabricated_unadorned_diluted_eps_not_in_excerpts",
+                "CVX reported diluted EPS of $6.50.",
+                [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87}],
+                [],
+                _CVX_EXCERPTS,
+                "eps_ttm",
+            ),
+            (
+                "fabricated_quarterly_eps_contradicting_excerpts",
+                "CVX reported Q1 diluted EPS of $6.50 [SOURCE: SEC CVX 8-K].",
+                [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87}],
+                [],
+                _CVX_EXCERPTS,
+                "eps_quarterly",
+            ),
+            (
+                "fabricated_quarterly_per_sh_contradicting_excerpts",
+                "JPM closed at $188.76 after Q1 net income of $13.4B ($9.99/sh) [SOURCE: SEC JPM 10-Q].",
+                [{"ticker": "JPM", "price": 188.76, "eps_ttm": 16.23}],
+                [],
+                _JPM_EXCERPTS,
+                "eps_quarterly",
+            ),
+            (
+                "fabricated_parenthetical_quarterly_eps_contradicting_excerpts",
+                "CVX reported Q1 earnings of $5.5B ($8.50) in its 8-K release.",
+                [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87}],
+                [],
+                _CVX_EXCERPTS,
+                "eps_quarterly",
+            ),
+            (
+                "fabricated_spot_price_adjacent_to_support_slash_list",
+                "CVX trades at $250.00 with support at $145/$140 and invalidation at $138.",
+                [{"ticker": "CVX", "price": 148.18}],
+                [{"ticker": "CVX", "support_level": 139.66}],
+                None,
+                "price",
+            ),
+            (
+                "fabricated_spot_price_after_layered_support_list",
+                "Support sits firmly below at SMA20 ($144.52), SMA50 ($141.42), and $139.66. CVX trades at $250.00.",
+                [{"ticker": "CVX", "price": 148.18}],
+                [{"ticker": "CVX", "sma_20": 144.52, "sma_50": 141.42, "support_level": 139.66}],
+                None,
+                "price",
+            ),
+            (
+                "fabricated_spot_price_with_per_sh_suffix",
+                "NVDA trades at $500.00/sh on heavy volume.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [],
+                None,
+                "price",
+            ),
+            (
+                "fabricated_spot_price_with_per_share_words",
+                "NVDA is trading at $500.00 per share.",
+                [{"ticker": "NVDA", "price": 177.12}],
+                [],
+                None,
+                "price",
+            ),
+            (
+                "fabricated_spot_price_adjacent_to_valid_quarterly_eps",
+                "JPM trades at $400.00 after Q1 EPS of $4.44/sh [SOURCE: SEC JPM 10-Q].",
+                [{"ticker": "JPM", "price": 188.76, "eps_ttm": 16.23}],
+                [],
+                _JPM_EXCERPTS,
+                "price",
+            ),
+            (
+                "fabricated_spot_price_with_price_label_above_sma50",
+                "9618.HK price HK$220.00 above SMA50 (HK$105.45).",
+                [{"ticker": "9618.HK", "price": 113.30, "currency": "HKD"}],
+                [{"ticker": "9618.HK", "sma_50": 105.45}],
+                None,
+                "price",
+            ),
+            (
+                "fabricated_spot_price_before_as_support_holds",
+                "CVX trades at $250.00 as support holds firmly.",
+                [{"ticker": "CVX", "price": 148.18}],
+                [{"ticker": "CVX", "support_level": 139.66}],
+                None,
+                "price",
+            ),
+        ],
+    )
+    def test_wave5_adversarial_hallucinations_hard_flagged(
+        self, label, analysis, prices, technicals, excerpts, expected_type
+    ):
+        """Fabricated TTM EPS, mislabeled quarterly-as-TTM EPS, fabricated quarterly EPS
+        contradicting filing_excerpts, and fabricated spot prices adjacent to support/EPS
+        wording MUST ALL hard-fail (status='FAILED', hard_discrepancy_count >= 1)."""
+        res = validate_numbers(analysis, prices, technicals, filing_excerpts=excerpts)
+        assert res.status == "FAILED", f"{label}: got {res.status}, checks={res.checks}"
+        assert res.hard_discrepancy_count >= 1, f"{label}: hard={res.hard_discrepancy_count}, checks={res.checks}"
+        assert any(
+            c.status == "DISCREPANCY" and c.claim_type == expected_type and c.is_hard_error
+            for c in res.checks
+        ), f"{label}: missing hard discrepancy for {expected_type} in {res.checks}"
+
+    def test_excerpt_eps_extractor_excludes_non_eps_per_share_contamination(self):
+        """Red-team regression (#228): dividends (including real GOOGL 10-Q row after
+        'Diluted net income per common share (Note 12)' and dividends after 'earnings'),
+        par value (before or after), tangible book value, NAV, and buyback/closing
+        prices MUST NOT pollute grounded excerpt EPS values."""
+        from utils.numerical_validator import _extract_excerpt_eps_values
+
+        # 1. Real Track 1F GOOGL 10-Q layout (Loop 2 must stop before Dividends row)
+        googl_div_excerpt = (
+            "Diluted net income per common share (Note 12) "
+            "Dividends and dividend equivalents declared on common stock ($0.21 per share)"
+        )
+        assert 0.21 not in _extract_excerpt_eps_values([googl_div_excerpt])
+
+        # 2. Standalone non-EPS per-share excerpts extract ZERO EPS values
+        assert _extract_excerpt_eps_values([
+            "Strong quarterly earnings supported an increased dividend of $1.63 per share."
+        ]) == []
+        assert _extract_excerpt_eps_values([
+            "Common stock, par value $0.75 per share, 1.8B shares issued."
+        ]) == []
+        assert _extract_excerpt_eps_values([
+            "The company repurchased 25M shares at an average price of $151.20 per share."
+        ]) == []
+        assert _extract_excerpt_eps_values([
+            "The closing price of $210.50 per share reflected steady institutional demand."
+        ]) == []
+
+        # 3. Mixed JPM-style excerpt extracts ONLY true EPS ($4.44), never book value/dividend/par/buyback
+        mixed_jpm_excerpt = [
+            {
+                "form": "8-K",
+                "excerpt": (
+                    "Net income was $13.4B, or $4.44 per share, with tangible book value of "
+                    "$88.43 per share and dividend of $1.15 per share. Strong quarterly earnings "
+                    "supported an increased dividend of $1.63 per share. Common stock, par value "
+                    "$0.75 per share, 1.8B shares issued; repurchased 25M shares at an average "
+                    "price of $151.20 per share (closing price of $210.50 per share)."
+                ),
+            }
+        ]
+        extracted = _extract_excerpt_eps_values([mixed_jpm_excerpt[0]["excerpt"]])
+        assert extracted == [4.44]
+
+        # True quarterly EPS ($4.44) verifies cleanly
+        jpm_prices = [{"ticker": "JPM", "price": 188.76, "eps_ttm": 16.23}]
+        ok = validate_numbers(
+            "JPM closed at $188.76 after Q1 diluted EPS of $4.44.",
+            jpm_prices,
+            [],
+            filing_excerpts=mixed_jpm_excerpt,
+        )
+        assert ok.status == "PASSED", ok.to_markdown()
+        assert any(
+            c.claim_type == "eps_quarterly" and round(c.claimed_value, 2) == 4.44 and c.status == "VERIFIED"
+            for c in ok.checks
+        )
+
+        # Fabricated Q1 EPS quoting par value ($0.75), tangible book value ($88.43),
+        # buyback average price ($151.20), closing price ($210.50), or dividend after
+        # 'earnings' ($1.63) MUST ALL hard-fail!
+        for bad_val in ("0.75", "88.43", "151.20", "210.50", "1.63", "1.15"):
+            bad = validate_numbers(
+                f"JPM closed at $188.76; Q1 diluted EPS of ${bad_val}.",
+                jpm_prices,
+                [],
+                filing_excerpts=mixed_jpm_excerpt,
+            )
+            assert bad.status == "FAILED", f"Non-EPS ${bad_val} falsely passed: {bad.checks}"
+            assert bad.hard_discrepancy_count == 1
+            assert any(
+                c.claim_type == "eps_quarterly" and c.status == "DISCREPANCY" and c.is_hard_error
+                for c in bad.checks
+            )
+
+        # Also verify CVX real $2.97 stays VERIFIED while excerpt par value $0.75 hard-fails
+        cvx_mixed = [
+            {
+                "form": "8-K",
+                "excerpt": (
+                    "Chevron reported earnings of $5.5 billion ($2.97 per share - diluted) "
+                    "for first quarter 2024. Common stock, par value $0.75 per share, 1.8B shares issued."
+                ),
+            }
+        ]
+        cvx_prices = [{"ticker": "CVX", "price": 148.18, "eps_ttm": 10.87}]
+        cvx_ok = validate_numbers(
+            "CVX trades at $148.18; Q1 diluted EPS of $2.97.",
+            cvx_prices,
+            [],
+            filing_excerpts=cvx_mixed,
+        )
+        assert cvx_ok.status == "PASSED"
+        assert any(c.claim_type == "eps_quarterly" and round(c.claimed_value, 2) == 2.97 and c.status == "VERIFIED" for c in cvx_ok.checks)
+
+        cvx_bad = validate_numbers(
+            "CVX trades at $148.18; Q1 diluted EPS of $0.75.",
+            cvx_prices,
+            [],
+            filing_excerpts=cvx_mixed,
+        )
+        assert cvx_bad.status == "FAILED"
+        assert cvx_bad.hard_discrepancy_count == 1
+
+
 
 
 

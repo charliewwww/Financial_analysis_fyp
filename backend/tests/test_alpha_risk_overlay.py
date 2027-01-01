@@ -36,6 +36,7 @@ from app.services.chief_strategist import (  # noqa: E402
     alpha_risk_overlay_verdict,
     calibrated_horizon_verdict,
     calibrated_rule_based_verdict,
+    evaluate_live_alpha_risk_overlay,
 )
 from utils.prompts import (  # noqa: E402
     build_analysis_prompt,
@@ -890,3 +891,378 @@ class TestPersonasAndFilingExcerpts:
         assert "AWS" not in blinded_direct
         assert "Andy Jassy" not in blinded_direct
         assert re.search(r"\bSEC\b", blinded_direct) is None
+
+
+# ── 5. Production Live Telemetry Helper & generate_verdict Integration ─
+
+
+class TestLiveOverlayTelemetryAndGenerateVerdict:
+    def test_evaluate_live_alpha_risk_overlay_auto_cost_bps_us_vs_hkex(self) -> None:
+        views = [
+            {"agent_name": "Supply Chain Analyst", "signal": "BULLISH", "conviction": 4, "expected_move_pct": 0.70, "probability_up": 0.64},
+            {"agent_name": "Momentum Analyst", "signal": "BULLISH", "conviction": 4, "expected_move_pct": 0.70, "probability_up": 0.62},
+            {"agent_name": "Value Analyst", "signal": "HOLD", "conviction": 3},
+            {"agent_name": "Risk Analyst", "signal": "NEUTRAL", "conviction": 2},
+        ]
+        # US equity -> auto 15 bps (hurdle 0.375%); 0.70% clears -> BUY
+        us_res = evaluate_live_alpha_risk_overlay("nvda", views, generated_at=TS)
+        assert us_res["policy"] == "alpha_risk_overlay"
+        assert us_res["ticker"] == "NVDA"
+        assert us_res["market"] == "us"
+        assert us_res["round_trip_cost_bps"] == pytest.approx(15.0)
+        assert us_res["action"] == "BUY"
+        assert us_res["gating_passed"] is True
+        assert us_res["risk_gate_reason"] is None
+        assert us_res["overlay_metadata"]["cost_hurdle_pct"] == pytest.approx(0.375)
+        assert us_res["overlay_metadata"]["round_trip_cost_bps"] == pytest.approx(15.0)
+        _assert_json_safe_no_nan(us_res)
+
+        # HKEX equity (unpadded 700.hk -> 0700.HK) -> auto 40 bps (hurdle 1.00%); 0.70% blocked -> NO_EDGE
+        hk_res = evaluate_live_alpha_risk_overlay("700.hk", views, generated_at=TS)
+        assert hk_res["ticker"] == "0700.HK"
+        assert hk_res["market"] == "hk"
+        assert hk_res["round_trip_cost_bps"] == pytest.approx(40.0)
+        assert hk_res["action"] == "NO_EDGE"
+        assert hk_res["gating_passed"] is False
+        assert hk_res["risk_gate_reason"] == "cost_hurdle_gate"
+        assert hk_res["probability_up"] is None
+        assert hk_res["expected_move_pct"] is None
+        assert hk_res["overlay_metadata"]["cost_hurdle_pct"] == pytest.approx(1.0)
+        _assert_json_safe_no_nan(hk_res)
+
+    def test_evaluate_live_alpha_risk_overlay_extracts_vix_from_market_snapshot_macro(self) -> None:
+        two_of_three = [
+            _view("Supply Chain Analyst", "BULLISH", 4, agent_id=1),
+            _view("Momentum Analyst", "BULLISH", 4, agent_id=2),
+            _view("Value Analyst", "HOLD", 3, agent_id=3),
+            _view("Risk Analyst", "NEUTRAL", 2, agent_id=4),
+        ]
+        # FRED VIXCLS high-VIX snapshot -> auto-extracted 24.6 -> gates 2/3 BUY to NO_EDGE
+        snap_high_fred = {"macro": {"VIXCLS": {"spot": 24.6, "value": 24.6, "date": "2026-06-26"}}}
+        res_high = evaluate_live_alpha_risk_overlay(
+            "NVDA", two_of_three, market_snapshot=snap_high_fred, generated_at=TS
+        )
+        assert res_high["vix_level"] == pytest.approx(24.6)
+        assert res_high["action"] == "NO_EDGE"
+        assert res_high["risk_gate_reason"] == "high_vix_gate"
+        assert res_high["gating_passed"] is False
+        assert res_high["probability_up"] is None
+        assert res_high["expected_move_pct"] is None
+        _assert_json_safe_no_nan(res_high)
+
+        # Yahoo ^VIX nested calm snapshot -> auto-extracted 15.2 -> BUY passes
+        snap_calm_yf = {"macro": {"_regime": {"^VIX": {"close": 15.2}}}}
+        res_calm = evaluate_live_alpha_risk_overlay(
+            "NVDA", two_of_three, market_snapshot=snap_calm_yf, generated_at=TS
+        )
+        assert res_calm["vix_level"] == pytest.approx(15.2)
+        assert res_calm["action"] == "BUY"
+        assert res_calm["gating_passed"] is True
+        assert res_calm["risk_gate_reason"] is None
+        _assert_json_safe_no_nan(res_calm)
+
+    def test_evaluate_live_alpha_risk_overlay_explicit_vix_precedence_and_corrupt_sanitization(self) -> None:
+        two_of_three = [
+            _view("Supply Chain Analyst", "BULLISH", 4, agent_id=1),
+            _view("Momentum Analyst", "BULLISH", 4, agent_id=2),
+            _view("Value Analyst", "NO_EDGE", 1, agent_id=3),
+            _view("Risk Analyst", "NEUTRAL", 2, agent_id=4),
+        ]
+        # Explicit calm vix_level overrides high-VIX market_snapshot
+        snap_high = {"macro": {"VIXCLS": {"spot": 29.5}}}
+        res_override = evaluate_live_alpha_risk_overlay(
+            "MSFT", two_of_three, vix_level=14.8, market_snapshot=snap_high, generated_at=TS
+        )
+        assert res_override["vix_level"] == pytest.approx(14.8)
+        assert res_override["action"] == "BUY"
+
+        # Corrupt NaN/negative/bool VIX safely sanitizes to None without crashing or emitting NaN
+        res_nan = evaluate_live_alpha_risk_overlay(
+            "MSFT",
+            two_of_three,
+            vix_level=float("nan"),
+            market_snapshot={"macro": {"VIXCLS": {"spot": -10.0}}},
+            generated_at=TS,
+        )
+        assert res_nan["vix_level"] is None
+        assert res_nan["action"] == "BUY"
+        _assert_json_safe_no_nan(res_nan)
+
+    def test_evaluate_live_alpha_risk_overlay_respects_weights_and_custom_policy(self) -> None:
+        views = [
+            _view("Supply Chain Analyst", "BULLISH", 4, agent_id=1),
+            _view("Momentum Analyst", "BULLISH", 4, agent_id=2),
+            _view("Value Analyst", "NO_EDGE", 1, agent_id=3),
+            _view("Risk Analyst", "NEUTRAL", 2, agent_id=4),
+        ]
+        # Penalized weight (0.5x on agent 1) drops alpha_weighted_share to 1.5/2.5 = 0.60 < 0.66 -> NO_EDGE
+        res_penalized = evaluate_live_alpha_risk_overlay(
+            "NVDA", views, weights={1: 0.5, 2: 1.0, 3: 1.0, 4: 1.0}, generated_at=TS
+        )
+        assert res_penalized["action"] == "NO_EDGE"
+        assert res_penalized["risk_gate_reason"] == "insufficient_alpha_weighted_share"
+
+        # Relaxed custom policy (min_alpha_weighted_share=0.55) allows BUY
+        relaxed = AlphaRiskOverlayPolicy(min_alpha_weighted_share=0.55)
+        res_relaxed = evaluate_live_alpha_risk_overlay(
+            "NVDA", views, weights={1: 0.5, 2: 1.0, 3: 1.0, 4: 1.0}, policy=relaxed, generated_at=TS
+        )
+        assert res_relaxed["action"] == "BUY"
+        assert res_relaxed["gating_passed"] is True
+
+    def test_chief_verdict_response_risk_overlay_field_defaults_to_none(self) -> None:
+        verdict = ChiefVerdictResponse(
+            ticker="NVDA",
+            action="BUY",
+            conviction=4,
+            deciding_reason="Aligned bench.",
+            summary="Summary.",
+            agreement="aligned",
+        )
+        assert verdict.risk_overlay is None
+        dumped = verdict.model_dump()
+        assert dumped["risk_overlay"] is None
+        _assert_json_safe_no_nan(dumped)
+
+    def test_generate_verdict_apply_risk_overlay_default_false_vs_enabled_true(self) -> None:
+        import asyncio
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from app.schemas.analysis import SignalCardSchema
+        from app.services import chief_strategist
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        cards = [
+            SignalCardSchema(
+                id=1,
+                ticker="NVDA",
+                agent_id=10,
+                signal="BULLISH",
+                conviction=4,
+                confidence=0.90,
+                one_line="CoWoS capacity expanding.",
+                validation_score="PASSED",
+                created_at=now_iso,
+                horizons={"short": {"stance": "BUY", "conviction": 4, "probability_up": 0.68, "expected_move_pct": 2.4}},
+            ),
+            SignalCardSchema(
+                id=2,
+                ticker="NVDA",
+                agent_id=11,
+                signal="BULLISH",
+                conviction=4,
+                confidence=0.88,
+                one_line="Breakout above SMA50.",
+                validation_score="PASSED",
+                created_at=now_iso,
+                horizons={"short": {"stance": "BUY", "conviction": 4, "probability_up": 0.64, "expected_move_pct": 2.0}},
+            ),
+            SignalCardSchema(
+                id=3,
+                ticker="NVDA",
+                agent_id=12,
+                signal="NEUTRAL",
+                conviction=3,
+                confidence=0.80,
+                one_line="Fair multiple.",
+                validation_score="PASSED",
+                created_at=now_iso,
+            ),
+            SignalCardSchema(
+                id=4,
+                ticker="NVDA",
+                agent_id=13,
+                signal="BEARISH",
+                conviction=3,
+                confidence=0.82,
+                one_line="Elevated event risk.",
+                validation_score="PASSED",
+                created_at=now_iso,
+            ),
+        ]
+        agents = [
+            SimpleNamespace(id=10, name="Supply Chain Analyst"),
+            SimpleNamespace(id=11, name="Momentum Analyst"),
+            SimpleNamespace(id=12, name="Value Analyst"),
+            SimpleNamespace(id=13, name="Risk Analyst"),
+        ]
+
+        with (
+            patch.object(chief_strategist.signal_repo, "list_signal_cards", new=AsyncMock(return_value=(cards, len(cards)))),
+            patch.object(chief_strategist.agent_repo, "list_agents", new=AsyncMock(return_value=agents)),
+            patch.object(chief_strategist, "_is_verdict_llm_ready", new=AsyncMock(return_value=False)),
+        ):
+            # Default apply_risk_overlay=False -> risk_overlay MUST be None (100% backward compatible)
+            v_default = asyncio.run(
+                chief_strategist.generate_verdict(
+                    db=MagicMock(),
+                    ticker="NVDA",
+                    user_email="desk@example.com",
+                    persist=False,
+                    use_lessons=False,
+                )
+            )
+            # Opt-in apply_risk_overlay=True with calm VIX -> BUY passes & telemetry attached
+            v_calm = asyncio.run(
+                chief_strategist.generate_verdict(
+                    db=MagicMock(),
+                    ticker="NVDA",
+                    user_email="desk@example.com",
+                    persist=False,
+                    use_lessons=False,
+                    apply_risk_overlay=True,
+                    market_snapshot={"macro": {"VIXCLS": {"spot": 16.5}}},
+                )
+            )
+            # Opt-in apply_risk_overlay=True with High-VIX -> overlay gates 2/3 BUY to NO_EDGE alongside house BUY
+            v_high_vix = asyncio.run(
+                chief_strategist.generate_verdict(
+                    db=MagicMock(),
+                    ticker="NVDA",
+                    user_email="desk@example.com",
+                    persist=False,
+                    use_lessons=False,
+                    apply_risk_overlay=True,
+                    market_snapshot={"macro": {"VIXCLS": {"spot": 25.4}}},
+                )
+            )
+
+        assert v_default is not None
+        assert v_default.action == "BUY"
+        assert v_default.risk_overlay is None
+
+        assert v_calm is not None
+        assert v_calm.action == "BUY"
+        assert v_calm.risk_overlay is not None
+        assert v_calm.risk_overlay["action"] == "BUY"
+        assert v_calm.risk_overlay["gating_passed"] is True
+        assert v_calm.risk_overlay["round_trip_cost_bps"] == pytest.approx(15.0)
+        assert v_calm.risk_overlay["vix_level"] == pytest.approx(16.5)
+        assert v_calm.risk_overlay["probability_up"] == pytest.approx(0.66, abs=1e-4)
+        assert v_calm.risk_overlay["expected_move_pct"] == pytest.approx(2.2, abs=1e-4)
+        assert v_calm.risk_overlay["overlay_metadata"]["alpha_agree"] == 2
+        _assert_json_safe_no_nan(v_calm.model_dump())
+
+        assert v_high_vix is not None
+        assert v_high_vix.action == "BUY"  # house verdict untouched
+        assert v_high_vix.risk_overlay is not None
+        assert v_high_vix.risk_overlay["action"] == "NO_EDGE"
+        assert v_high_vix.risk_overlay["risk_gate_reason"] == "high_vix_gate"
+        assert v_high_vix.risk_overlay["probability_up"] is None
+        assert v_high_vix.risk_overlay["expected_move_pct"] is None
+        _assert_json_safe_no_nan(v_high_vix.model_dump())
+
+    def test_generate_verdict_apply_risk_overlay_hkex_40bps_and_stale_cards(self) -> None:
+        import asyncio
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from app.schemas.analysis import SignalCardSchema
+        from app.services import chief_strategist
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        stale_iso = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+
+        hk_cards = [
+            SignalCardSchema(
+                id=1,
+                ticker="0700.HK",
+                agent_id=10,
+                signal="BULLISH",
+                conviction=4,
+                confidence=0.85,
+                one_line="Gaming bookings stable.",
+                validation_score="PASSED",
+                created_at=now_iso,
+                horizons={"short": {"stance": "BUY", "conviction": 4, "expected_move_pct": 0.6}},
+            ),
+            SignalCardSchema(
+                id=2,
+                ticker="0700.HK",
+                agent_id=11,
+                signal="BULLISH",
+                conviction=4,
+                confidence=0.85,
+                one_line="Trend above SMA20.",
+                validation_score="PASSED",
+                created_at=now_iso,
+                horizons={"short": {"stance": "BUY", "conviction": 4, "expected_move_pct": 0.8}},
+            ),
+            SignalCardSchema(
+                id=3,
+                ticker="0700.HK",
+                agent_id=12,
+                signal="NEUTRAL",
+                conviction=3,
+                confidence=0.80,
+                one_line="Balanced valuation.",
+                validation_score="PASSED",
+                created_at=now_iso,
+            ),
+        ]
+        stale_cards = [hk_cards[0].model_copy(update={"created_at": stale_iso})]
+        agents = [
+            SimpleNamespace(id=10, name="Supply Chain Analyst"),
+            SimpleNamespace(id=11, name="Momentum Analyst"),
+            SimpleNamespace(id=12, name="Value Analyst"),
+        ]
+
+        # 1. HKEX 0700.HK (passed as unpadded 700.hk) auto-applies 40 bps cost hurdle (1.00%) -> 0.70% gated
+        with (
+            patch.object(chief_strategist.signal_repo, "list_signal_cards", new=AsyncMock(return_value=(hk_cards, len(hk_cards)))),
+            patch.object(chief_strategist.agent_repo, "list_agents", new=AsyncMock(return_value=agents)),
+            patch.object(chief_strategist, "_is_verdict_llm_ready", new=AsyncMock(return_value=False)),
+        ):
+            v_hk = asyncio.run(
+                chief_strategist.generate_verdict(
+                    db=MagicMock(),
+                    ticker="700.hk",
+                    user_email="desk@example.com",
+                    persist=False,
+                    use_lessons=False,
+                    apply_risk_overlay=True,
+                    vix_level=15.0,
+                )
+            )
+        assert v_hk is not None
+        assert v_hk.ticker == "0700.HK"
+        assert v_hk.risk_overlay is not None
+        assert v_hk.risk_overlay["market"] == "hk"
+        assert v_hk.risk_overlay["round_trip_cost_bps"] == pytest.approx(40.0)
+        assert v_hk.risk_overlay["action"] == "NO_EDGE"
+        assert v_hk.risk_overlay["risk_gate_reason"] == "cost_hurdle_gate"
+
+        # 2. Stale cards path: apply_risk_overlay=True populates NO_EDGE telemetry; default False stays None
+        with (
+            patch.object(chief_strategist.signal_repo, "list_signal_cards", new=AsyncMock(return_value=(stale_cards, 1))),
+            patch.object(chief_strategist.agent_repo, "list_agents", new=AsyncMock(return_value=agents)),
+        ):
+            v_stale_off = asyncio.run(
+                chief_strategist.generate_verdict(
+                    db=MagicMock(),
+                    ticker="0700.HK",
+                    user_email="desk@example.com",
+                    persist=False,
+                    use_lessons=False,
+                )
+            )
+            v_stale_on = asyncio.run(
+                chief_strategist.generate_verdict(
+                    db=MagicMock(),
+                    ticker="0700.HK",
+                    user_email="desk@example.com",
+                    persist=False,
+                    use_lessons=False,
+                    apply_risk_overlay=True,
+                    vix_level=18.0,
+                )
+            )
+        assert v_stale_off is not None and v_stale_off.risk_overlay is None
+        assert v_stale_on is not None and v_stale_on.risk_overlay is not None
+        assert v_stale_on.risk_overlay["action"] == "NO_EDGE"
+        assert v_stale_on.risk_overlay["risk_gate_reason"] == "no_alpha_panel"
+        assert v_stale_on.risk_overlay["round_trip_cost_bps"] == pytest.approx(40.0)
+        _assert_json_safe_no_nan(v_stale_on.model_dump())

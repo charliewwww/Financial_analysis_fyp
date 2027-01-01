@@ -1447,3 +1447,344 @@ def test_multi_horizon_5d_and_20d_settlement_integrity_and_cli(
     assert any("horizon_days=20" in e for e in ver_bad["errors"])
 
 
+# ── 7. Multi-Policy Verdict Support (baseline | quorum | alpha_risk_overlay) ──
+
+def test_record_predictions_alpha_risk_overlay_alongside_baseline_and_verify_integrity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Week 2+ runs can record alpha_risk_overlay alongside baseline on the same week without
+    breaking dedup, hash-chain integrity, or 5d/20d settlement, while honoring VIX and 15/40 bps."""
+    def _fake_pit_with_vix(tickers: list[str], sector_dict: dict, as_of_date: str) -> dict:
+        snap = _mock_pit_snapshot(tickers[0], as_of_date)
+        # Calm VIX=16.2 on NVDA, High VIX=24.5 on 0700.HK so we verify auto VIX extraction!
+        snap["macro"] = {"VIXCLS": {"spot": 16.2 if tickers[0] == "NVDA" else 24.5}}
+        return snap
+
+    monkeypatch.setattr(pl, "fetch_point_in_time", _fake_pit_with_vix)
+    ledger_dir = tmp_path / "ledger"
+    frozen = pl.freeze_week(
+        as_of_date="2026-11-20",
+        tickers=["NVDA", "0700.HK"],
+        ledger_dir=ledger_dir,
+    )
+
+    # 2/3 Alpha Panel BUY (Supply Chain + Momentum) + Value HOLD + Risk BEARISH conv 3 (non-veto):
+    # - Baseline: BUY on both NVDA and 0700.HK
+    # - Alpha-Risk-Overlay: BUY on NVDA (calm VIX=16.2, 15 bps hurdle 0.375% < 2.2% move),
+    #                       NO_EDGE on 0700.HK (high_vix_gate: VIX=24.5 >= 20 requires 3/3 unanimous!)
+    def _spec_2of3(ticker: str) -> dict[str, Any]:
+        return _make_full_desk_block(
+            ticker,
+            [
+                ("BULLISH", 4, 0.68, 2.4, "BUY"),   # Supply Chain
+                ("NEUTRAL", 3, 0.50, 0.0, "HOLD"),  # Value
+                ("BULLISH", 4, 0.64, 2.0, "BUY"),   # Momentum
+                ("BEARISH", 3, 0.38, -2.0, "AVOID"),  # Risk (conv 3 < 4 -> non-veto)
+            ],
+        )
+
+    base_payload = {
+        "as_of_date": "2026-11-20",
+        "inputs_sha256": frozen["inputs_sha256"],
+        "model_id": "gemini-helium-medium",
+        "predictions": [
+            {
+                "ticker": "NVDA",
+                "full_desk": _spec_2of3("NVDA"),
+                "single_llm": {"raw_response": _make_single_llm_response("NVDA", "BULLISH", 4, 0.66, 2.0)},
+            },
+            {
+                "ticker": "0700.HK",
+                "full_desk": _spec_2of3("0700.HK"),
+                "single_llm": {"raw_response": _make_single_llm_response("0700.HK", "BULLISH", 3, 0.60, 1.5)},
+            },
+        ],
+    }
+    rec_base = pl.record_predictions(base_payload, ledger_dir=ledger_dir)
+    assert rec_base["verdict_policy"] == "baseline"
+    assert rec_base["appended_count"] == 4
+
+    # Record alpha_risk_overlay full-desk entries alongside baseline for the same sealed week
+    overlay_payload = {
+        "as_of_date": "2026-11-20",
+        "inputs_sha256": frozen["inputs_sha256"],
+        "model_id": "gemini-helium-medium",
+        "predictions": [
+            {"ticker": "NVDA", "full_desk": _spec_2of3("NVDA")},
+            {"ticker": "0700.HK", "full_desk": _spec_2of3("0700.HK")},
+        ],
+    }
+    rec_ov = pl.record_predictions(
+        overlay_payload, ledger_dir=ledger_dir, verdict_policy="alpha_risk_overlay"
+    )
+    assert rec_ov["verdict_policy"] == "alpha_risk_overlay"
+    assert rec_ov["appended_count"] == 2
+    assert rec_ov["total_ledger_entries"] == 6
+
+    # Duplicate alpha_risk_overlay write is still rejected atomically
+    ledger_bytes = (ledger_dir / "ledger.jsonl").read_bytes()
+    with pytest.raises(pl.DuplicatePredictionError):
+        pl.record_predictions(
+            overlay_payload, ledger_dir=ledger_dir, verdict_policy="alpha_risk_overlay"
+        )
+    assert (ledger_dir / "ledger.jsonl").read_bytes() == ledger_bytes
+
+    rows = [json.loads(line) for line in (ledger_dir / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    by_id = {r["entry_id"]: r for r in rows}
+
+    # Baseline entries kept intact
+    assert by_id["2026-11-20__NVDA__full-desk__gemini-helium-medium"]["predicted_direction"] == "BUY"
+    assert by_id["2026-11-20__0700.HK__full-desk__gemini-helium-medium"]["predicted_direction"] == "BUY"
+
+    # Alpha-Risk-Overlay entries: NVDA passes BUY (15 bps, VIX 16.2), 0700.HK gated to NO_EDGE (VIX 24.5)
+    ov_nvda = by_id["2026-11-20__NVDA__full-desk__gemini-helium-medium__alpha_risk_overlay"]
+    assert ov_nvda["verdict_policy"] == "alpha_risk_overlay"
+    assert ov_nvda["predicted_direction"] == "BUY"
+    assert ov_nvda["probability_up"] == pytest.approx(0.66, abs=1e-4)
+    assert ov_nvda["expected_move_pct"] == pytest.approx(2.2, abs=1e-4)
+    assert ov_nvda["house_verdict"]["synthesizer"] == "alpha_risk_overlay"
+    assert ov_nvda["house_verdict"]["overlay_metadata"]["round_trip_cost_bps"] == pytest.approx(15.0)
+    assert ov_nvda["house_verdict"]["overlay_metadata"]["vix_level"] == pytest.approx(16.2)
+
+    ov_hk = by_id["2026-11-20__0700.HK__full-desk__gemini-helium-medium__alpha_risk_overlay"]
+    assert ov_hk["verdict_policy"] == "alpha_risk_overlay"
+    assert ov_hk["predicted_direction"] == "NO_EDGE"
+    assert ov_hk["probability_up"] is None
+    assert ov_hk["expected_move_pct"] is None
+    assert ov_hk["house_verdict"]["overlay_metadata"]["risk_gate_reason"] == "high_vix_gate"
+    assert ov_hk["house_verdict"]["overlay_metadata"]["round_trip_cost_bps"] == pytest.approx(40.0)
+    assert ov_hk["house_verdict"]["overlay_metadata"]["cost_hurdle_pct"] == pytest.approx(1.0)
+
+    # Full cryptographic integrity passes across mixed baseline + alpha_risk_overlay ledger
+    ver = pl.verify_integrity(ledger_dir=ledger_dir)
+    assert ver["ok"] is True
+    assert ver["predictions_checked"] == 6
+
+    # Verify both 5d AND 20d settlement work cleanly on mixed baseline + alpha_risk_overlay entries
+    monkeypatch.setattr(
+        pl,
+        "close_at_horizon",
+        lambda ticker, as_of, trading_days=5, execution="next_open", use_hk_total_return_bench=True: {
+            "price_at": 100.0,
+            "price": 105.0 if ticker == "NVDA" else 96.0,
+            "change_pct": 5.0 if ticker == "NVDA" else -4.0,
+            "benchmark_ticker": "SPY" if ticker == "NVDA" else "2800.HK",
+            "benchmark_return_pct": 1.0 if ticker == "NVDA" else -0.5,
+            "excess_return_pct": 4.0 if ticker == "NVDA" else -3.5,
+            "realized_vol_pct": 3.0,
+            "resolution_status": "resolved",
+            "entry_date": "2026-11-23",
+            "settled_on": "2026-11-30" if trading_days == 5 else "2026-12-21",
+        },
+    )
+    st_res = pl.settle(ledger_dir=ledger_dir, horizons=(5, 20))
+    assert st_res["newly_settled"] == 12
+    assert pl.verify_integrity(ledger_dir=ledger_dir)["ok"] is True
+
+
+def test_alpha_risk_overlay_cli_record_settle_and_report_display(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """CLI `--verdict-policy alpha_risk_overlay` works end-to-end on record-predictions,
+    settle, verify-integrity, and report without pooling baseline vs overlay cohorts."""
+    def _fake_pit(tickers: list[str], sector_dict: dict, as_of_date: str) -> dict:
+        snap = _mock_pit_snapshot(tickers[0], as_of_date)
+        snap["macro"] = {"VIXCLS": {"spot": 15.0}}
+        return snap
+
+    monkeypatch.setattr(pl, "fetch_point_in_time", _fake_pit)
+    ledger_dir = tmp_path / "ledger"
+    frozen = pl.freeze_week(as_of_date="2026-11-20", tickers=["NVDA", "0700.HK"], ledger_dir=ledger_dir)
+
+    preds_file = tmp_path / "week2_overlay.json"
+    preds_file.write_text(
+        json.dumps({
+            "as_of_date": "2026-11-20",
+            "inputs_sha256": frozen["inputs_sha256"],
+            "model_id": "gemini-helium-medium",
+            "predictions": [
+                {
+                    "ticker": "NVDA",
+                    # 2/3 Alpha BUY (+2.2% move clears 15 bps -> 0.375% hurdle) -> BUY
+                    "full_desk": _make_full_desk_block(
+                        "NVDA",
+                        [
+                            ("BULLISH", 4, 0.70, 2.4, "BUY"),
+                            ("NEUTRAL", 3, 0.50, 0.0, "HOLD"),
+                            ("BULLISH", 4, 0.66, 2.0, "BUY"),
+                            ("NEUTRAL", 2, 0.50, 0.0, "HOLD"),
+                        ],
+                    ),
+                },
+                {
+                    "ticker": "0700.HK",
+                    # 2/3 Alpha BUY but tiny +0.70% move < HKEX 40 bps hurdle (1.00%) -> NO_EDGE (cost_hurdle_gate)
+                    "full_desk": _make_full_desk_block(
+                        "0700.HK",
+                        [
+                            ("BULLISH", 4, 0.64, 0.6, "BUY"),
+                            ("NEUTRAL", 3, 0.50, 0.0, "HOLD"),
+                            ("BULLISH", 4, 0.62, 0.8, "BUY"),
+                            ("NEUTRAL", 2, 0.50, 0.0, "HOLD"),
+                        ],
+                    ),
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    rc = pl.main([
+        "record-predictions",
+        "--input", str(preds_file),
+        "--ledger-dir", str(ledger_dir),
+        "--verdict-policy", "alpha_risk_overlay",
+    ])
+    assert rc == 0
+    rec_out = json.loads(capsys.readouterr().out)
+    assert rec_out["verdict_policy"] == "alpha_risk_overlay"
+    assert rec_out["appended_count"] == 2
+
+    # Settle matured 5d outcomes
+    monkeypatch.setattr(
+        pl,
+        "close_at_horizon",
+        lambda ticker, as_of, trading_days=5, execution="next_open", use_hk_total_return_bench=True: {
+            "price_at": 100.0,
+            "price": 104.0 if ticker == "NVDA" else 97.0,
+            "change_pct": 4.0 if ticker == "NVDA" else -3.0,
+            "benchmark_ticker": "SPY" if ticker == "NVDA" else "2800.HK",
+            "benchmark_return_pct": 1.0 if ticker == "NVDA" else -0.5,
+            "excess_return_pct": 3.0 if ticker == "NVDA" else -2.5,
+            "realized_vol_pct": 3.0,
+            "resolution_status": "resolved",
+            "entry_date": "2026-11-23",
+            "settled_on": "2026-11-30",
+        },
+    )
+    assert pl.main(["settle", "--ledger-dir", str(ledger_dir), "--json"]) == 0
+    capsys.readouterr()
+
+    # Generate report with --verdict-policy alpha_risk_overlay
+    report_out = tmp_path / "overlay_report.md"
+    rc_rep = pl.main([
+        "report",
+        "--ledger-dir", str(ledger_dir),
+        "--output", str(report_out),
+        "--verdict-policy", "alpha_risk_overlay",
+    ])
+    assert rc_rep == 0
+    rep_json = json.loads(capsys.readouterr().out)
+    assert rep_json["verdict_policy"] == "alpha_risk_overlay"
+    assert rep_json["integrity_ok"] is True
+    assert "gemini-helium-medium::full-desk::alpha_risk_overlay" in rep_json["cohorts"]
+    sc = rep_json["cohorts"]["gemini-helium-medium::full-desk::alpha_risk_overlay"]
+    # NVDA BUY hit (+4.0%), 0700.HK NO_EDGE abstained (avoids -3.0% loss!) -> 1/1 = 100% directional hit
+    assert sc["directional_scored"] == 1
+    assert sc["directional_correct"] == 1
+
+    md = report_out.read_text(encoding="utf-8")
+    assert "Verdict Policy View: `alpha_risk_overlay`" in md
+    assert "## Verdict Policy View (`alpha_risk_overlay`)" in md
+    assert "full-desk (alpha_risk_overlay)" in md
+    assert "cost_hurdle_gate" in md
+    assert pl.verify_integrity(ledger_dir=ledger_dir)["ok"] is True
+
+
+def test_report_alpha_risk_overlay_projects_read_only_on_baseline_ledger_and_rejects_invalid_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Running report(verdict_policy='alpha_risk_overlay') on a baseline-only ledger displays
+    read-only Alpha-Risk-Overlay projections WITHOUT modifying ledger.jsonl."""
+    def _fake_pit(tickers: list[str], sector_dict: dict, as_of_date: str) -> dict:
+        snap = _mock_pit_snapshot(tickers[0], as_of_date)
+        snap["macro"] = {"VIXCLS": {"spot": 23.0}}
+        return snap
+
+    monkeypatch.setattr(pl, "fetch_point_in_time", _fake_pit)
+    ledger_dir = tmp_path / "ledger"
+    frozen = pl.freeze_week(as_of_date="2026-11-20", tickers=["NVDA"], ledger_dir=ledger_dir)
+
+    pl.record_predictions(
+        {
+            "as_of_date": "2026-11-20",
+            "inputs_sha256": frozen["inputs_sha256"],
+            "model_id": "gemini-helium-medium",
+            "predictions": [
+                {
+                    "ticker": "NVDA",
+                    # Baseline BUY (2 bullish vs 0 bearish); under High-VIX=23.0 Alpha-Risk-Overlay -> NO_EDGE
+                    "full_desk": _make_full_desk_block(
+                        "NVDA",
+                        [
+                            ("BULLISH", 4, 0.70, 2.5, "BUY"),
+                            ("NEUTRAL", 3, 0.50, 0.0, "HOLD"),
+                            ("BULLISH", 4, 0.66, 2.0, "BUY"),
+                            ("NEUTRAL", 2, 0.50, 0.0, "HOLD"),
+                        ],
+                    ),
+                }
+            ],
+        },
+        ledger_dir=ledger_dir,
+    )
+    ledger_bytes_before = (ledger_dir / "ledger.jsonl").read_bytes()
+
+    # Read-only projection report under alpha_risk_overlay leaves ledger.jsonl byte-identical
+    rep = pl.generate_report(
+        ledger_dir=ledger_dir,
+        output_path=tmp_path / "projected.md",
+        verdict_policy="alpha_risk_overlay",
+    )
+    assert (ledger_dir / "ledger.jsonl").read_bytes() == ledger_bytes_before
+    assert rep["integrity_ok"] is True
+    assert len(rep["policy_projection"]) == 1
+    proj = rep["policy_projection"][0]
+    assert proj["source"] == "projected_read_only"
+    assert proj["baseline_5d"] == "BUY"
+    assert proj["policy_5d"] == "NO_EDGE"
+    assert proj["risk_gate_reason"] == "high_vix_gate"
+    assert proj["vix_level"] == pytest.approx(23.0)
+
+    # Quorum recording also works cleanly alongside baseline
+    pl.record_predictions(
+        {
+            "as_of_date": "2026-11-20",
+            "inputs_sha256": frozen["inputs_sha256"],
+            "model_id": "gemini-helium-medium",
+            "predictions": [
+                {
+                    "ticker": "NVDA",
+                    "full_desk": _make_full_desk_block(
+                        "NVDA",
+                        [
+                            ("BULLISH", 4, 0.70, 2.5, "BUY"),
+                            ("NEUTRAL", 3, 0.50, 0.0, "HOLD"),
+                            ("BULLISH", 4, 0.66, 2.0, "BUY"),
+                            ("NEUTRAL", 2, 0.50, 0.0, "HOLD"),
+                        ],
+                    ),
+                }
+            ],
+        },
+        ledger_dir=ledger_dir,
+        verdict_policy="quorum",
+    )
+    assert pl.verify_integrity(ledger_dir=ledger_dir)["ok"] is True
+
+    # Invalid verdict_policy raises LedgerError
+    with pytest.raises(pl.LedgerError, match="Unsupported verdict_policy"):
+        pl.generate_report(ledger_dir=ledger_dir, verdict_policy="unknown_policy")
+    with pytest.raises(pl.LedgerError, match="Unsupported verdict_policy"):
+        pl.record_predictions(
+            {
+                "as_of_date": "2026-11-20",
+                "inputs_sha256": frozen["inputs_sha256"],
+                "model_id": "gemini-helium-medium",
+                "predictions": [{"ticker": "NVDA", "mode": "single-llm", "raw_response": _make_single_llm_response("NVDA", "BULLISH", 3, 0.6, 1.0)}],
+            },
+            ledger_dir=ledger_dir,
+            verdict_policy="unknown_policy",
+        )
+
+
