@@ -166,11 +166,11 @@ def _reset_proof_cache():
 
 
 class TestBacktestProofEndpoint:
-    def test_live_endpoint_returns_compact_audited_50ticker_summary(self) -> None:
+    def test_live_endpoint_returns_compact_audited_60ticker_summary(self) -> None:
         client = TestClient(app)
         resp = client.get("/api/v1/performance/backtest-proof")
         assert resp.status_code == 200
-        assert len(resp.content) < 8192  # compact (~1.4 KB), never streams 24 MB JSON
+        assert len(resp.content) < 8192  # compact (~1.4 KB), never streams 28 MB JSON
 
         # Zero host filesystem paths leaked anywhere on the wire
         raw_text = resp.text
@@ -183,31 +183,31 @@ class TestBacktestProofEndpoint:
         json.dumps(data, allow_nan=False)
 
         assert data["available"] is True
-        assert data["source_file"] == "grand_50_ticker_5year_master_results.json"
+        assert data["source_file"] == "grand_60_ticker_5year_master_results.json"
         assert data["model_id"] == "gemini-helium-medium"
-        assert data["universe_stocks"] == 50
+        assert data["universe_stocks"] == 60
         assert data["years_covered"] == 5
-        assert data["total_evaluations"] == 1312
+        assert data["total_evaluations"] == 1538
         assert data["judgement_completion_pct"] == pytest.approx(100.0)
         assert data["validator_real_hallucinations"] == 0
 
         ov = data["overlay_20d"]
-        assert ov["hit_rate"] == pytest.approx(0.5268, abs=1e-4)
-        assert ov["net_excess_1x_pct"] == pytest.approx(0.4287, abs=1e-4)
-        assert ov["net_excess_2x_pct"] == pytest.approx(0.176, abs=1e-4)
-        assert ov["lo_sharpe"] == pytest.approx(0.99, abs=1e-3)
-        assert ov["ls_return_pct"] == pytest.approx(23.4298, abs=1e-4)
-        assert ov["ls_sharpe"] == pytest.approx(0.671, abs=1e-3)
+        assert ov["hit_rate"] == pytest.approx(0.5217, abs=1e-4)
+        assert ov["net_excess_1x_pct"] == pytest.approx(0.71, abs=1e-4)
+        assert ov["net_excess_2x_pct"] == pytest.approx(0.4543, abs=1e-4)
+        assert ov["lo_sharpe"] == pytest.approx(0.97, abs=1e-3)
+        assert ov["ls_return_pct"] == pytest.approx(33.2447, abs=1e-4)
+        assert ov["ls_sharpe"] == pytest.approx(0.712, abs=1e-3)
         assert ov["loto_passes"] is True
         assert ov["blinding_verdict"] == "NO_MEMORIZATION_ADVANTAGE_DETECTED"
         assert ov["blinding_unblinded_hit"] == pytest.approx(0.5, abs=1e-4)
-        assert ov["blinding_blinded_hit"] == pytest.approx(0.5227, abs=1e-4)
+        assert ov["blinding_blinded_hit"] == pytest.approx(0.5192, abs=1e-4)
 
         pre = data["pre_registered_20d"]
-        assert pre["n"] == 320
-        assert pre["hit_rate"] == pytest.approx(0.5488, abs=1e-4)
-        assert pre["net_excess_1x_pct"] == pytest.approx(0.8063, abs=1e-4)
-        assert pre["ls_return_pct"] == pytest.approx(15.1702, abs=1e-4)
+        assert pre["n"] == 440
+        assert pre["hit_rate"] == pytest.approx(0.5315, abs=1e-4)
+        assert pre["net_excess_1x_pct"] == pytest.approx(1.3489, abs=1e-4)
+        assert pre["ls_return_pct"] == pytest.approx(26.4552, abs=1e-4)
         assert pre["loto_passes"] is True
 
         assert "5d" in data["short_5d_note"] and "20d" in data["short_5d_note"]
@@ -222,8 +222,14 @@ class TestBacktestProofEndpoint:
         assert isinstance(data["caveats"], list)
         assert len(data["caveats"]) == 3
         assert all(isinstance(c, str) and len(c) >= 15 for c in data["caveats"])
+        # Caveat #2 must reflect real 60-stock pooled HKEX (+0.94%, driven by 0992.HK, -0.26% ex-0992.HK)
+        hkex_caveat = data["caveats"][1]
+        assert "negative pooled 20d net excess" not in hkex_caveat.lower()
+        assert "+0.94%" in hkex_caveat
+        assert "0992.HK" in hkex_caveat
+        assert "-0.26%" in hkex_caveat
 
-    def test_discovery_priority_50_over_40_over_30_and_30_schema_fallback(
+    def test_discovery_priority_60_over_50_over_40_over_30_and_30_schema_fallback(
         self, tmp_path: Path
     ) -> None:
         results_dir = tmp_path / "backtest_results"
@@ -269,10 +275,10 @@ class TestBacktestProofEndpoint:
         assert res_40["universe_stocks"] == 40
         assert res_40["years_covered"] == 4
 
-        # Add synthetic 50-ticker -> 50 wins over 40 and 30
+        # Add synthetic 50-ticker -> 50 wins over 40 and 30 (no regimes -> negative HKEX fallback caveat)
         p50 = results_dir / "grand_50_ticker_5year_master_results.json"
         p50.write_text(
-            json.dumps(_minimal_master_payload(stocks=50, total_evals=1500)),
+            json.dumps(_minimal_master_payload(stocks=50, total_evals=1312)),
             encoding="utf-8",
         )
         res_50 = backtest_proof.get_backtest_proof(
@@ -281,7 +287,43 @@ class TestBacktestProofEndpoint:
         assert res_50["source_file"] == "grand_50_ticker_5year_master_results.json"
         assert res_50["universe_stocks"] == 50
         assert res_50["years_covered"] == 5
-        assert res_50["total_evaluations"] == 1500
+        assert res_50["total_evaluations"] == 1312
+        assert "negative pooled 20d net excess" in res_50["caveats"][1].lower()
+
+        # Also verify real 50-ticker master JSON (HKEX pooled -0.20% < 0) emits the negative HKEX caveat
+        real_50 = _REPO_ROOT / "evals" / "backtest_results" / "grand_50_ticker_5year_master_results.json"
+        if real_50.is_file():
+            dir_50 = tmp_path / "real_50_only"
+            dir_50.mkdir()
+            shutil.copy2(real_50, dir_50 / real_50.name)
+            res_real_50 = backtest_proof.get_backtest_proof(
+                results_dir=dir_50, ledger_dir=ledger_dir
+            )
+            assert res_real_50["source_file"] == "grand_50_ticker_5year_master_results.json"
+            assert "negative pooled 20d net excess" in res_real_50["caveats"][1].lower()
+
+        # Add synthetic 60-ticker -> 60 wins over 50, 40, and 30
+        p60 = results_dir / "grand_60_ticker_5year_master_results.json"
+        p60.write_text(
+            json.dumps(
+                _minimal_master_payload(
+                    stocks=60,
+                    total_evals=1538,
+                    arm_key="grand_60ticker_840_arms",
+                    loto_key="grand_840_loto",
+                    prereg_key="prereg_structured_v2_440_arms",
+                    prereg_loto_key="prereg_440_loto",
+                )
+            ),
+            encoding="utf-8",
+        )
+        res_60 = backtest_proof.get_backtest_proof(
+            results_dir=results_dir, ledger_dir=ledger_dir
+        )
+        assert res_60["source_file"] == "grand_60_ticker_5year_master_results.json"
+        assert res_60["universe_stocks"] == 60
+        assert res_60["years_covered"] == 5
+        assert res_60["total_evaluations"] == 1538
 
     def test_minimal_container_missing_and_corrupt_files_degrade_gracefully(
         self, tmp_path: Path

@@ -29,6 +29,7 @@ _DEFAULT_RESULTS_DIR = _REPO_ROOT / "evals" / "backtest_results"
 _DEFAULT_LEDGER_DIR = _REPO_ROOT / "evals" / "prospective_ledger"
 
 MASTER_RESULT_CANDIDATES: tuple[str, ...] = (
+    "grand_60_ticker_5year_master_results.json",
     "grand_50_ticker_5year_master_results.json",
     "grand_40_ticker_4year_master_results.json",
     "grand_30_ticker_master_results.json",
@@ -257,6 +258,17 @@ def _extract_loto_passes(loto_section: Any) -> bool | None:
     return _safe_bool(loo.get("alpha_survives_drop_top_ticker"))
 
 
+def _find_grand_loto_h20(data: dict[str, Any]) -> dict[str, Any] | None:
+    for key in sorted(data.keys(), reverse=True):
+        if key.startswith("grand_") and key.endswith("_loto"):
+            section = data.get(key)
+            if isinstance(section, dict):
+                arm = section.get("unblinded_full_desk_alpha_overlay")
+                if isinstance(arm, dict) and isinstance(arm.get("20d"), dict):
+                    return arm["20d"]
+    return None
+
+
 def _find_grand_loto_passes(data: dict[str, Any]) -> bool | None:
     for key in sorted(data.keys(), reverse=True):
         if key.startswith("grand_") and key.endswith("_loto"):
@@ -264,6 +276,60 @@ def _find_grand_loto_passes(data: dict[str, Any]) -> bool | None:
             if val is not None:
                 return val
     return None
+
+
+def _extract_hkex_20d_context(
+    data: dict[str, Any],
+) -> tuple[float | None, str | None, float | None]:
+    """Return ``(hkex_pooled_net_ex_1x, top_hk_ticker, hkex_ex_top_net_ex_1x)`` for 20d overlay."""
+    hkex_net_ex: float | None = None
+    for key in sorted(data.keys(), reverse=True):
+        if key.startswith("grand_") and key.endswith("_regimes"):
+            reg = data.get(key)
+            if not isinstance(reg, dict):
+                continue
+            arm = reg.get("unblinded_full_desk_alpha_overlay")
+            h20 = arm.get("20d") if isinstance(arm, dict) else None
+            mkt = h20.get("market") if isinstance(h20, dict) else None
+            buckets = mkt.get("buckets") if isinstance(mkt, dict) else None
+            if isinstance(buckets, dict):
+                for bname, bval in buckets.items():
+                    if "hkex" in str(bname).lower() and isinstance(bval, dict):
+                        itt = bval.get("itt") if isinstance(bval.get("itt"), dict) else {}
+                        hkex_net_ex = _safe_float(itt.get("avg_net_excess_return_pct"))
+                        if hkex_net_ex is not None:
+                            break
+            if hkex_net_ex is not None:
+                break
+
+    top_ticker: str | None = None
+    hkex_ex_top: float | None = None
+    loto_h20 = _find_grand_loto_h20(data)
+    if isinstance(loto_h20, dict):
+        breadth = loto_h20.get("breadth_summary")
+        if isinstance(breadth, dict):
+            raw_top = breadth.get("top_contributor_ticker")
+            if isinstance(raw_top, str) and raw_top.strip():
+                top_ticker = raw_top.strip().upper()
+        rows = loto_h20.get("rows")
+        if top_ticker and top_ticker.endswith(".HK") and isinstance(rows, list):
+            ex_total = 0.0
+            ex_graded = 0
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                if str(row.get("market") or "").strip().lower() != "hk":
+                    continue
+                if str(row.get("ticker") or "").strip().upper() == top_ticker:
+                    continue
+                graded = _safe_int(row.get("directional_graded"), 0) or 0
+                tot_ex = _safe_float(row.get("total_net_excess_1x_pct"))
+                if graded > 0 and tot_ex is not None:
+                    ex_total += tot_ex
+                    ex_graded += graded
+            if ex_graded > 0:
+                hkex_ex_top = _safe_float(ex_total / ex_graded, digits=4)
+    return hkex_net_ex, top_ticker, hkex_ex_top
 
 
 def _find_prereg_loto_passes(data: dict[str, Any]) -> bool | None:
@@ -542,9 +608,32 @@ def _extract_proof_from_json(
     settled_n = ledger.get("settlements_checked", 0)
     sealed_n = ledger.get("predictions_checked", 0)
 
+    hkex_net_ex, top_ticker, hkex_ex_top = _extract_hkex_20d_context(data)
+    if hkex_net_ex is None or hkex_net_ex < 0.0:
+        hkex_caveat = (
+            "US equities (15 bps) drive positive 20d edge; "
+            "HKEX carries 40 bps friction and negative pooled 20d net excess."
+        )
+    elif top_ticker and top_ticker.endswith(".HK") and hkex_ex_top is not None and hkex_ex_top < 0.0:
+        hkex_caveat = (
+            f"US equities (15 bps) drive consistent 20d edge; HKEX (40 bps) shows "
+            f"{hkex_net_ex:+.2f}% pooled 20d net excess driven by {top_ticker} concentration "
+            f"({hkex_ex_top:+.2f}% ex-{top_ticker})."
+        )
+    elif top_ticker and top_ticker.endswith(".HK"):
+        hkex_caveat = (
+            f"US equities (15 bps) drive consistent 20d edge; HKEX carries 40 bps friction "
+            f"({hkex_net_ex:+.2f}% pooled 20d net excess; top contributor {top_ticker})."
+        )
+    else:
+        hkex_caveat = (
+            f"US equities (15 bps) drive consistent 20d edge; "
+            f"HKEX carries 40 bps round-trip friction ({hkex_net_ex:+.2f}% pooled 20d net excess)."
+        )
+
     caveats = [
         f"Backtest ({year_span}) is not statistically significant at p < 0.05{p_clause}; research proof, not guaranteed alpha.",
-        "US equities (15 bps) drive positive 20d edge; HKEX carries 40 bps friction and negative pooled 20d net excess.",
+        hkex_caveat,
         f"Live SHA-256 prospective ledger has {settled_n}/{sealed_n} settled calls; sign-off requires >= 30 settled 20d cohorts.",
     ]
 
