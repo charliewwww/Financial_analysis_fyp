@@ -817,4 +817,76 @@ describe("Viral Proof-Card Sharing (proof-card-png & BacktestProofStrip actions)
       expect(src).not.toContain(["", "home", ""].join("/"));
     }
   });
+
+  it("renders idiomatic Hong Kong Traditional Chinese labels when locale='zh' while preserving exact numbers and button interactions", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const downloadSpy = vi
+      .spyOn(proofCardPng, "downloadAuditedProofCardPng")
+      .mockResolvedValueOnce({
+        ok: true,
+        filename: "marketpulse-audited-proof-60stocks-5y.png",
+      });
+
+    renderWithQuery(
+      <BacktestProofStrip proof={AUDITED_60_TICKER_PROOF} locale="zh" />,
+    );
+
+    const strip = screen.getByTestId("backtest-proof-strip");
+    expect(strip).toHaveAttribute("aria-label", "實證回測紀錄");
+    expect(strip).toHaveTextContent("實證回測");
+    expect(strip).toHaveTextContent("60 股 · 5 年 · 1,538 次評估");
+
+    const tiles = within(strip).getAllByTestId("backtest-proof-tile");
+    expect(tiles).toHaveLength(4);
+    expect(tiles[0]).toHaveTextContent("判斷覆蓋率");
+    expect(tiles[0]).toHaveTextContent("100%");
+    expect(tiles[0]).toHaveTextContent("0 宗真實幻覺");
+
+    expect(tiles[1]).toHaveTextContent("20 日風控疊層");
+    expect(tiles[1]).toHaveTextContent("52.2% / 0.97 Sh");
+    expect(tiles[1]).toHaveTextContent("1x +0.71% · L/S +33.2%");
+
+    expect(tiles[2]).toHaveTextContent("無前視盲測");
+    expect(tiles[2]).toHaveTextContent("零記憶偏差");
+    expect(tiles[2]).toHaveTextContent("未盲 50.0% vs 盲測 51.9%");
+
+    expect(tiles[3]).toHaveTextContent("前瞻帳本");
+    expect(tiles[3]).toHaveTextContent("SHA-256 已驗證");
+    expect(tiles[3]).toHaveTextContent("16 已封存 · 16 待結算 · #52d4a4b7156e");
+
+    const copyBtn = screen.getByTestId("backtest-proof-copy-btn");
+    const pngBtn = screen.getByTestId("backtest-proof-png-btn");
+    const toggleBtn = screen.getByTestId("backtest-proof-toggle");
+    expect(copyBtn).toHaveTextContent("複製摘要");
+    expect(pngBtn).toHaveTextContent("PNG 圖卡");
+    expect(toggleBtn).toHaveTextContent("詳情");
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      fireEvent.click(pngBtn);
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(downloadSpy).toHaveBeenCalledTimes(1);
+    expect(copyBtn).toHaveTextContent("已複製");
+    expect(pngBtn).toHaveTextContent("已儲存");
+
+    // Expand details and verify zh headings + verbatim metrics
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveTextContent("收起");
+    const details = screen.getByTestId("backtest-proof-details");
+    expect(details).toHaveTextContent("預註冊 20 日 (N=440)");
+    expect(details).toHaveTextContent("53.1% 命中");
+    expect(details).toHaveTextContent("1x +1.35%");
+    expect(details).toHaveTextContent("+26.5% L/S");
+    expect(details).toHaveTextContent("LOTO 通過");
+    expect(details).toHaveTextContent("實證限制及風險提示");
+    expect(details).toHaveTextContent("模型：gemini-helium-medium");
+    expect(details).toHaveTextContent("2x 淨超額：+0.45%");
+    expect(details).toHaveTextContent("全組 LOTO：通過");
+  });
 });

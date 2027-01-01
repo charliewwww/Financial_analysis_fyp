@@ -33,6 +33,7 @@ import LoginPage from "@/app/login/page";
 import SignupPage from "@/app/signup/page";
 import { AppChrome, isBareRoute } from "@/components/AppChrome";
 import { GuidedDemoLauncher } from "@/components/GuidedDemoLauncher";
+import { MarketSessionPulseBar } from "@/components/MarketSessionPulseBar";
 import { ApiError, type AuthConfig } from "@/lib/api";
 import {
   isGuidedDemoActive,
@@ -155,6 +156,7 @@ const OWNED_SOURCE_FILES = [
   path.join(SRC_ROOT, "app", "signup", "page.tsx"),
   path.join(SRC_ROOT, "components", "GuidedDemoLauncher.tsx"),
   path.join(SRC_ROOT, "components", "AppChrome.tsx"),
+  path.join(SRC_ROOT, "components", "MarketSessionPulseBar.tsx"),
 ] as const;
 
 const AL_GLASS_RE = new RegExp(`\\b${["al", "glass"].join("-")}\\b`);
@@ -368,17 +370,49 @@ describe("AppChrome guest-accessible /showcase route & footer utility link", () 
       within(quickLinks).getByRole("link", { name: "Settings" }),
     ).toHaveAttribute("href", "/settings");
 
-    // Primary navbar allocates xl:max-w-[88rem] width budget with flex-1 nav slot
-    // so the market countdown pill never collides with right-hand controls at 1440×900
+    // Primary navbar allocates xl:max-w-[90rem] width budget with flex-1 xl:shrink-0 nav slot
+    // so the market countdown pill never clips or collides with right-hand controls at 1440×900
     const primaryNav = screen.getByRole("navigation", {
       name: "Primary navigation",
     });
-    expect(primaryNav).toHaveClass("max-w-7xl", "xl:max-w-[88rem]");
+    expect(primaryNav).toHaveClass("max-w-7xl", "xl:max-w-[90rem]");
     const appNavSlot = screen.getByTestId("mock-app-nav").parentElement;
-    expect(appNavSlot).toHaveClass("min-w-0", "flex-1");
+    expect(appNavSlot).toHaveClass("min-w-0", "flex-1", "xl:shrink-0");
     expect(appNavSlot?.className).not.toContain("overflow-hidden");
 
     assertDomEditorialCraftClean(container);
+  });
+
+  it("renders compact MarketSessionPulseBar unclipped at xl+ for US Open and HKEX Open countdown labels", () => {
+    // 2026-06-15 11:50 UTC = 19:50 HKT -> "US Open in 1h 40m"
+    // 2026-06-14 23:31 UTC = 07:31 HKT -> "HKEX Open in 1h 59m"
+    for (const [iso, expectedLabel] of [
+      ["2026-06-15T11:50:00Z", "US Open in 1h 40m"],
+      ["2026-06-14T23:31:00Z", "HKEX Open in 1h 59m"],
+    ] as const) {
+      cleanup();
+      const { container } = render(
+        <MarketSessionPulseBar
+          compact
+          now={new Date(iso)}
+          className="hidden xl:inline-flex"
+        />,
+      );
+
+      const pill = screen.getByTestId("live-session-pulse");
+      expect(pill).toHaveTextContent(expectedLabel);
+      expect(pill.className).toContain("shrink-0");
+      expect(pill.className).toContain("xl:min-w-max");
+      expect(pill.className).toContain("xl:max-w-none");
+      expect(pill.className).toContain("2xl:max-w-[215px]");
+      const labelSpan = pill.lastElementChild;
+      expect(labelSpan?.tagName).toBe("SPAN");
+      expect(labelSpan).toHaveTextContent(expectedLabel);
+      expect(labelSpan?.className).toContain("xl:shrink-0");
+      expect(labelSpan?.className).toContain("xl:overflow-visible");
+      expect(labelSpan?.className).toContain("xl:text-clip");
+      assertDomEditorialCraftClean(container);
+    }
   });
 });
 
@@ -532,10 +566,10 @@ describe("GuidedDemoLauncher verified trust anchor", () => {
   });
 });
 
-// ── 4. Static Source Craft & Hygiene Guard Across All 4 Owned Files ──────────
+// ── 4. Static Source Craft & Hygiene Guard Across All 5 Owned Files ──────────
 
 describe("Static solid-editorial & privacy hygiene across owned conversion files", () => {
-  it("enforces zero .al-glass, zero backdrop-blur, zero /NN alpha, zero rgba/hsla, and zero host paths across all 4 owned files", () => {
+  it("enforces zero .al-glass, zero backdrop-blur, zero /NN alpha, zero rgba/hsla, and zero host paths across all 5 owned files", () => {
     for (const filePath of OWNED_SOURCE_FILES) {
       const raw = fs.readFileSync(filePath, "utf8");
       const codeOnly = stripComments(raw);

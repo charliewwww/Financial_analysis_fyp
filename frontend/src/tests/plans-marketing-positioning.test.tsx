@@ -663,4 +663,39 @@ describe("PlansPage Commercial Packaging & Audited 60-Stock Proof", () => {
     expect(hasLightSurface).toBe(true);
     expect(hasDarkSurface).toBe(true);
   });
+
+  it("12. preserves explicit SWC spacing around 60 US & HKEX heading counts and reserves Chat FAB right/bottom clearance on /plans", () => {
+    vi.spyOn(api, "fetchPerformance").mockRejectedValueOnce(new Error("offline"));
+    vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
+      LIVE_60_STOCK_PROOF,
+    );
+
+    renderPlansPage();
+
+    const heading = screen.getByTestId("plans-audited-60-stock-heading");
+    expect(heading).toHaveTextContent(
+      "Audited across 60 US & HKEX stocks and 5 full market cycles",
+    );
+    expect(heading.textContent ?? "").not.toContain("60US");
+    expect(heading.textContent ?? "").not.toContain("5full");
+
+    // Source-level SWC JSXText regression guard so production builds never collapse {" "} before US &amp; HKEX
+    const plansSource = fs.readFileSync(PLANS_PAGE_PATH, "utf8");
+    expect(plansSource).toMatch(
+      /\{effectiveAuditedProof\.universe_stocks\}\s*\{" "\}US &amp; HKEX/,
+    );
+    expect(plansSource).toMatch(
+      /\{effectiveAuditedProof\.years_covered\}\s*\{" "\}full market cycles/,
+    );
+
+    // Floating Chat FAB clearance on audited proof footer row and page root
+    const footerRow = screen.getByTestId("plans-audited-anchor-footer");
+    expect(footerRow).toHaveClass("sm:pr-24", "lg:pr-28", "print:pr-0");
+    expect(
+      within(footerRow).getByTestId("plans-live-audit-link"),
+    ).toBeInTheDocument();
+
+    const pageRoot = screen.getByTestId("plans-page-root");
+    expect(pageRoot).toHaveClass("pb-24", "print:pb-0");
+  });
 });

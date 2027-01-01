@@ -627,7 +627,7 @@ export default function ShowcasePage() {
             {proofSourceLabel}
           </span>
         </div>
-        <BacktestProofStrip proof={effectiveProof} />
+        <BacktestProofStrip proof={effectiveProof} locale={lang} />
       </section>
 
       {/* 3. 5-Year Cycle Proof Table (2022–2026) */}

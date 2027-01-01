@@ -512,6 +512,12 @@ describe("Public /showcase Product & Audited Proof Page", () => {
     expect(screen.getByTestId("showcase-hero")).toHaveTextContent(
       "零幻覺數值驗證",
     );
+
+    const proofStrip = screen.getByTestId("backtest-proof-strip");
+    expect(proofStrip).toHaveTextContent("實證回測");
+    expect(proofStrip).toHaveTextContent("複製摘要");
+    expect(proofStrip).toHaveTextContent("PNG 圖卡");
+    expect(proofStrip).toHaveTextContent("60 股 · 5 年 · 1,538 次評估");
     expect(
       screen.getByTestId("showcase-cycle-row-alpha-risk-overlay"),
     ).toHaveTextContent("+33.24%");
@@ -545,10 +551,13 @@ describe("Public /showcase Product & Audited Proof Page", () => {
     fireEvent.click(printBtn);
     expect(printSpy).toHaveBeenCalledTimes(1);
 
-    // Switch back to EN cleanly
+    // Switch back to EN cleanly (including embedded BacktestProofStrip)
     fireEvent.click(enBtn);
     expect(screen.getByTestId("showcase-hero")).toHaveTextContent(
       "US & HKEX Multi-Agent Research Desk",
+    );
+    expect(screen.getByTestId("backtest-proof-strip")).toHaveTextContent(
+      "Audited Proof",
     );
   });
 

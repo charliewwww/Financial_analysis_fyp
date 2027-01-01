@@ -1736,7 +1736,10 @@ export default function PlansPage() {
   }
 
   return (
-    <div className="min-w-0 space-y-8 sm:space-y-10">
+    <div
+      data-testid="plans-page-root"
+      className="min-w-0 space-y-8 pb-24 sm:space-y-10 print:pb-0"
+    >
       {/* Print-only Institutional Executive Summary Header (uses <section> so @media print preserves it) */}
       <section
         data-testid="plans-print-header"
@@ -1933,9 +1936,15 @@ export default function PlansPage() {
             <div className="al-eyebrow" style={{ color: "var(--al-gold)" }}>
               AUDITED 60-STOCK · 5-YEAR TRACK RECORD (2022–2026)
             </div>
-            <h2 className="font-heading text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
-              Audited across {effectiveAuditedProof.universe_stocks} US &amp; HKEX
-              stocks and {effectiveAuditedProof.years_covered} full market cycles
+            <h2
+              data-testid="plans-audited-60-stock-heading"
+              className="font-heading text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl"
+            >
+              Audited across{" "}
+              {effectiveAuditedProof.universe_stocks}
+              {" "}US &amp; HKEX stocks and{" "}
+              {effectiveAuditedProof.years_covered}
+              {" "}full market cycles
             </h2>
           </div>
 
@@ -2030,7 +2039,10 @@ export default function PlansPage() {
           </div>
         </div>
 
-        <div className="mt-4 flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-[var(--al-outline)] pt-3.5">
+        <div
+          data-testid="plans-audited-anchor-footer"
+          className="mt-4 flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-[var(--al-outline)] pt-3.5 sm:pr-24 lg:pr-28 print:pr-0"
+        >
           <p className="min-w-0 flex-1 text-xs leading-5 text-[var(--al-on-surface-muted)]">
             Research proof only — pooled 20d net excess is p=0.16 (not
             statistically significant at p &lt; 0.05) and 5d signals lose after

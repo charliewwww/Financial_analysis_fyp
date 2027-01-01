@@ -75,21 +75,26 @@ function fmtSharpe(value: number | null | undefined): string {
   return `${value.toFixed(2)} Sh`;
 }
 
-function formatBlindingSummary(verdict: string | null | undefined): string {
+function formatBlindingSummary(
+  verdict: string | null | undefined,
+  locale: "en" | "zh" = "en",
+): string {
   const normalized = (verdict ?? "").trim().toUpperCase();
   if (normalized === "NO_MEMORIZATION_ADVANTAGE_DETECTED") {
-    return "0 Memorization";
+    return locale === "zh" ? "零記憶偏差" : "0 Memorization";
   }
-  if (!normalized) return "Unchecked";
+  if (!normalized) return locale === "zh" ? "未核查" : "Unchecked";
   if (normalized.includes("NOT_STATISTICALLY_SIGNIFICANT")) {
-    return "No Sig. Bias";
+    return locale === "zh" ? "無顯著偏差" : "No Sig. Bias";
   }
-  return "Bias Flagged";
+  return locale === "zh" ? "偵測到偏差" : "Bias Flagged";
 }
 
 export interface BacktestProofStripProps {
   /** Optional pre-loaded proof payload (bypasses network fetch when supplied). */
   proof?: BacktestProofResponse | null;
+  /** Display language for strip chrome and labels (defaults to `"en"`). */
+  locale?: "en" | "zh";
   className?: string;
 }
 
@@ -111,8 +116,10 @@ function getBacktestProofFetcher():
  */
 export function BacktestProofStrip({
   proof: injectedProof,
+  locale = "en",
   className,
 }: BacktestProofStripProps) {
+  const isZh = locale === "zh";
   const [expanded, setExpanded] = React.useState(false);
   const [copyStatus, setCopyStatus] = React.useState<"idle" | "copied" | "error">(
     "idle",
@@ -241,41 +248,75 @@ export function BacktestProofStrip({
   const hallucinationSub =
     typeof data.validator_real_hallucinations === "number" &&
     Number.isFinite(data.validator_real_hallucinations)
-      ? `${data.validator_real_hallucinations} hallucinations`
-      : "Validator audited";
+      ? isZh
+        ? `${data.validator_real_hallucinations} 宗真實幻覺`
+        : `${data.validator_real_hallucinations} hallucinations`
+      : isZh
+        ? "驗證器已核查"
+        : "Validator audited";
 
   const overlayHeadline = overlay
     ? `${fmtRatePct(overlay.hit_rate, 1)} / ${fmtSharpe(overlay.lo_sharpe)}`
     : "—";
   const overlaySub = overlay
     ? `1x ${fmtSignedPct(overlay.net_excess_1x_pct, 2)} · L/S ${fmtSignedPct(overlay.ls_return_pct, 1)}`
-    : "20d horizon";
+    : isZh
+      ? "20 日週期"
+      : "20d horizon";
 
-  const blindingHeadline = formatBlindingSummary(overlay?.blinding_verdict);
+  const blindingHeadline = formatBlindingSummary(
+    overlay?.blinding_verdict,
+    locale,
+  );
   const blindingSub =
     overlay?.blinding_unblinded_hit != null && overlay?.blinding_blinded_hit != null
-      ? `U ${fmtRatePct(overlay.blinding_unblinded_hit, 1)} vs B ${fmtRatePct(overlay.blinding_blinded_hit, 1)}`
-      : "Blinded control";
+      ? isZh
+        ? `未盲 ${fmtRatePct(overlay.blinding_unblinded_hit, 1)} vs 盲測 ${fmtRatePct(overlay.blinding_blinded_hit, 1)}`
+        : `U ${fmtRatePct(overlay.blinding_unblinded_hit, 1)} vs B ${fmtRatePct(overlay.blinding_blinded_hit, 1)}`
+      : isZh
+        ? "盲測對照"
+        : "Blinded control";
 
   const ledgerVerified = Boolean(ledger?.ok);
+  const ledgerPending = ledger
+    ? Math.max(0, ledger.predictions_checked - ledger.settlements_checked)
+    : 0;
   const ledgerSub = ledger
-    ? `${ledger.predictions_checked} sealed · ${ledger.settlements_checked} settled${
-        ledger.ledger_head_hash_short ? ` · #${ledger.ledger_head_hash_short}` : ""
-      }`
-    : "Track 2 ledger";
+    ? isZh
+      ? `${ledger.predictions_checked} 已封存 · ${
+          ledger.settlements_checked > 0
+            ? ledgerPending > 0
+              ? `${ledger.settlements_checked} 已結算 · ${ledgerPending} 待結算`
+              : `${ledger.settlements_checked} 已結算`
+            : `${ledgerPending} 待結算`
+        }${ledger.ledger_head_hash_short ? ` · #${ledger.ledger_head_hash_short}` : ""}`
+      : `${ledger.predictions_checked} sealed · ${ledger.settlements_checked} settled${
+          ledger.ledger_head_hash_short ? ` · #${ledger.ledger_head_hash_short}` : ""
+        }`
+    : isZh
+      ? "Track 2 前瞻帳本"
+      : "Track 2 ledger";
 
-  const scopeBits = [
-    data.universe_stocks > 0 ? `${data.universe_stocks} stocks` : null,
-    data.years_covered > 0 ? `${data.years_covered}Y` : null,
-    data.total_evaluations > 0
-      ? `${data.total_evaluations.toLocaleString("en-US")} evals`
-      : null,
-  ].filter(Boolean);
+  const scopeBits = isZh
+    ? [
+        data.universe_stocks > 0 ? `${data.universe_stocks} 股` : null,
+        data.years_covered > 0 ? `${data.years_covered} 年` : null,
+        data.total_evaluations > 0
+          ? `${data.total_evaluations.toLocaleString("en-US")} 次評估`
+          : null,
+      ].filter(Boolean)
+    : [
+        data.universe_stocks > 0 ? `${data.universe_stocks} stocks` : null,
+        data.years_covered > 0 ? `${data.years_covered}Y` : null,
+        data.total_evaluations > 0
+          ? `${data.total_evaluations.toLocaleString("en-US")} evals`
+          : null,
+      ].filter(Boolean);
 
   return (
     <section
       data-testid="backtest-proof-strip"
-      aria-label="Audited Backtest Proof"
+      aria-label={isZh ? "實證回測紀錄" : "Audited Backtest Proof"}
       className={cn(
         "min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 sm:p-4",
         className,
@@ -283,7 +324,9 @@ export function BacktestProofStrip({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-          <span className="al-eyebrow">Audited Proof</span>
+          <span className="al-eyebrow">
+            {isZh ? "實證回測" : "Audited Proof"}
+          </span>
           {scopeBits.length > 0 ? (
             <span
               className="text-xs tabular-nums"
@@ -298,7 +341,7 @@ export function BacktestProofStrip({
           <button
             type="button"
             data-testid="backtest-proof-copy-btn"
-            aria-label="Copy audited proof summary"
+            aria-label={isZh ? "複製實證回測摘要" : "Copy audited proof summary"}
             onClick={() => void handleCopyProof()}
             className={cn(
               "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
@@ -318,17 +361,25 @@ export function BacktestProofStrip({
             )}
             <span>
               {copyStatus === "copied"
-                ? "Copied"
+                ? isZh
+                  ? "已複製"
+                  : "Copied"
                 : copyStatus === "error"
-                  ? "Copy failed"
-                  : "Copy proof"}
+                  ? isZh
+                    ? "複製失敗"
+                    : "Copy failed"
+                  : isZh
+                    ? "複製摘要"
+                    : "Copy proof"}
             </span>
           </button>
 
           <button
             type="button"
             data-testid="backtest-proof-png-btn"
-            aria-label="Download audited proof PNG card"
+            aria-label={
+              isZh ? "下載實證回測 PNG 圖卡" : "Download audited proof PNG card"
+            }
             disabled={pngStatus === "saving"}
             title={pngError ?? undefined}
             onClick={() => void handleDownloadPng()}
@@ -350,10 +401,16 @@ export function BacktestProofStrip({
             )}
             <span>
               {pngStatus === "saved"
-                ? "Saved"
+                ? isZh
+                  ? "已儲存"
+                  : "Saved"
                 : pngStatus === "error"
-                  ? "PNG failed"
-                  : "PNG card"}
+                  ? isZh
+                    ? "下載失敗"
+                    : "PNG failed"
+                  : isZh
+                    ? "PNG 圖卡"
+                    : "PNG card"}
             </span>
           </button>
 
@@ -365,7 +422,15 @@ export function BacktestProofStrip({
             onClick={() => setExpanded((prev) => !prev)}
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
-            <span>{expanded ? "Hide" : "Details"}</span>
+            <span>
+              {expanded
+                ? isZh
+                  ? "收起"
+                  : "Hide"
+                : isZh
+                  ? "詳情"
+                  : "Details"}
+            </span>
             <ChevronDown
               className={cn(
                 "size-3.5 shrink-0 transition-transform duration-150",
@@ -386,7 +451,7 @@ export function BacktestProofStrip({
             className="text-[11px] font-medium"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            Judgement Rate
+            {isZh ? "判斷覆蓋率" : "Judgement Rate"}
           </div>
           <div className="mt-0.5 text-base font-semibold tabular-nums text-[var(--al-on-surface)]">
             {judgementValue}
@@ -407,7 +472,7 @@ export function BacktestProofStrip({
             className="text-[11px] font-medium"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            20d Overlay
+            {isZh ? "20 日風控疊層" : "20d Overlay"}
           </div>
           <div className="mt-0.5 text-base font-semibold tabular-nums text-[var(--al-on-surface)]">
             {overlayHeadline}
@@ -428,7 +493,7 @@ export function BacktestProofStrip({
             className="text-[11px] font-medium"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            Blinding
+            {isZh ? "無前視盲測" : "Blinding"}
           </div>
           <div className="mt-0.5 text-base font-semibold tabular-nums text-[var(--al-on-surface)]">
             {blindingHeadline}
@@ -449,16 +514,18 @@ export function BacktestProofStrip({
             className="text-[11px] font-medium"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            Prospective Ledger
+            {isZh ? "前瞻帳本" : "Prospective Ledger"}
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-base font-semibold tabular-nums">
             {ledgerVerified ? (
               <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
                 <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
-                <span>SHA-256 Verified</span>
+                <span>{isZh ? "SHA-256 已驗證" : "SHA-256 Verified"}</span>
               </span>
             ) : (
-              <span className="text-[var(--al-on-surface-muted)]">Unverified</span>
+              <span className="text-[var(--al-on-surface-muted)]">
+                {isZh ? "未驗證" : "Unverified"}
+              </span>
             )}
           </div>
           <div
@@ -482,10 +549,12 @@ export function BacktestProofStrip({
               className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-2)] px-3 py-2 tabular-nums"
             >
               <span className="font-semibold text-[var(--al-on-surface)]">
-                Pre-registered 20d (N={prereg.n})
+                {isZh
+                  ? `預註冊 20 日 (N=${prereg.n})`
+                  : `Pre-registered 20d (N=${prereg.n})`}
               </span>
               <span style={{ color: "var(--al-on-surface-muted)" }}>
-                {fmtRatePct(prereg.hit_rate, 1)} hit
+                {fmtRatePct(prereg.hit_rate, 1)} {isZh ? "命中" : "hit"}
               </span>
               <span style={{ color: "var(--al-on-surface-muted)" }}>
                 1x {fmtSignedPct(prereg.net_excess_1x_pct, 2)}
@@ -502,7 +571,13 @@ export function BacktestProofStrip({
                       : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200",
                   )}
                 >
-                  {prereg.loto_passes ? "LOTO Pass" : "LOTO Fail"}
+                  {prereg.loto_passes
+                    ? isZh
+                      ? "LOTO 通過"
+                      : "LOTO Pass"
+                    : isZh
+                      ? "LOTO 未通過"
+                      : "LOTO Fail"}
                 </span>
               ) : null}
             </div>
@@ -519,27 +594,46 @@ export function BacktestProofStrip({
           ) : null}
 
           {Array.isArray(data.caveats) && data.caveats.length > 0 ? (
-            <ul
-              data-testid="backtest-proof-caveats"
-              className="list-disc space-y-1 pl-4 leading-5"
-              style={{ color: "var(--al-on-surface-muted)" }}
-            >
-              {data.caveats.map((caveat, idx) => (
-                <li key={idx}>{caveat}</li>
-              ))}
-            </ul>
+            <div className="space-y-1">
+              {isZh ? (
+                <div className="font-semibold text-[var(--al-on-surface)]">
+                  實證限制及風險提示
+                </div>
+              ) : null}
+              <ul
+                data-testid="backtest-proof-caveats"
+                className="list-disc space-y-1 pl-4 leading-5"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {data.caveats.map((caveat, idx) => (
+                  <li key={idx}>{caveat}</li>
+                ))}
+              </ul>
+            </div>
           ) : null}
 
           <div
             className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px]"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            {data.model_id ? <span>Model: {data.model_id}</span> : null}
+            {data.model_id ? (
+              <span>
+                {isZh ? `模型：${data.model_id}` : `Model: ${data.model_id}`}
+              </span>
+            ) : null}
             {overlay?.net_excess_2x_pct != null ? (
-              <span>2x NetEx: {fmtSignedPct(overlay.net_excess_2x_pct, 2)}</span>
+              <span>
+                {isZh
+                  ? `2x 淨超額：${fmtSignedPct(overlay.net_excess_2x_pct, 2)}`
+                  : `2x NetEx: ${fmtSignedPct(overlay.net_excess_2x_pct, 2)}`}
+              </span>
             ) : null}
             {overlay?.loto_passes != null ? (
-              <span>Grand LOTO: {overlay.loto_passes ? "Pass" : "Fail"}</span>
+              <span>
+                {isZh
+                  ? `全組 LOTO：${overlay.loto_passes ? "通過" : "未通過"}`
+                  : `Grand LOTO: ${overlay.loto_passes ? "Pass" : "Fail"}`}
+              </span>
             ) : null}
           </div>
         </div>
