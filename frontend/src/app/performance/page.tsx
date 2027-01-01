@@ -1899,7 +1899,7 @@ function ZeroLookaheadBenchmarkProof({
     <section
       data-testid="benchmark-proof-card"
       aria-label="Zero-Lookahead Benchmark Proof"
-      className="al-print-block relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 shadow-[var(--al-shadow-premium)] sm:px-5"
+      className="al-print-block relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 shadow-[var(--al-shadow-premium)] sm:pl-5 sm:pr-24 lg:pr-28 print:px-5"
     >
       <div
         aria-hidden="true"
@@ -2743,7 +2743,7 @@ export default function PerformancePage() {
   }
 
   return (
-    <div className="min-w-0 max-w-full space-y-6">
+    <div className="min-w-0 max-w-full space-y-6 pb-24 print:pb-0">
       {/* Print-only Institutional Audit Header (uses <section> so @media print preserves it) */}
       <section
         data-testid="performance-print-header"

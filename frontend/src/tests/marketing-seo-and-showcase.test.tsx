@@ -9,6 +9,7 @@ import path from "node:path";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -20,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "@/lib/api";
 import type { BacktestProofResponse } from "@/lib/api";
+import * as tearSheet from "@/lib/tear-sheet";
 
 vi.mock("next/font/google", () => ({
   Manrope: () => ({ variable: "--font-manrope" }),
@@ -476,6 +478,147 @@ describe("Public /showcase Product & Audited Proof Page", () => {
 
     fireEvent.click(printBtn);
     expect(printSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("toggles EN | 繁中 executive Hong Kong Traditional Chinese while preserving exact audited numbers and print support", () => {
+    vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
+      LIVE_60_STOCK_PROOF,
+    );
+    const printSpy = vi
+      .spyOn(window, "print")
+      .mockImplementation(() => undefined);
+
+    renderShowcase();
+
+    const enBtn = screen.getByTestId("showcase-lang-en");
+    const zhBtn = screen.getByTestId("showcase-lang-zh");
+    expect(enBtn).toHaveAttribute("aria-pressed", "true");
+    expect(zhBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("showcase-page")).toHaveAttribute("lang", "en");
+
+    // Switch to 繁中 (Executive HK Traditional Chinese)
+    fireEvent.click(zhBtn);
+
+    expect(enBtn).toHaveAttribute("aria-pressed", "false");
+    expect(zhBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("showcase-page")).toHaveAttribute(
+      "lang",
+      "zh-HK",
+    );
+
+    expect(screen.getByTestId("showcase-hero")).toHaveTextContent(
+      "美股及港股多代理研究台",
+    );
+    expect(screen.getByTestId("showcase-hero")).toHaveTextContent(
+      "零幻覺數值驗證",
+    );
+    expect(
+      screen.getByTestId("showcase-cycle-row-alpha-risk-overlay"),
+    ).toHaveTextContent("+33.24%");
+    expect(
+      screen.getByTestId("showcase-cycle-row-alpha-risk-overlay"),
+    ).toHaveTextContent("+0.71");
+    expect(
+      screen.getByTestId("showcase-cycle-row-alpha-risk-overlay"),
+    ).toHaveTextContent("通過 (p=1.0)");
+    expect(
+      screen.getByTestId("showcase-cycle-row-calibrated-quorum"),
+    ).toHaveTextContent("未通過 (p=0.0192)");
+    expect(
+      screen.getByTestId("showcase-decision-role-separated-gate"),
+    ).toHaveTextContent("無前視偏差盲測");
+    expect(screen.getByTestId("showcase-audience-investors")).toHaveTextContent(
+      "港股 501 規則價位與每手股數",
+    );
+    expect(
+      screen.getByTestId("showcase-audience-institutional"),
+    ).toHaveTextContent("本地零外洩 Ollama");
+
+    const disclaimer = screen.getByTestId("showcase-honest-footer");
+    expect(disclaimer.tagName).toBe("SECTION");
+    expect(disclaimer).toHaveTextContent("非證監會第 4 類受規管投資意見");
+    expect(disclaimer).toHaveTextContent("p=0.16");
+
+    // Print Brief button switches cleanly to 列印簡報 and still prints
+    const printBtn = screen.getByTestId("showcase-print-btn");
+    expect(printBtn).toHaveTextContent("列印簡報");
+    fireEvent.click(printBtn);
+    expect(printSpy).toHaveBeenCalledTimes(1);
+
+    // Switch back to EN cleanly
+    fireEvent.click(enBtn);
+    expect(screen.getByTestId("showcase-hero")).toHaveTextContent(
+      "US & HKEX Multi-Agent Research Desk",
+    );
+  });
+
+  it("copies language-aware 2-line audited pitch via Share button with 2s Copied / 已複製 feedback and safe fallback", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api, "fetchBacktestProof").mockResolvedValueOnce(
+        LIVE_60_STOCK_PROOF,
+      );
+      const copySpy = vi
+        .spyOn(tearSheet, "copyTextToClipboard")
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
+
+      renderShowcase();
+
+      const shareBtn = screen.getByTestId("showcase-share-btn");
+      expect(shareBtn).toHaveTextContent("Share");
+      expect(shareBtn.className).toContain("print:hidden");
+
+      // EN copy success
+      await act(async () => {
+        fireEvent.click(shareBtn);
+        await Promise.resolve();
+      });
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const enPitch = copySpy.mock.calls[0]?.[0] ?? "";
+      expect(enPitch).toContain("MarketPulse");
+      expect(enPitch).toContain("+33.24%");
+      expect(enPitch).toContain("p=1.0");
+      expect(enPitch).toContain("p=0.16");
+      expect(enPitch).toContain(window.location.href);
+      expect(enPitch.split("\n")).toHaveLength(2);
+      expect(shareBtn).toHaveTextContent("Copied");
+      expect(shareBtn).toHaveAttribute("data-share-state", "copied");
+
+      // Auto-resets after 2s
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(shareBtn).toHaveTextContent("Share");
+      expect(shareBtn).toHaveAttribute("data-share-state", "idle");
+
+      // Switch to 繁中 and share
+      fireEvent.click(screen.getByTestId("showcase-lang-zh"));
+      expect(shareBtn).toHaveTextContent("分享摘要");
+      await act(async () => {
+        fireEvent.click(shareBtn);
+        await Promise.resolve();
+      });
+      expect(copySpy).toHaveBeenCalledTimes(2);
+      const zhPitch = copySpy.mock.calls[1]?.[0] ?? "";
+      expect(zhPitch).toContain("美股及港股多代理研究台");
+      expect(zhPitch).toContain("非證監會第 4 類受規管投資意見");
+      expect(zhPitch).toContain(window.location.href);
+      expect(zhPitch.split("\n")).toHaveLength(2);
+      expect(shareBtn).toHaveTextContent("已複製");
+
+      // Graceful failure fallback when clipboard unavailable
+      await act(async () => {
+        fireEvent.click(shareBtn);
+        await Promise.resolve();
+      });
+      expect(copySpy).toHaveBeenCalledTimes(3);
+      expect(shareBtn).toHaveTextContent("複製失敗");
+      expect(shareBtn).toHaveAttribute("data-share-state", "error");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -387,3 +387,48 @@ Once the Wave M2 browser-capture script generates `` `docs/screenshots/github-so
 - **Day 2 (`08:30 HKT`):** Publish **LinkedIn Post C** (Bilingual HK "上班族" 5-Minute Demo + 90s Loom clip) and **`r/algotrading`** (methodology-first post).
 - **Day 3 (`09:00 HKT`):** Publish **LinkedIn Post B** (HK FinTech / B2B Validator + Air-Gap Proof linking [`docs/B2B_CAPABILITY_BRIEF.md`](B2B_CAPABILITY_BRIEF.md)) and send 5–10 targeted **Cold Outreach** messages (Templates 1–3).
 
+---
+
+## 6. Personal Portfolio & Conversion Playbook (GitHub Pin, LinkedIn Featured, Resume Bullets & HK Group Blurbs)
+
+> **Positioning Goal:** Convert profile views from senior AI/full-stack engineers, Hong Kong hiring managers, and boutique family-office / SME technical leads into substantive conversations — using audited numbers and transparent limits instead of buzzwords.
+
+### 6.1. GitHub Profile Pin & LinkedIn Featured Card Copy
+
+- **GitHub Pin Slot #1:** Pin `charliewwww/Financial_analysis_fyp` using the 151-char About description and 12 topics in Section 5, paired with `` `docs/screenshots/github-social-preview.png` `` as the social preview card.
+- **LinkedIn Featured Card (Pin as Card #1 on Profile):**
+  - **Title:** `MarketPulse — Audited US & HKEX Multi-Agent Research & Zero-Lookahead LLM Eval Platform`
+  - **1-Line Subtitle:** `60 disjoint stocks · 5 years (2022–2026) · 1,538 real evals · 0 real numerical hallucinations · 9,978 CI tests · MIT`
+  - **Thumbnail:** Upload `` `docs/screenshots/github-social-preview.png` `` (`1280×640`) as the custom Featured preview image and link to your live `/showcase` URL (with a second Featured link pointing directly to `https://github.com/charliewwww/Financial_analysis_fyp` or PR #3).
+  - **3-Sentence Caption:**
+    ```text
+    Built an open-source FastAPI, Next.js 16, and LangGraph research and risk-governance workbench for US and HKEX equities — runnable 100% locally on Ollama ($0.00/board) or via BYO cloud keys and verified by 9,978 passing CI tests. Audited across 60 disjoint stocks and 5 market-cycle years (1,538 real evaluations, 3 controlled causal ablations, 264-pair anonymization blinding), proving raw SEC 8-K prose hurt 20d ITT net excess by 1.04%–1.25% while role-separated Alpha-Risk-Overlay v2 stayed positive 5/5 years (+33.24% L/S, 0 memorization bias, honest p=0.16 caveat). Explore the guest-accessible interactive showcase (/showcase), inspect the open-source repo & PR, or review our 1-page HK on-prem capability brief — strictly research & engineering tooling, not investment advice.
+    ```
+
+### 6.2. Three Verified ATS-Friendly CV / Resume Bullets
+
+Copy directly under **MarketPulse — Open-Source Multi-Agent Financial Research & LLM Evaluation Platform (FastAPI, Next.js 16, LangGraph, ChromaDB, Python, TypeScript)**:
+
+- **Engineered a concurrency-hardened, local-first multi-agent equity research platform** (`FastAPI`, `Next.js 16`, `LangGraph`, bilingual English/CJK `BM25+`/`ChromaDB` Hybrid RAG) supporting zero-egress local `Ollama` (`qwen3.5:9b`, `$0.00/board`) and BYO cloud keys, hardened for `12` concurrent live pipeline runs (`SQLite WAL` serialized write transactions, `ChromaDB` locking, RFC 8259 finite JSON) and backed by **`9,978` passing CI tests** (`716` Core, `847` API, `8,415` UI across `393` Vitest suites).
+- **Built deterministic Numerical Fact Validator v5 & tamper-evident SHA-256 audit ledger** to cross-verify LLM-extracted prices, returns, margins, EPS, and technicals against point-in-time ground-truth snapshots, reducing corpus hard flags **`39 → 0` across `5,580` documents (`38,387` verified claims, `0` real price hallucinations)** and cryptographically hash-chaining prospective weekly predictions (`next_open`, `filed <= cutoff` SEC XBRL, HKEX 90d/60d publication lags).
+- **Designed and executed a zero-lookahead 5-year evaluation harness (`1,538` real LLM runs across `60` disjoint US & HKEX stocks, `2022–2026`)** featuring `264`-pair anonymization blinding, `B=10,000` moving-block bootstrap, Platt OOS calibration (`76%–90%` ECE reduction), and `3` controlled causal ablations — proving raw SEC `8-K`/`10-Q` prose degraded `20d` ITT net excess by **`-1.04%` to `-1.25%`** and validating role-separated `Alpha-Risk-Overlay v2` as the sole `5/5`-year positive architecture (`+33.24%` 20d L/S, `0` blinding bias `p=1.0`; transparent `p=0.16` research scope, non-advisory).
+
+### 6.3. Short Shareable WhatsApp / Telegram Group Blurbs (`<= 80` Words Each)
+
+#### English Blurb (Dev / Quant / FinTech Groups — `71` words)
+
+```text
+Built an open-source US & HKEX multi-agent research workbench (MarketPulse, MIT) to test what survives strict zero-lookahead LLM evaluation. Audited across 60 disjoint stocks & 5 years (1,538 evals): 5d signals failed, raw SEC prose hurt 20d excess by 1.04%–1.25%, and role-separated Risk-Overlay stayed positive 5/5 years (+33.24% L/S, 0 blinding bias, honest p=0.16). Runs locally on Ollama ($0). Research tool only — not investment advice.
+
+Showcase: <your-domain>/showcase | GitHub: https://github.com/charliewwww/Financial_analysis_fyp
+```
+
+#### Hong Kong Cantonese / Traditional Chinese Blurb (HK Investor & Tech Groups — concise chat format)
+
+```text
+分享個自己工餘時間寫嘅開源美港股研究台 MarketPulse（MIT），專為香港上班族同工程師整：內置港交所 Rule 501 價位表、每手股數、零幻覺數值驗證（38,387 項數據核對），仲支援本地 Ollama $0 零外洩運行。用 60 隻美港股、2022–2026 五年跑咗 1,538 次零前視偏差回測，Risk-Overlay 連續 5 年正回報（+33.24% L/S、盲測 0 偏差，但 p=0.16 未達 p<0.05）。純研究工具唔係投資建議，歡迎睇 Showcase 同試玩：
+
+Showcase：<your-domain>/showcase ｜ GitHub：https://github.com/charliewwww/Financial_analysis_fyp
+```
+
+
