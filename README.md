@@ -3,7 +3,7 @@
 > **Verified US & HKEX multi-agent equity research, risk-overlay, and zero-lookahead LLM evaluation platform** — built for auditable research synthesis and disciplined risk governance, not regulated stock tips or guaranteed alpha.
 
 [![CI](https://github.com/charliewwww/Financial_analysis_fyp/actions/workflows/ci.yml/badge.svg)](https://github.com/charliewwww/Financial_analysis_fyp/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/Tests-9%2C978%20%7C%20716%20Core%20%7C%20847%20API%20%7C%208%2C415%20UI-2EA043)
+![Tests](https://img.shields.io/badge/Tests-10%2C023%20%7C%20716%20Core%20%7C%20847%20API%20%7C%208%2C460%20UI-2EA043)
 ![Audited Evals](https://img.shields.io/badge/Evals-60%20Stocks%20%C2%B7%205Y%20%C2%B7%201%2C538%20Runs-B89535)
 ![Numerical Hallucinations](https://img.shields.io/badge/Numerical%20Hallucinations-0%20%2838%2C387%20Claims%29-2EA043)
 ![Local Ollama](https://img.shields.io/badge/Local%20Ollama-%240.00%2Fboard-1C3C3C)
@@ -11,7 +11,15 @@
 
 MarketPulse turns raw US and Hong Kong (`HKEX`) market data, structured SEC XBRL / HKEX filings, bilingual news, and cross-asset macro feeds into **source-cited 4-desk research briefs**, **HKEX-accurate position sizing** (Rule 501 spread ticks & official board lots), and **role-separated risk governance (`Alpha-Risk-Overlay v2`)** — backed by a **zero-lookahead evaluation harness** audited across **60 disjoint stocks and 5 full market-cycle years (`2022–2026`)**. Run completely locally at **`$0.00/board`** on Ollama (`qwen3.5:9b`) or with BYO cloud keys.
 
-<!-- WAVE_M2_SCREENSHOTS_SLOT -->
+## Product Showcase
+
+![MarketPulse — Audited US & HKEX Multi-Agent Research Showcase](docs/screenshots/showcase-hero.png)
+
+| 1-Click HK 繁中 Executive Brief (`/showcase`) | 60-Stock Audited Proof + Copy/PNG Card (`/performance`) |
+| :---: | :---: |
+| ![MarketPulse Hong Kong Traditional Chinese Executive Showcase](docs/screenshots/showcase-zh-hk.png) | ![MarketPulse 60-Stock 5-Year Audited Track Record & Proof Strip](docs/screenshots/performance-audited-proof.png) |
+| **Local `$0` / Retail / HK On-Prem Tiers (`/plans`)** | **4-Desk Specialist Evidence Cards (`/signals`)** |
+| ![MarketPulse Deployment Paths & ChatGPT Comparison](docs/screenshots/plans-commercial-tiers.png) | ![MarketPulse 4-Desk Evidence Cards & Risk-Overlay Gates](docs/screenshots/signals-evidence-desk.png) |
 
 ---
 
@@ -113,21 +121,22 @@ docker compose up --build
 
 ---
 
-## Verification & Test Suite (`9,978` CI Tests Passing)
+## Verification & Test Suite (`10,023` CI Tests Passing)
 
 | Suite | Scope | Passing Tests | Command |
 | --- | --- | :---: | --- |
 | **Core Pipeline & Validator** | Hybrid RAG, PageIndex, PIT memory, Validator v5 (`178` tests), SEC XBRL, macro fallback, prospective ledger | **716** | `pytest tests/ -m "not integration" -v` |
 | **FastAPI Backend & Concurrency** | Async APIs, `Alpha-Risk-Overlay v2`, Platt OOS, `backtest-proof` API, 12-run concurrent SQLite WAL / ChromaDB lock hardening | **847** | `cd backend && PYTHONPATH=. pytest tests/ -v` |
-| **Next.js 16 Frontend & CI Fortress** | All Next.js routes, HKEX Rule 501 ticks, Portfolio Co-Pilot, Proof Strip, 15-Layer Hygiene & Security CI Fortress (`393` Vitest suites) | **8,415** | `cd frontend && npm test && npx tsc --noEmit` |
-| **Total Automated CI Verification** | **6 / 6 GitHub Actions jobs GREEN** + `35,473 / 35,473` independent Wave 9D mathematical recomputation checks (`0` mismatches) | **9,978** | `python -m evals.prospective_ledger verify-integrity --json` |
+| **Next.js 16 Frontend & CI Fortress** | All Next.js routes, HKEX Rule 501 ticks, Portfolio Co-Pilot, Proof Strip, 15-Layer Hygiene & Security CI Fortress (`396` Vitest suites) | **8,460** | `cd frontend && npm test && npx tsc --noEmit` |
+| **Total Automated CI Verification** | **6 / 6 GitHub Actions jobs GREEN** + `35,473 / 35,473` independent Wave 9D mathematical recomputation checks (`0` mismatches) | **10,023** | `python -m evals.prospective_ledger verify-integrity --json` |
 
 ---
 
 ## Documentation & Deep Dives
 
 - **[B2B Enterprise & On-Prem Capability Brief](docs/B2B_CAPABILITY_BRIEF.md)** — 1-page printable overview of MarketPulse's 5 audited production modules, air-gapped Ollama privacy guarantees, and 2–4 week Hong Kong enterprise pilot structure.
-- **[Go-To-Market & Distribution Launch Kit](docs/MARKETING_LAUNCH_KIT.md)** — Ready-to-publish LinkedIn posts (including bilingual HK "上班族" workflow), X thread, Show HN / Reddit technical posts, and outreach templates.
+- **[Go-To-Market & Distribution Launch Kit](docs/MARKETING_LAUNCH_KIT.md)** — Ready-to-publish LinkedIn posts (including bilingual HK "上班族" workflow), X thread, Show HN / Reddit technical posts, outreach templates, and personal portfolio playbook.
+- **[Product Demo & HK B2B Call Playbook](docs/DEMO_WALKTHROUGH_SCRIPT.md)** — Click-by-click 90-second video storyboard, 10-minute HK family-office / SME call script, and radically honest answers to the top 6 tough questions.
 - **[Grand 60-Stock, 5-Year Master Evaluation Report](evals/grand_60_ticker_5year_master_report.md)** — Complete 6-universe, 5-year statistical scorecard, blinding audit, Platt OOS tables, and zero-spin conclusions ([Evaluation Guide](evals/README.md) · [Track 2 Prospective Ledger Report](evals/prospective_ledger/PROSPECTIVE_REPORT.md)).
 - **Controlled Causal Ablation Reports:** [Wave 5C SEC Filing Excerpts ON vs OFF](evals/wave5_sec_excerpts_causal_ablation_report.md) · [Wave 9C 2-Round IC Debate](evals/wave9_debate_causal_ablation_report.md) · [Wave 3 Chief-Strategist LLM](evals/wave3_chief_llm_ablation_report.md).
 - **[Historical Engineering Changelog Archive (Cycles 106–250)](docs/CHANGELOG_ARCHIVE.md)** — Complete preserved history of earlier UI, workflow, and CI fortress milestones.

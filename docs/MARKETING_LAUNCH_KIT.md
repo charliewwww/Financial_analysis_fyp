@@ -18,7 +18,7 @@
 | 2-Round IC Debate Ablation (`66` Track 1J cells) | Cut Max DD **`-40%` to `-77%`**, lifted hit rate `+7.1%` to `+11.5%`, **but** dropped Overlay L/S `+9.80% → +0.79%` (Veto Value Added `-5.33%`) | Hard `score >= 4` veto killed `RSI > 70` breakouts (`0992.HK +124.22%`) — kept 1-Round |
 | Numerical Fact Validator v5 | **`39 → 0` hard flags** across `5,580` corpus docs (`38,387` verified claims; `0` real price hallucinations across all 6 universes) | Deterministic regex + snapshot check; catches fabricated numbers before UI |
 | Platt OOS Calibration (`τ=8.0`) | Cut Overlay `20d` ECE by **`90%` (2023)**, **`82%` (2022)**, **`76%` (Track 1J)** | Equal-weight/vol-scaled sizing only (no Kelly) |
-| Automated CI & Concurrency | **`9,978` passing CI tests** (`716 Core | 847 API | 8,415 UI`, `393` Vitest suites), `12` concurrent SQLite WAL runs with `0` locks | Local Ollama `qwen3.5:9b` runs at `$0.00/board` |
+| Automated CI & Concurrency | **`10,023` passing CI tests** (`716 Core | 847 API | 8,460 UI`, `396` Vitest suites), `12` concurrent SQLite WAL runs with `0` locks | Local Ollama `qwen3.5:9b` runs at `$0.00/board` |
 | Track 2 Prospective SHA-256 Ledger | `16` sealed Week 1 calls (`head 52d4a4b7156e...`, `ok=true`) | **`0/16` settled** (pending maturity); requires `>= 30` settled `20d` cohorts |
 
 ---
@@ -81,7 +81,7 @@ Across 5,580 historical evaluation documents (38,387 verified claims), v5 drove 
 • Runs 100% locally on Ollama (qwen3.5:9b) at $0.00 marginal API cost — zero document egress.
 • Hardened for 12 concurrent live pipeline runs on SQLite WAL / PostgreSQL with serialized writes and ChromaDB locking.
 • Every input snapshot, prompt hash, and output is append-only SHA-256 hash-chained for compliance review.
-• Backed by 9,978 automated CI tests (716 Core | 847 API | 8,415 UI).
+• Backed by 10,023 automated CI tests (716 Core | 847 API | 8,460 UI).
 
 I put together a 1-page technical brief on how these 5 modules (Validator, Bilingual PIT Hybrid RAG, Risk-Overlay Governance, On-Prem Runner, SHA-256 Audit Ledger) translate to on-prem HK enterprise pilots. Link to the open-source repo & brief in the comments — always happy to swap notes with fellow HK FinTech / AI engineers.
 
@@ -186,7 +186,7 @@ Total 20d L/S: +33.24% (vs +14.66% Single-LLM).
 
 **Post 7/7 (CTA + Open-Source Repo Link)**
 ```text
-7/7 MarketPulse is MIT open-source — FastAPI + Next.js 16 + LangGraph + 9,978 passing CI tests, runnable at $0.00/board locally on Ollama (qwen3.5:9b) or via 60-second seeded demo.
+7/7 MarketPulse is MIT open-source — FastAPI + Next.js 16 + LangGraph + 10,023 passing CI tests, runnable at $0.00/board locally on Ollama (qwen3.5:9b) or via 60-second seeded demo.
 
 Research & risk-workflow engineering tool only — not financial advice.
 
@@ -213,7 +213,7 @@ What's in the box:
 - 4-specialist LangGraph pipeline (Supply Chain, Value, Momentum, Risk/CRO) + deterministic Alpha-Risk-Overlay v2 governance + Platt OOS probability calibration.
 - Deterministic Numerical Fact Validator v5 that verifies extracted prices, returns, margins, EPS, and technicals against frozen ground-truth snapshots (39 -> 0 hard flags across 5,580 corpus docs, 38,387 verified claims, 0 verified real price hallucinations).
 - Zero-lookahead evaluation harness (next_open execution, 15 bps US / 40 bps HKEX round-trip frictions, SEC XBRL filed <= cutoff, HKEX 90d/60d publication lags, --anonymize blinding controls, B=10,000 moving-block bootstrap, SHA-256 hash-chained prospective ledger).
-- FastAPI + Next.js 16 workspace with 9,978 passing CI tests (716 Core | 847 API | 8,415 UI), hardened for 12 concurrent pipeline runs on SQLite WAL, and runnable at $0.00/board locally on Ollama (qwen3.5:9b) or via a 60-second seeded demo (`python scripts/seed_demo.py`).
+- FastAPI + Next.js 16 workspace with 10,023 passing CI tests (716 Core | 847 API | 8,460 UI), hardened for 12 concurrent pipeline runs on SQLite WAL, and runnable at $0.00/board locally on Ollama (qwen3.5:9b) or via a 60-second seeded demo (`python scripts/seed_demo.py`).
 
 What surprised me across 1,538 real Gemini Helium Medium evaluations (60 disjoint US & HKEX stocks, 2022–2026):
 1. 5-day directional signals are conclusively noise after 15/40 bps frictions (-0.21% to -0.50% net excess across all 4 LLM arms).
@@ -244,7 +244,7 @@ Three engineering lessons from running 1,538 full evaluations (60 stocks, 5 year
 
 1. **Structured XBRL beat raw SEC 8-K/10-Q prose RAG in a controlled 60-pair ablation.** Keeping prices, technicals, macro, and structured XBRL identical and toggling raw SEC prose ON vs OFF caused -1.04% to -1.25% worse 20-day ITT net excess across the board. The LLM latched onto promotional management prose about already-priced-in quarters. Production now defaults to structured-only inputs (`include_filing_excerpts=False`).
 2. **Deterministic post-generation numerical verification catches what prompts miss.** Validator v5 extracts prices, % returns, margins, EPS, and SMA/52W levels and cross-checks them against the frozen snapshot. Across 5,580 corpus docs (38,387 verified claims), it reduced false-positive hard flags from 39 to 0 while keeping 0 real price hallucinations.
-3. **Local SQLite + ChromaDB concurrency bites fast.** Running 12 concurrent agent pipelines exposed SQLite write-lock races and ChromaDB thread contention — fixed with WAL mode, serialized write transactions, explicit Chroma locks, and RFC 8259 finite JSON (`allow_nan=False`) guards (covered by 9,978 CI tests: 716 Core | 847 API | 8,415 UI).
+3. **Local SQLite + ChromaDB concurrency bites fast.** Running 12 concurrent agent pipelines exposed SQLite write-lock races and ChromaDB thread contention — fixed with WAL mode, serialized write transactions, explicit Chroma locks, and RFC 8259 finite JSON (`allow_nan=False`) guards (covered by 10,023 CI tests: 716 Core | 847 API | 8,460 UI).
 
 Full disclaimer: research & evaluation tool only (not financial advice; pooled 20d backtest excess is p=0.16, not p<0.05, and 5d is noise).
 
@@ -282,7 +282,7 @@ Full tables, JSON sidecars, and code (MIT): https://github.com/charliewwww/Finan
 
 ### 3D. Reddit — `r/SideProject`
 
-**Title:** `Turned my HK university FYP into an open-source US + HKEX equity research workbench (9,978 CI tests, runs locally on Ollama for $0)`
+**Title:** `Turned my HK university FYP into an open-source US + HKEX equity research workbench (10,023 CI tests, runs locally on Ollama for $0)`
 
 ```text
 Hey r/SideProject — I'm a software/AI engineer in Hong Kong (~1.5 years experience). Like a lot of retail folks here who track both US tech and Hong Kong stocks (NVDA, MSFT, 0700.HK, 9988.HK), I got tired of juggling 6 tabs every morning at 8:15 AM HKT and using US-only calculators that don't understand HKEX board lots or Rule 501 spread ticks.
@@ -323,7 +323,7 @@ GitHub: https://github.com/charliewwww/Financial_analysis_fyp
 ```text
 Hi [Name],
 
-Many Hong Kong teams I speak with want AI to speed up internal document review and reporting, but are blocked by data-privacy policies and the risk of LLMs fabricating numbers. Over the past year I built and battle-tested a production on-prem stack (9,978 CI tests, local Ollama at $0 marginal API cost, deterministic numerical cross-checking across 38,387 verified claims, and SHA-256 audit logging) that keeps sensitive files strictly inside your own network. I've put together a concise 1-page brief showing how these modules deploy as a scoped 2–4 week pilot without vendor lock-in. Happy to share a quick 10-minute walkthrough if on-prem document intelligence is on your roadmap this quarter.
+Many Hong Kong teams I speak with want AI to speed up internal document review and reporting, but are blocked by data-privacy policies and the risk of LLMs fabricating numbers. Over the past year I built and battle-tested a production on-prem stack (10,023 CI tests, local Ollama at $0 marginal API cost, deterministic numerical cross-checking across 38,387 verified claims, and SHA-256 audit logging) that keeps sensitive files strictly inside your own network. I've put together a concise 1-page brief showing how these modules deploy as a scoped 2–4 week pilot without vendor lock-in. Happy to share a quick 10-minute walkthrough if on-prem document intelligence is on your roadmap this quarter.
 
 Best,
 Charlie Wong
@@ -332,12 +332,12 @@ GitHub: https://github.com/charliewwww/Financial_analysis_fyp
 
 ### Template 3 — Technical Hiring Managers / Staff+ AI Engineering Leads
 
-**Subject:** `AI / Full-Stack Engineer (HK) — 9,978-test multi-agent eval & zero-hallucination validator repo`
+**Subject:** `AI / Full-Stack Engineer (HK) — 10,023-test multi-agent eval & zero-hallucination validator repo`
 
 ```text
 Hi [Name],
 
-I'm a Hong Kong software & AI engineer (~1.5 years experience) interested in [Team / Role] at [Company], and wanted to share a concrete engineering sample rather than just a CV. I built MarketPulse (FastAPI, Next.js 16, LangGraph, hybrid BM25+/ChromaDB RAG, 9,978 passing CI tests), focusing on the unglamorous production pieces: 12-run SQLite WAL / ChromaDB concurrency hardening, a deterministic numerical validator (39 → 0 hard flags across 5,580 docs / 38,387 claims), and 1,538 zero-lookahead evaluations with anonymized blinding and 3 controlled causal ablations (including proving raw RAG prose hurt 20d ITT net excess return by 1.04%–1.25%). Repo and audited evaluation reports are here: https://github.com/charliewwww/Financial_analysis_fyp — would welcome a quick conversation if my background aligns with what your team is building.
+I'm a Hong Kong software & AI engineer (~1.5 years experience) interested in [Team / Role] at [Company], and wanted to share a concrete engineering sample rather than just a CV. I built MarketPulse (FastAPI, Next.js 16, LangGraph, hybrid BM25+/ChromaDB RAG, 10,023 passing CI tests), focusing on the unglamorous production pieces: 12-run SQLite WAL / ChromaDB concurrency hardening, a deterministic numerical validator (39 → 0 hard flags across 5,580 docs / 38,387 claims), and 1,538 zero-lookahead evaluations with anonymized blinding and 3 controlled causal ablations (including proving raw RAG prose hurt 20d ITT net excess return by 1.04%–1.25%). Repo and audited evaluation reports are here: https://github.com/charliewwww/Financial_analysis_fyp — would welcome a quick conversation if my background aligns with what your team is building.
 
 Best,
 Charlie Wong
@@ -368,7 +368,7 @@ multi-agent, llm-evaluation, equity-research, hkex, hong-kong, quantitative-fina
 ### 5.3. Profile Pinning & First-Impression Strategy
 
 1. **Pin to Slot #1** on your GitHub profile (`github.com/charliewwww`) — pair with a crisp profile bio (`Software & AI Engineer in Hong Kong · Building verified financial AI & zero-lookahead LLM eval systems`).
-2. **Verify `README.md` 15-second scan** on desktop (`1440px`) and mobile: updated `9,978 Tests` badge, 5-year track record table with honest `p=0.16` caveats, 3 empirical findings, Mermaid diagram, and 60-second `seed_demo.py` Quickstart all render cleanly with zero broken links.
+2. **Verify `README.md` 15-second scan** on desktop (`1440px`) and mobile: updated `10,023 Tests` badge, 5-year track record table with honest `p=0.16` caveats, 3 empirical findings, Mermaid diagram, and 60-second `seed_demo.py` Quickstart all render cleanly with zero broken links.
 3. **Link key artifacts directly from Releases / Discussions:** Cut an annotated release tag (e.g., `v2.0.0-audited-60stock-5y`) linking directly to [`evals/grand_60_ticker_5year_master_report.md`](../evals/grand_60_ticker_5year_master_report.md), [`docs/B2B_CAPABILITY_BRIEF.md`](B2B_CAPABILITY_BRIEF.md), and [`docs/DEMO_WALKTHROUGH_SCRIPT.md`](DEMO_WALKTHROUGH_SCRIPT.md).
 
 ### 5.4. Uploading the `1280×640` GitHub Social Preview Image
@@ -398,18 +398,18 @@ Once the Wave M2 browser-capture script generates `` `docs/screenshots/github-so
 - **GitHub Pin Slot #1:** Pin `charliewwww/Financial_analysis_fyp` using the 151-char About description and 12 topics in Section 5, paired with `` `docs/screenshots/github-social-preview.png` `` as the social preview card.
 - **LinkedIn Featured Card (Pin as Card #1 on Profile):**
   - **Title:** `MarketPulse — Audited US & HKEX Multi-Agent Research & Zero-Lookahead LLM Eval Platform`
-  - **1-Line Subtitle:** `60 disjoint stocks · 5 years (2022–2026) · 1,538 real evals · 0 real numerical hallucinations · 9,978 CI tests · MIT`
+  - **1-Line Subtitle:** `60 disjoint stocks · 5 years (2022–2026) · 1,538 real evals · 0 real numerical hallucinations · 10,023 CI tests · MIT`
   - **Thumbnail:** Upload `` `docs/screenshots/github-social-preview.png` `` (`1280×640`) as the custom Featured preview image and link to your live `/showcase` URL (with a second Featured link pointing directly to `https://github.com/charliewwww/Financial_analysis_fyp` or PR #3).
   - **3-Sentence Caption:**
     ```text
-    Built an open-source FastAPI, Next.js 16, and LangGraph research and risk-governance workbench for US and HKEX equities — runnable 100% locally on Ollama ($0.00/board) or via BYO cloud keys and verified by 9,978 passing CI tests. Audited across 60 disjoint stocks and 5 market-cycle years (1,538 real evaluations, 3 controlled causal ablations, 264-pair anonymization blinding), proving raw SEC 8-K prose hurt 20d ITT net excess by 1.04%–1.25% while role-separated Alpha-Risk-Overlay v2 stayed positive 5/5 years (+33.24% L/S, 0 memorization bias, honest p=0.16 caveat). Explore the guest-accessible interactive showcase (/showcase), inspect the open-source repo & PR, or review our 1-page HK on-prem capability brief — strictly research & engineering tooling, not investment advice.
+    Built an open-source FastAPI, Next.js 16, and LangGraph research and risk-governance workbench for US and HKEX equities — runnable 100% locally on Ollama ($0.00/board) or via BYO cloud keys and verified by 10,023 passing CI tests. Audited across 60 disjoint stocks and 5 market-cycle years (1,538 real evaluations, 3 controlled causal ablations, 264-pair anonymization blinding), proving raw SEC 8-K prose hurt 20d ITT net excess by 1.04%–1.25% while role-separated Alpha-Risk-Overlay v2 stayed positive 5/5 years (+33.24% L/S, 0 memorization bias, honest p=0.16 caveat). Explore the guest-accessible interactive showcase (/showcase), inspect the open-source repo & PR, or review our 1-page HK on-prem capability brief — strictly research & engineering tooling, not investment advice.
     ```
 
 ### 6.2. Three Verified ATS-Friendly CV / Resume Bullets
 
 Copy directly under **MarketPulse — Open-Source Multi-Agent Financial Research & LLM Evaluation Platform (FastAPI, Next.js 16, LangGraph, ChromaDB, Python, TypeScript)**:
 
-- **Engineered a concurrency-hardened, local-first multi-agent equity research platform** (`FastAPI`, `Next.js 16`, `LangGraph`, bilingual English/CJK `BM25+`/`ChromaDB` Hybrid RAG) supporting zero-egress local `Ollama` (`qwen3.5:9b`, `$0.00/board`) and BYO cloud keys, hardened for `12` concurrent live pipeline runs (`SQLite WAL` serialized write transactions, `ChromaDB` locking, RFC 8259 finite JSON) and backed by **`9,978` passing CI tests** (`716` Core, `847` API, `8,415` UI across `393` Vitest suites).
+- **Engineered a concurrency-hardened, local-first multi-agent equity research platform** (`FastAPI`, `Next.js 16`, `LangGraph`, bilingual English/CJK `BM25+`/`ChromaDB` Hybrid RAG) supporting zero-egress local `Ollama` (`qwen3.5:9b`, `$0.00/board`) and BYO cloud keys, hardened for `12` concurrent live pipeline runs (`SQLite WAL` serialized write transactions, `ChromaDB` locking, RFC 8259 finite JSON) and backed by **`10,023` passing CI tests** (`716` Core, `847` API, `8,460` UI across `396` Vitest suites).
 - **Built deterministic Numerical Fact Validator v5 & tamper-evident SHA-256 audit ledger** to cross-verify LLM-extracted prices, returns, margins, EPS, and technicals against point-in-time ground-truth snapshots, reducing corpus hard flags **`39 → 0` across `5,580` documents (`38,387` verified claims, `0` real price hallucinations)** and cryptographically hash-chaining prospective weekly predictions (`next_open`, `filed <= cutoff` SEC XBRL, HKEX 90d/60d publication lags).
 - **Designed and executed a zero-lookahead 5-year evaluation harness (`1,538` real LLM runs across `60` disjoint US & HKEX stocks, `2022–2026`)** featuring `264`-pair anonymization blinding, `B=10,000` moving-block bootstrap, Platt OOS calibration (`76%–90%` ECE reduction), and `3` controlled causal ablations — proving raw SEC `8-K`/`10-Q` prose degraded `20d` ITT net excess by **`-1.04%` to `-1.25%`** and validating role-separated `Alpha-Risk-Overlay v2` as the sole `5/5`-year positive architecture (`+33.24%` 20d L/S, `0` blinding bias `p=1.0`; transparent `p=0.16` research scope, non-advisory).
 

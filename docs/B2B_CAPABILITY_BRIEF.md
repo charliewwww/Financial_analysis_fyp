@@ -7,7 +7,7 @@
 
 ## Executive Positioning
 
-MarketPulse delivers **five independently audited, production-hardened AI engineering modules** originally built for bilingual US & HKEX institutional equity research and risk governance — packaged for **private VPC or air-gapped on-premises deployment**. Every module is verified by **9,978 automated CI tests** (`716 Core | 847 API | 8,415 UI`), **1,538 real zero-lookahead evaluations across 60 stocks and 5 full market-cycle years (`2022–2026`)**, and **zero verified numerical hallucinations**.
+MarketPulse delivers **five independently audited, production-hardened AI engineering modules** originally built for bilingual US & HKEX institutional equity research and risk governance — packaged for **private VPC or air-gapped on-premises deployment**. Every module is verified by **10,023 automated CI tests** (`716 Core | 847 API | 8,460 UI`), **1,538 real zero-lookahead evaluations across 60 stocks and 5 full market-cycle years (`2022–2026`)**, and **zero verified numerical hallucinations**.
 
 ---
 
