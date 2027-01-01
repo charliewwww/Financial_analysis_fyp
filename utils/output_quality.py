@@ -33,6 +33,7 @@ _PHRASE_LOOP_RE = re.compile(
 _CHAR_FLOOD_RE = re.compile(r"([^\s\w\-=_*#`~])\1{24,}")
 
 _SOURCE_TAG_RE = re.compile(r"\[SOURCE\s*:", re.IGNORECASE)
+_NUMERIC_CITE_RE = re.compile(r"(?<!\]|\[)\[\d{1,2}\](?!\()")
 
 
 @dataclass
@@ -181,12 +182,13 @@ def check_output_quality(
                     ),
                 ))
 
-    # 4. Missing inline [SOURCE: ...] citations on substantive markdown reports -> WARNING
-    if len(text) >= 400 and "## " in text and not _SOURCE_TAG_RE.search(text):
+    # 4. Missing inline citations ([SOURCE: ...] or [1]/[2] catalog markers) on substantive reports -> WARNING
+    has_citations = bool(_SOURCE_TAG_RE.search(text) or _NUMERIC_CITE_RE.search(text))
+    if len(text) >= 400 and "## " in text and not has_citations:
         issues.append(QualityIssue(
             code="MISSING_CITATIONS",
             severity="WARNING",
-            message="Substantive analysis report contains zero [SOURCE: ...] inline citations.",
+            message="Substantive analysis report contains zero inline citations ([SOURCE: ...] or [1]).",
         ))
 
     return OutputQualityReport(issues=issues)

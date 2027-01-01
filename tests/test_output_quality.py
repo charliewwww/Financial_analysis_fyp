@@ -105,3 +105,12 @@ class TestOutputQualityGate:
         res = check_output_quality(uncited)
         assert res.status == "PASSED WITH WARNINGS"
         assert any(i.code == "MISSING_CITATIONS" for i in res.issues)
+
+    def test_numeric_catalog_citations_satisfy_citation_gate(self):
+        cited = (
+            "## THESIS\n"
+            + ("HKEX filing confirms VONB grew 21% CER on stable margins [1][2]. " * 10)
+        )
+        res = check_output_quality(cited)
+        assert res.status == "PASSED"
+        assert not any(i.code == "MISSING_CITATIONS" for i in res.issues)

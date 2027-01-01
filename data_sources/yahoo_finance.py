@@ -5,6 +5,8 @@ Uses the `yfinance` library (free, no API key needed).
 Provides: current price, price history, key financial metrics, and basic info.
 """
 
+import contextvars
+import math
 import yfinance as yf
 import pandas as pd
 from datetime import datetime, timedelta
@@ -12,11 +14,35 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import time as _time
 
 import logging
+
+from data_sources.shared_fetch import get_pit_as_of_date
+
 logger = logging.getLogger(__name__)
 
 # Retry parameters for transient yfinance failures
 _YFINANCE_RETRIES = 2
 _YFINANCE_RETRY_DELAY = 1.0
+
+
+def _finite_float(value, *, ndigits: int | None = None) -> float | None:
+    """Return a finite float (optionally rounded), rejecting None/bool/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(num):
+        return None
+    if ndigits is not None:
+        num = round(num, ndigits)
+    return 0.0 if num == 0.0 else num
+
+
+def _finite_int(value) -> int | None:
+    """Return an int for finite real numbers, rejecting None/bool/NaN/Inf."""
+    num = _finite_float(value)
+    return int(num) if num is not None else None
 
 
 def get_stock_snapshot(ticker: str, as_of_date: str | None = None) -> dict:
@@ -28,53 +54,83 @@ def get_stock_snapshot(ticker: str, as_of_date: str | None = None) -> dict:
     data on/before that date and current fundamentals are dropped, so the
     result contains no lookahead (used by the point-in-time backtest).
     """
+    effective_as_of = (as_of_date or "").strip() or get_pit_as_of_date().strip() or None
     last_err = None
     for attempt in range(_YFINANCE_RETRIES + 1):
         try:
             stock = yf.Ticker(ticker)
 
-            if as_of_date:
+            if effective_as_of:
                 # Point-in-time: only data up to and including the cutoff.
-                end = pd.Timestamp(as_of_date) + pd.Timedelta(days=1)
-                start = pd.Timestamp(as_of_date) - pd.Timedelta(days=120)
-                hist = stock.history(start=start.date().isoformat(), end=end.date().isoformat())
+                end = pd.Timestamp(effective_as_of) + pd.Timedelta(days=1)
+                start = pd.Timestamp(effective_as_of) - pd.Timedelta(days=120)
+                hist = stock.history(
+                    start=start.date().isoformat(),
+                    end=end.date().isoformat(),
+                    auto_adjust=True,
+                )
                 if not hist.empty:
-                    hist = hist[hist.index.date <= pd.Timestamp(as_of_date).date()]
-                info = {}  # drop current fundamentals to avoid lookahead
+                    hist = hist[hist.index.date <= pd.Timestamp(effective_as_of).date()]
+                info: dict = {}  # drop current fundamentals to avoid lookahead
             else:
-                info = stock.info
                 hist = stock.history(period="3mo")
+                # Isolate stock.info: Yahoo rate-limiting or partial JSON on quoteSummary
+                # must degrade gracefully to price-only instead of killing the ticker.
+                info = {}
+                try:
+                    raw_info = stock.info
+                    if isinstance(raw_info, dict):
+                        info = raw_info
+                except Exception as info_exc:
+                    logger.warning(
+                        "%s: fundamentals info unavailable (%s) — continuing with price history",
+                        ticker,
+                        info_exc,
+                    )
 
-            if hist.empty:
+            if hist is None or hist.empty or "Close" not in hist.columns:
                 return {"ticker": ticker, "error": "No price data available"}
 
-            current_price = hist["Close"].iloc[-1]
+            clean_closes = pd.to_numeric(hist["Close"], errors="coerce").dropna()
+            clean_closes = clean_closes[clean_closes.map(lambda x: math.isfinite(float(x)) and float(x) > 0)]
+            if clean_closes.empty:
+                return {"ticker": ticker, "error": "No valid finite close price available"}
 
-            # Calculate % changes
-            change_1w = _pct_change(hist, days=5)
-            change_1m = _pct_change(hist, days=21)
+            current_price = _finite_float(clean_closes.iloc[-1], ndigits=2)
+            if current_price is None or current_price <= 0:
+                return {"ticker": ticker, "error": "No valid finite close price available"}
+
+            # Calculate % changes from cleaned finite close series
+            change_1w = _pct_change_series(clean_closes, days=5)
+            change_1m = _pct_change_series(clean_closes, days=21)
+
+            vol_val = None
+            if "Volume" in hist.columns:
+                clean_vols = pd.to_numeric(hist["Volume"], errors="coerce").dropna()
+                if not clean_vols.empty:
+                    vol_val = _finite_int(clean_vols.iloc[-1])
 
             return {
                 "ticker": ticker,
-                "price": round(current_price, 2),
-                "change_1w_pct": round(change_1w, 2) if change_1w else None,
-                "change_1m_pct": round(change_1m, 2) if change_1m else None,
-                "volume": int(hist["Volume"].iloc[-1]) if not pd.isna(hist["Volume"].iloc[-1]) else None,
-                "avg_volume": info.get("averageVolume"),
-                "market_cap": info.get("marketCap"),
-                "pe_ratio": info.get("trailingPE"),
-                "forward_pe": info.get("forwardPE"),
-                "revenue_ttm": info.get("totalRevenue"),
-                "profit_margin": info.get("profitMargins"),
-                "gross_margin": info.get("grossMargins"),
-                "operating_margin": info.get("operatingMargins"),
-                "eps_ttm": info.get("trailingEps"),
-                "52w_high": info.get("fiftyTwoWeekHigh"),
-                "52w_low": info.get("fiftyTwoWeekLow"),
-                "sector": info.get("sector", "N/A"),
-                "industry": info.get("industry", "N/A"),
-                "summary": (info.get("longBusinessSummary") or "")[:300],
-                "currency": info.get("currency", "USD"),
+                "price": current_price,
+                "change_1w_pct": _finite_float(change_1w, ndigits=2),
+                "change_1m_pct": _finite_float(change_1m, ndigits=2),
+                "volume": vol_val,
+                "avg_volume": _finite_int(info.get("averageVolume")),
+                "market_cap": _finite_float(info.get("marketCap")),
+                "pe_ratio": _finite_float(info.get("trailingPE")),
+                "forward_pe": _finite_float(info.get("forwardPE")),
+                "revenue_ttm": _finite_float(info.get("totalRevenue")),
+                "profit_margin": _finite_float(info.get("profitMargins")),
+                "gross_margin": _finite_float(info.get("grossMargins")),
+                "operating_margin": _finite_float(info.get("operatingMargins")),
+                "eps_ttm": _finite_float(info.get("trailingEps")),
+                "52w_high": _finite_float(info.get("fiftyTwoWeekHigh")),
+                "52w_low": _finite_float(info.get("fiftyTwoWeekLow")),
+                "sector": info.get("sector") or "N/A",
+                "industry": info.get("industry") or "N/A",
+                "summary": (str(info.get("longBusinessSummary") or ""))[:300],
+                "currency": info.get("currency") or "USD",
                 "error": None,
             }
         except Exception as e:
@@ -94,7 +150,8 @@ def quote_from_closes(
     volumes: pd.Series | None = None,
 ) -> dict:
     """Compact quote from a close series: last price, 1-day and 1-week change."""
-    clean = closes.dropna() if closes is not None else pd.Series(dtype=float)
+    clean = pd.to_numeric(closes, errors="coerce").dropna() if closes is not None else pd.Series(dtype=float)
+    clean = clean[clean.map(lambda x: math.isfinite(float(x)) and float(x) > 0)]
     if clean.empty:
         return {
             "ticker": ticker,
@@ -110,18 +167,18 @@ def quote_from_closes(
         if len(clean) <= bars_back:
             return None
         past = float(clean.iloc[-(bars_back + 1)])
-        if past == 0:
+        if past == 0 or not math.isfinite(past):
             return None
-        return round((price / past - 1) * 100, 2)
+        return _finite_float((price / past - 1) * 100, ndigits=2)
 
     volume = None
     if volumes is not None:
-        vols = volumes.dropna()
-        if not vols.empty and not pd.isna(vols.iloc[-1]):
-            volume = int(vols.iloc[-1])
+        vols = pd.to_numeric(volumes, errors="coerce").dropna()
+        if not vols.empty:
+            volume = _finite_int(vols.iloc[-1])
     return {
         "ticker": ticker,
-        "price": round(price, 2),
+        "price": _finite_float(price, ndigits=2),
         "change_1d_pct": _chg(1),
         "change_1w_pct": _chg(5),
         "volume": volume,
@@ -191,9 +248,11 @@ def get_sector_prices(tickers: list[str]) -> list[dict]:
 
     results: dict[str, dict] = {}
 
-    with ThreadPoolExecutor(max_workers=min(len(tickers), 6)) as pool:
+    pool = ThreadPoolExecutor(max_workers=min(len(tickers), 6), thread_name_prefix="yf_prices")
+    try:
         future_to_ticker = {
-            pool.submit(get_stock_snapshot, t): t for t in tickers
+            pool.submit(contextvars.copy_context().run, get_stock_snapshot, t): t
+            for t in tickers
         }
         for future in as_completed(future_to_ticker):
             ticker = future_to_ticker[future]
@@ -202,9 +261,11 @@ def get_sector_prices(tickers: list[str]) -> list[dict]:
             except Exception as e:
                 logger.error("%s fetch failed: %s", ticker, e)
                 results[ticker] = {"ticker": ticker, "error": str(e)}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     # Preserve original ticker order
-    return [results[t] for t in tickers]
+    return [results.get(t, {"ticker": t, "error": "Fetch did not complete"}) for t in tickers]
 
 
 def get_price_history(ticker: str, period: str = "6mo") -> pd.DataFrame:
@@ -218,6 +279,9 @@ def get_price_history(ticker: str, period: str = "6mo") -> pd.DataFrame:
     Returns:
         DataFrame with Date, Open, High, Low, Close, Volume columns
     """
+    pit = get_pit_as_of_date().strip()
+    if pit:
+        return get_price_history_as_of(ticker, pit, lookback_days=400)
     try:
         stock = yf.Ticker(ticker)
         hist = stock.history(period=period)
@@ -237,7 +301,11 @@ def get_price_history_as_of(ticker: str, as_of_date: str, lookback_days: int = 4
     try:
         end = pd.Timestamp(as_of_date) + pd.Timedelta(days=1)
         start = pd.Timestamp(as_of_date) - pd.Timedelta(days=lookback_days)
-        hist = yf.Ticker(ticker).history(start=start.date().isoformat(), end=end.date().isoformat())
+        hist = yf.Ticker(ticker).history(
+            start=start.date().isoformat(),
+            end=end.date().isoformat(),
+            auto_adjust=True,
+        )
         if not hist.empty:
             hist = hist[hist.index.date <= pd.Timestamp(as_of_date).date()]
         return hist
@@ -246,12 +314,20 @@ def get_price_history_as_of(ticker: str, as_of_date: str, lookback_days: int = 4
         return pd.DataFrame()
 
 
+def _pct_change_series(closes: pd.Series, days: int) -> float | None:
+    """Calculate finite % price change over N trading days from a cleaned close series."""
+    if len(closes) < days + 1:
+        return None
+    current = _finite_float(closes.iloc[-1])
+    past = _finite_float(closes.iloc[-min(days + 1, len(closes))])
+    if current is None or past is None or past == 0:
+        return None
+    return _finite_float(((current - past) / past) * 100)
+
+
 def _pct_change(hist: pd.DataFrame, days: int) -> float | None:
     """Calculate % price change over N trading days."""
-    if len(hist) < days + 1:
+    if hist is None or hist.empty or "Close" not in hist.columns:
         return None
-    current = hist["Close"].iloc[-1]
-    past = hist["Close"].iloc[-min(days + 1, len(hist))]
-    if past == 0:
-        return None
-    return ((current - past) / past) * 100
+    clean = pd.to_numeric(hist["Close"], errors="coerce").dropna()
+    return _pct_change_series(clean, days)

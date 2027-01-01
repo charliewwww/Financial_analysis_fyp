@@ -84,12 +84,36 @@ const IDLE_STATUS: OvernightStatus = {
 
 const OvernightContext = createContext<OvernightContextValue | null>(null);
 
-function isTerminal(status: string): boolean {
-  return status === "completed" || status === "failed";
+/**
+ * Normalizes raw overnight tickers: trims whitespace, uppercases, drops blank
+ * entries, and deduplicates while preserving first-seen order.
+ */
+export function normalizeOvernightTickers(raw: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const ticker = item.trim().toUpperCase();
+    if (!ticker || seen.has(ticker)) continue;
+    seen.add(ticker);
+    normalized.push(ticker);
+  }
+  return normalized;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Returns true when a pipeline run status is terminal ("completed" or "failed",
+ * case-insensitive and trimmed).
+ */
+export function isTerminalRunStatus(status: string): boolean {
+  const normalized = status.trim().toLowerCase();
+  return normalized === "completed" || normalized === "failed";
+}
+
+function normalizeCycleDelayMs(delayMs: unknown): number {
+  return typeof delayMs === "number" && Number.isFinite(delayMs) && delayMs >= 0
+    ? delayMs
+    : DEFAULT_CYCLE_DELAY_MS;
 }
 
 export function OvernightProvider({ children }: { children: React.ReactNode }) {
@@ -98,10 +122,44 @@ export function OvernightProvider({ children }: { children: React.ReactNode }) {
 
   // Refs let the long-lived async loop read the latest control flags without
   // being recreated (which would restart the loop) on every render.
+  const mountedRef = useRef(true);
   const stopRef = useRef(false);
   const loopActiveRef = useRef(false);
+  const hasResumedRef = useRef(false);
   const completedRef = useRef(0);
   const failedRef = useRef(0);
+  const sleepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sleepResolveRef = useRef<(() => void) | null>(null);
+
+  const cancelPendingSleep = useCallback(() => {
+    if (sleepTimerRef.current !== null) {
+      clearTimeout(sleepTimerRef.current);
+      sleepTimerRef.current = null;
+    }
+    if (sleepResolveRef.current) {
+      const resolve = sleepResolveRef.current;
+      sleepResolveRef.current = null;
+      resolve();
+    }
+  }, []);
+
+  const interruptibleSleep = useCallback(
+    (ms: number): Promise<void> => {
+      if (stopRef.current || !mountedRef.current || ms <= 0) {
+        return Promise.resolve();
+      }
+      cancelPendingSleep();
+      return new Promise((resolve) => {
+        sleepResolveRef.current = resolve;
+        sleepTimerRef.current = setTimeout(() => {
+          sleepTimerRef.current = null;
+          sleepResolveRef.current = null;
+          resolve();
+        }, ms);
+      });
+    },
+    [cancelPendingSleep]
+  );
 
   const persist = useCallback((next: OvernightStatus, config: OvernightConfig | null) => {
     try {
@@ -119,32 +177,40 @@ export function OvernightProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   /** Poll the given run ids until all are terminal, stopped, or timed out. */
-  const waitForRuns = useCallback(async (runIds: string[]) => {
-    if (!runIds.length) return;
-    const deadline = Date.now() + PER_TICKER_TIMEOUT_MS;
-    const pending = new Set(runIds);
-    while (pending.size && !stopRef.current && Date.now() < deadline) {
-      await sleep(POLL_INTERVAL_MS);
-      if (stopRef.current) return;
-      for (const runId of [...pending]) {
-        try {
-          const run = await fetchRun(runId);
-          if (isTerminal(run.status)) {
-            pending.delete(runId);
-            if (run.status === "completed") completedRef.current += 1;
-            else failedRef.current += 1;
-            setStatus((prev) => ({
-              ...prev,
-              completedRuns: completedRef.current,
-              failedRuns: failedRef.current,
-            }));
+  const waitForRuns = useCallback(
+    async (runIds: string[]) => {
+      if (!runIds.length) return;
+      const deadline = Date.now() + PER_TICKER_TIMEOUT_MS;
+      const pending = new Set(runIds);
+      while (pending.size && !stopRef.current && mountedRef.current && Date.now() < deadline) {
+        await interruptibleSleep(POLL_INTERVAL_MS);
+        if (stopRef.current || !mountedRef.current) return;
+        for (const runId of [...pending]) {
+          if (stopRef.current || !mountedRef.current) return;
+          try {
+            const run = await fetchRun(runId);
+            if (stopRef.current || !mountedRef.current) return;
+            if (isTerminalRunStatus(run.status)) {
+              pending.delete(runId);
+              if (run.status.trim().toLowerCase() === "completed") {
+                completedRef.current += 1;
+              } else {
+                failedRef.current += 1;
+              }
+              setStatus((prev) => ({
+                ...prev,
+                completedRuns: completedRef.current,
+                failedRuns: failedRef.current,
+              }));
+            }
+          } catch {
+            // Transient fetch error — keep polling until the deadline.
           }
-        } catch {
-          // Transient fetch error — keep polling until the deadline.
         }
       }
-    }
-  }, []);
+    },
+    [interruptibleSleep]
+  );
 
   const runLoop = useCallback(
     async (config: OvernightConfig) => {
@@ -154,10 +220,10 @@ export function OvernightProvider({ children }: { children: React.ReactNode }) {
 
       let cycle = 0;
       try {
-        while (!stopRef.current) {
+        while (!stopRef.current && mountedRef.current) {
           cycle += 1;
           for (let i = 0; i < config.tickers.length; i += 1) {
-            if (stopRef.current) break;
+            if (stopRef.current || !mountedRef.current) break;
             const ticker = config.tickers[i];
             setStatus((prev) => ({
               ...prev,
@@ -171,11 +237,14 @@ export function OvernightProvider({ children }: { children: React.ReactNode }) {
                 agent_ids: config.agentIds?.length ? config.agentIds : undefined,
                 model: config.model || undefined,
               });
-              queryClient.invalidateQueries({ queryKey: ["runs"] });
+              if (stopRef.current || !mountedRef.current) break;
+              void queryClient.invalidateQueries({ queryKey: ["runs"] });
               await waitForRuns(resp.runs.map((run) => run.run_id));
-              queryClient.invalidateQueries({ queryKey: ["runs"] });
-              queryClient.invalidateQueries({ queryKey: ["signals"] });
+              if (stopRef.current || !mountedRef.current) break;
+              void queryClient.invalidateQueries({ queryKey: ["runs"] });
+              void queryClient.invalidateQueries({ queryKey: ["signals"] });
             } catch (err) {
+              if (stopRef.current || !mountedRef.current) break;
               setStatus((prev) => ({
                 ...prev,
                 lastError:
@@ -184,30 +253,30 @@ export function OvernightProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          if (config.mode === "once" || stopRef.current) break;
+          if (config.mode === "once" || stopRef.current || !mountedRef.current) break;
 
-          // Brief pause between cycles, interruptible by Stop.
+          // Brief pause between cycles, interruptible by Stop or unmount.
           const wakeAt = Date.now() + config.cycleDelayMs;
-          while (Date.now() < wakeAt && !stopRef.current) {
-            await sleep(Math.min(1000, wakeAt - Date.now()));
+          while (Date.now() < wakeAt && !stopRef.current && mountedRef.current) {
+            await interruptibleSleep(Math.min(1000, wakeAt - Date.now()));
           }
         }
       } finally {
         loopActiveRef.current = false;
-        setStatus((prev) => {
-          const next = { ...prev, running: false, currentTicker: null };
-          persist(next, null);
-          return next;
-        });
+        if (mountedRef.current) {
+          persist(IDLE_STATUS, null);
+          setStatus((prev) => ({ ...prev, running: false, currentTicker: null }));
+        }
       }
     },
-    [persist, queryClient, waitForRuns]
+    [interruptibleSleep, persist, queryClient, waitForRuns]
   );
 
   const start = useCallback(
     (config: OvernightConfig) => {
-      const tickers = config.tickers.map((t) => t.trim().toUpperCase()).filter(Boolean);
+      const tickers = normalizeOvernightTickers(config.tickers);
       if (!tickers.length || loopActiveRef.current) return;
+      const cycleDelayMs = normalizeCycleDelayMs(config.cycleDelayMs);
       completedRef.current = 0;
       failedRef.current = 0;
       const startedAt = Date.now();
@@ -225,7 +294,11 @@ export function OvernightProvider({ children }: { children: React.ReactNode }) {
         lastError: null,
       };
       setStatus(next);
-      const normalized = { ...config, tickers };
+      const normalized: OvernightConfig = {
+        ...config,
+        tickers,
+        cycleDelayMs,
+      };
       persist(next, normalized);
       void runLoop(normalized);
     },
@@ -234,35 +307,86 @@ export function OvernightProvider({ children }: { children: React.ReactNode }) {
 
   const stop = useCallback(() => {
     stopRef.current = true;
-    setStatus((prev) => {
-      const next = { ...prev, running: false, currentTicker: null };
-      persist(next, null);
-      return next;
-    });
-  }, [persist]);
+    cancelPendingSleep();
+    persist(IDLE_STATUS, null);
+    setStatus((prev) => ({ ...prev, running: false, currentTicker: null }));
+  }, [cancelPendingSleep, persist]);
 
-  // Resume an in-flight overnight session after a reload.
+  // Clean unmount cancellation: halt any active polling loop immediately
+  // without calling setState on an unmounted component.
   useEffect(() => {
+    mountedRef.current = true;
+    stopRef.current = false;
+    return () => {
+      mountedRef.current = false;
+      stopRef.current = true;
+      cancelPendingSleep();
+    };
+  }, [cancelPendingSleep]);
+
+  // Resume an in-flight overnight session after a reload without calling
+  // setState synchronously inside the effect body.
+  useEffect(() => {
+    if (hasResumedRef.current) return;
+    let cancelled = false;
+    let raw: string | null = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as {
-        config?: OvernightConfig;
-        startedAt?: number;
-      };
-      const config = parsed.config;
-      if (!config || !Array.isArray(config.tickers) || !config.tickers.length) {
+      raw = localStorage.getItem(STORAGE_KEY);
+    } catch {
+      return;
+    }
+    if (!raw) return;
+
+    let parsed: { config?: Partial<OvernightConfig>; startedAt?: unknown } | null = null;
+    try {
+      parsed = JSON.parse(raw) as {
+        config?: Partial<OvernightConfig>;
+        startedAt?: unknown;
+      } | null;
+    } catch {
+      try {
         localStorage.removeItem(STORAGE_KEY);
-        return;
+      } catch {
+        /* ignore storage removal failures */
       }
+      return;
+    }
+
+    const config = parsed?.config;
+    const tickers = Array.isArray(config?.tickers)
+      ? normalizeOvernightTickers(config.tickers)
+      : [];
+    if (!config || !tickers.length) {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        /* ignore storage removal failures */
+      }
+      return;
+    }
+
+    const mode: OvernightMode = config.mode === "loop" ? "loop" : "once";
+    const normalizedConfig: OvernightConfig = {
+      ...config,
+      mode,
+      tickers,
+      cycleDelayMs: normalizeCycleDelayMs(config.cycleDelayMs),
+    };
+    const startedAt =
+      typeof parsed?.startedAt === "number" && Number.isFinite(parsed.startedAt)
+        ? parsed.startedAt
+        : Date.now();
+
+    queueMicrotask(() => {
+      if (cancelled || !mountedRef.current || loopActiveRef.current) return;
+      hasResumedRef.current = true;
       completedRef.current = 0;
       failedRef.current = 0;
-      const startedAt = parsed.startedAt ?? Date.now();
-      setStatus({
+      const resumedStatus: OvernightStatus = {
         running: true,
-        mode: config.mode,
-        label: config.label ?? null,
-        tickers: config.tickers,
+        mode: normalizedConfig.mode,
+        label: normalizedConfig.label ?? null,
+        tickers: normalizedConfig.tickers,
         currentTicker: null,
         currentIndex: 0,
         cycle: 0,
@@ -270,14 +394,16 @@ export function OvernightProvider({ children }: { children: React.ReactNode }) {
         failedRuns: 0,
         startedAt,
         lastError: null,
-      });
-      void runLoop(config);
-    } catch {
-      /* ignore malformed storage */
-    }
-    // Run once on mount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+      };
+      setStatus(resumedStatus);
+      persist(resumedStatus, normalizedConfig);
+      void runLoop(normalizedConfig);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [persist, runLoop]);
 
   const value = useMemo<OvernightContextValue>(
     () => ({ status, start, stop }),

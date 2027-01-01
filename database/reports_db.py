@@ -13,12 +13,87 @@ then check if it was right. Over time, this builds a track record.
 
 import sqlite3
 import json
+import logging
+import math
+import random
 import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from typing import Any
 from config.settings import DATABASE_PATH
+
+logger = logging.getLogger(__name__)
 
 _db_initialized = False
 _db_init_lock = threading.Lock()
+_db_write_lock = threading.RLock()
+
+_SQLITE_BUSY_TIMEOUT_MS = 30000
+_SQLITE_CONNECT_TIMEOUT_S = 30.0
+_SQLITE_LOCK_RETRIES = 6
+
+
+def _is_sqlite_locked(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(
+        marker in msg
+        for marker in (
+            "database is locked",
+            "database table is locked",
+            "database schema is locked",
+            "sqlite_busy",
+        )
+    )
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    """Recursively replace NaN/Inf floats with None so stored JSON is RFC 8259 compliant."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return 0.0 if value == 0.0 else value
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(item) for item in value]
+    if hasattr(value, "to_dict"):
+        return _sanitize_json_value(value.to_dict())
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def _safe_json_dumps(value: Any) -> str:
+    return json.dumps(_sanitize_json_value(value), allow_nan=False)
+
+
+def _finite_float_or_none(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return num if math.isfinite(num) else None
+    try:
+        num = float(value)
+        return num if math.isfinite(num) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _configure_conn(conn: sqlite3.Connection) -> None:
+    """Apply WAL & busy_timeout PRAGMAs so concurrent workers share reports.db cleanly."""
+    conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
+    if str(DATABASE_PATH or "") != ":memory:":
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA temp_store=MEMORY")
+        except sqlite3.OperationalError:
+            # Best-effort: fallback if another writer holds the initial WAL upgrade lock
+            pass
 
 
 def _get_conn() -> sqlite3.Connection:
@@ -31,15 +106,57 @@ def _get_conn() -> sqlite3.Connection:
     The connection auto-commits on success and rolls back on exception.
     """
     global _db_initialized
-    conn = sqlite3.connect(DATABASE_PATH)
+    conn = sqlite3.connect(DATABASE_PATH, timeout=_SQLITE_CONNECT_TIMEOUT_S)
     conn.row_factory = sqlite3.Row  # Access columns by name
+    _configure_conn(conn)
 
     if not _db_initialized:
         with _db_init_lock:
             if not _db_initialized:  # double-check after acquiring lock
-                _init_tables(conn)
-                _db_initialized = True
+                with _db_write_lock:
+                    _init_tables(conn)
+                    _db_initialized = True
     return conn
+
+
+@contextmanager
+def _managed_conn(*, write: bool = False):
+    """Open, commit/rollback, and ALWAYS close a SQLite connection cleanly."""
+    if write:
+        with _db_write_lock:
+            conn = _get_conn()
+            try:
+                with conn:
+                    yield conn
+            finally:
+                conn.close()
+    else:
+        conn = _get_conn()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+
+def _run_write_with_retry(fn):
+    """Serialize & retry a reports.db write against transient SQLite lock errors."""
+    for attempt in range(_SQLITE_LOCK_RETRIES + 1):
+        try:
+            with _managed_conn(write=True) as conn:
+                return fn(conn)
+        except sqlite3.OperationalError as exc:
+            if attempt >= _SQLITE_LOCK_RETRIES or not _is_sqlite_locked(exc):
+                raise
+            delay = min(1.5, 0.05 * (2 ** attempt)) * (0.75 + 0.5 * random.random())
+            logger.warning(
+                "reports.db locked (attempt %d/%d) — retrying in %.3fs: %s",
+                attempt + 1,
+                _SQLITE_LOCK_RETRIES + 1,
+                delay,
+                exc,
+            )
+            time.sleep(delay)
 
 
 def _init_tables(conn: sqlite3.Connection):
@@ -138,9 +255,9 @@ def save_report(
     Returns the report ID.
     """
     now = datetime.now(timezone.utc).isoformat()
+    safe_conf = _finite_float_or_none(confidence_score)
 
-    with _get_conn() as conn:
-        # Save the report with all raw data
+    def _op(conn: sqlite3.Connection) -> int:
         cursor = conn.execute(
             """INSERT INTO reports (sector_id, sector_name, created_at, analysis, 
                validation, confidence_score, prices_snapshot, technicals_snapshot,
@@ -152,28 +269,32 @@ def save_report(
                 now,
                 analysis,
                 validation,
-                confidence_score,
-                json.dumps(prices),
-                json.dumps(technicals) if technicals else None,
-                json.dumps(news_articles) if news_articles else None,
-                json.dumps(filings) if filings else None,
-                json.dumps(timing) if timing else None,
+                safe_conf,
+                _safe_json_dumps(prices),
+                _safe_json_dumps(technicals) if technicals else None,
+                _safe_json_dumps(news_articles) if news_articles else None,
+                _safe_json_dumps(filings) if filings else None,
+                _safe_json_dumps(timing) if timing else None,
                 news_count,
             ),
         )
         report_id = cursor.lastrowid
 
         # Record price predictions (for 1-week-later comparison)
-        for p in prices:
-            if p.get("error") or not p.get("price"):
+        for p in prices or []:
+            if not isinstance(p, dict) or p.get("error"):
+                continue
+            p_val = _finite_float_or_none(p.get("price"))
+            if p_val is None or p_val <= 0 or not p.get("ticker"):
                 continue
             conn.execute(
                 """INSERT INTO predictions (report_id, ticker, price_at_report, change_1w_at_report)
                    VALUES (?, ?, ?, ?)""",
-                (report_id, p["ticker"], p["price"], p.get("change_1w_pct")),
+                (report_id, p["ticker"], p_val, _finite_float_or_none(p.get("change_1w_pct"))),
             )
+        return report_id
 
-    return report_id
+    return _run_write_with_retry(_op)
 
 
 def save_report_from_state(state) -> int:
@@ -212,7 +333,14 @@ def save_report_from_state(state) -> int:
         ],
     }
 
-    with _get_conn() as conn:
+    safe_conf = _finite_float_or_none(getattr(state, "confidence_score", None))
+    state_json = (
+        _safe_json_dumps(state.to_dict())
+        if hasattr(state, "to_dict")
+        else str(state.to_json())
+    )
+
+    def _op(conn: sqlite3.Connection) -> int:
         cursor = conn.execute(
             """INSERT INTO reports (
                 sector_id, sector_name, created_at, analysis, validation,
@@ -226,14 +354,14 @@ def save_report_from_state(state) -> int:
                 now,
                 state.analysis_text,
                 state.validation_text,
-                state.confidence_score,
-                json.dumps(state.prices),
-                json.dumps(state.technicals),
-                json.dumps(news_dicts),
-                json.dumps(state.filings),
-                json.dumps(timing),
+                safe_conf,
+                _safe_json_dumps(state.prices),
+                _safe_json_dumps(state.technicals),
+                _safe_json_dumps(news_dicts),
+                _safe_json_dumps(state.filings),
+                _safe_json_dumps(timing),
                 len(state.articles),
-                state.to_json(),   # ← Full pipeline state, the crown jewel
+                state_json,   # ← Full pipeline state, strictly RFC 8259 JSON
                 state.news_summary,
                 state.data_sufficiency,
                 state.validation_status,
@@ -241,24 +369,33 @@ def save_report_from_state(state) -> int:
         )
         report_id = cursor.lastrowid
 
-        # Build lookup for AI predictions
-        ai_pred_map = {p["ticker"]: p for p in (state.ai_predictions if hasattr(state, 'ai_predictions') else [])}
+        # Build lookup for AI predictions safely
+        raw_ai_preds = getattr(state, "ai_predictions", None) or []
+        ai_pred_map = {
+            p["ticker"]: p
+            for p in raw_ai_preds
+            if isinstance(p, dict) and p.get("ticker")
+        }
 
         # Record price predictions with AI directional predictions
-        for p in state.prices:
-            if p.get("error") or not p.get("price"):
+        for p in state.prices or []:
+            if not isinstance(p, dict) or p.get("error"):
+                continue
+            p_val = _finite_float_or_none(p.get("price"))
+            if p_val is None or p_val <= 0 or not p.get("ticker"):
                 continue
             ai = ai_pred_map.get(p["ticker"], {})
             conn.execute(
                 """INSERT INTO predictions (report_id, ticker, price_at_report, change_1w_at_report,
                    ai_direction, ai_predicted_change, ai_reasoning, ai_risk)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (report_id, p["ticker"], p["price"], p.get("change_1w_pct"),
+                (report_id, p["ticker"], p_val, _finite_float_or_none(p.get("change_1w_pct")),
                  ai.get("direction"), ai.get("predicted_change"),
                  ai.get("reasoning"), ai.get("key_risk")),
             )
+        return report_id
 
-    return report_id
+    return _run_write_with_retry(_op)
 
 
 # Lightweight columns for list / dashboard views (excludes large JSON blobs)
@@ -273,7 +410,7 @@ def get_reports_list(sector_id: str | None = None, limit: int = 20) -> list[dict
     Fast lightweight query for list/dashboard views.
     Excludes heavy columns (pipeline_state, analysis, *_snapshot).
     """
-    with _get_conn() as conn:
+    with _managed_conn() as conn:
         if sector_id:
             rows = conn.execute(
                 f"SELECT {_LIST_COLS} FROM reports WHERE sector_id = ? ORDER BY created_at DESC LIMIT ?",
@@ -292,7 +429,7 @@ def get_reports(sector_id: str | None = None, limit: int = 20) -> list[dict]:
     Get recent reports, optionally filtered by sector.
     Returns newest first.
     """
-    with _get_conn() as conn:
+    with _managed_conn() as conn:
         if sector_id:
             rows = conn.execute(
                 "SELECT * FROM reports WHERE sector_id = ? ORDER BY created_at DESC LIMIT ?",
@@ -308,14 +445,14 @@ def get_reports(sector_id: str | None = None, limit: int = 20) -> list[dict]:
 
 def get_report_by_id(report_id: int) -> dict | None:
     """Get a single report by ID."""
-    with _get_conn() as conn:
+    with _managed_conn() as conn:
         row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
     return dict(row) if row else None
 
 
 def get_predictions_for_report(report_id: int) -> list[dict]:
     """Get all price predictions associated with a report."""
-    with _get_conn() as conn:
+    with _managed_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM predictions WHERE report_id = ? ORDER BY ticker",
             (report_id,),
@@ -325,7 +462,7 @@ def get_predictions_for_report(report_id: int) -> list[dict]:
 
 def get_unchecked_predictions() -> list[dict]:
     """Get predictions that haven't been verified against actual prices yet."""
-    with _get_conn() as conn:
+    with _managed_conn() as conn:
         rows = conn.execute(
             """SELECT p.*, r.created_at as report_date, r.sector_name
                FROM predictions p 
@@ -341,7 +478,7 @@ def update_prediction_actual(prediction_id: int, actual_price: float):
     Update a prediction with the actual price 1 week later.
     Calculates whether the AI directional prediction was correct.
     """
-    with _get_conn() as conn:
+    def _op(conn: sqlite3.Connection) -> None:
         pred = conn.execute("SELECT * FROM predictions WHERE id = ?", (prediction_id,)).fetchone()
         if not pred:
             return
@@ -377,13 +514,15 @@ def update_prediction_actual(prediction_id: int, actual_price: float):
              prediction_correct, prediction_id),
         )
 
+    _run_write_with_retry(_op)
+
 
 def get_prediction_accuracy() -> dict:
     """
     Calculate overall prediction tracking stats.
     Returns summary of how many predictions have been checked and accuracy.
     """
-    with _get_conn() as conn:
+    with _managed_conn() as conn:
         total = conn.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
         checked = conn.execute("SELECT COUNT(*) FROM predictions WHERE price_1w_later IS NOT NULL").fetchone()[0]
         unchecked = total - checked
@@ -439,7 +578,7 @@ def purge_old_reports(max_reports: int = MAX_REPORTS) -> list[int]:
     Returns:
         List of deleted report IDs (empty if nothing was purged).
     """
-    with _get_conn() as conn:
+    def _op(conn: sqlite3.Connection) -> list[int]:
         total = conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
         if total <= max_reports:
             return []
@@ -457,22 +596,26 @@ def purge_old_reports(max_reports: int = MAX_REPORTS) -> list[int]:
                 f"DELETE FROM reports WHERE id IN ({placeholders})",
                 ids_to_delete,
             )
+        return ids_to_delete
 
-    return ids_to_delete
+    return _run_write_with_retry(_op)
 
 
 def delete_report(report_id: int) -> bool:
     """Delete a single report by ID. Returns True if a row was deleted."""
-    with _get_conn() as conn:
+    def _op(conn: sqlite3.Connection) -> bool:
         cur = conn.execute("DELETE FROM reports WHERE id = ?", (report_id,))
         return cur.rowcount > 0
+
+    return _run_write_with_retry(_op)
 
 
 def delete_reports(report_ids: list[int]) -> int:
     """Delete multiple reports by ID. Returns the number of rows deleted."""
     if not report_ids:
         return 0
-    with _get_conn() as conn:
+
+    def _op(conn: sqlite3.Connection) -> int:
         placeholders = ",".join("?" for _ in report_ids)
         cur = conn.execute(
             f"DELETE FROM reports WHERE id IN ({placeholders})",
@@ -480,10 +623,12 @@ def delete_reports(report_ids: list[int]) -> int:
         )
         return cur.rowcount
 
+    return _run_write_with_retry(_op)
+
 
 def get_report_count() -> int:
     """Return total number of reports stored."""
-    with _get_conn() as conn:
+    with _managed_conn() as conn:
         return conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
 
 
@@ -494,7 +639,7 @@ def get_prediction_accuracy_over_time() -> list[dict]:
     Returns a list of dicts ordered by report date:
         [{report_id, sector_name, created_at, total, correct, wrong, pending, accuracy_pct}, ...]
     """
-    with _get_conn() as conn:
+    with _managed_conn() as conn:
         rows = conn.execute(
             """SELECT
                  r.id AS report_id,

@@ -25,6 +25,20 @@ class WatchlistItemSchema(BaseModel):
 class WatchlistAddRequest(BaseModel):
     """Add a ticker to the user's favourites."""
 
-    ticker: str = Field(min_length=1, max_length=20)
+    ticker: str = Field(max_length=128)
     notes: str | None = Field(default=None, max_length=500)
     sector_id: str | None = Field(default=None, max_length=64)
+
+
+class WatchlistBulkAddRequest(BaseModel):
+    """Add up to 50 tickers to the user's favourites in one idempotent call."""
+
+    tickers: list[str] = Field(default_factory=list)
+    sector_id: str | None = Field(default=None, max_length=64)
+
+
+class WatchlistBulkAddResponse(BaseModel):
+    """Result payload for POST /api/v1/watchlist/bulk."""
+
+    items: list[WatchlistItemSchema]
+    added_count: int

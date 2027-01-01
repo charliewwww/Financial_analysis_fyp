@@ -3,8 +3,8 @@ import type { HubSubNavItem } from "@/components/HubSubNav";
 export const DESK_SUB_NAV: HubSubNavItem[] = [
   {
     href: "/tickers",
-    label: "Decision Desk",
-    description: "Run and inspect multi-analyst ticker boards & House Verdicts",
+    label: "Single Stock",
+    description: "4-analyst consensus read & full research dossier for any stock",
   },
   {
     href: "/list",
@@ -21,39 +21,34 @@ export const DESK_SUB_NAV: HubSubNavItem[] = [
 export const RESEARCH_SUB_NAV: HubSubNavItem[] = [
   {
     href: "/signals",
-    label: "Signals",
-    description: "Filterable analyst signal cards with verified provenance",
+    label: "Signal History",
+    description: "Past analyst signal cards with source-verified provenance",
   },
   {
     href: "/reports",
-    label: "Reports Archive",
-    description: "Archived full pipeline memos and validation audits",
-  },
-  {
-    href: "/supply-chain",
-    label: "Supply Chain Map",
-    description: "Upstream-to-downstream ecosystem relationships and ripples",
+    label: "Sector Reports",
+    description: "Archived multi-stock sector memos and validation audits",
   },
 ];
 
 export const PERFORMANCE_SUB_NAV: HubSubNavItem[] = [
   {
     href: "/performance",
-    label: "Performance",
-    description: "Directional hit rates, coverage, Wilson CI, baselines & equity curve",
+    label: "Overview",
+    description: "Verified 5-day hit rates, benchmark alpha, and 32-cell eval proof",
   },
   {
     href: "/accuracy",
-    label: "Track Record",
-    description: "Per-signal verification ledger, house calls & validation ablation",
+    label: "Audit Ledger",
+    description: "Per-signal verification ledger, house calls, and validation ablation",
   },
 ];
 
 export const SYSTEM_SUB_NAV: HubSubNavItem[] = [
   {
     href: "/observability",
-    label: "Telemetry & RAG",
-    description: "Pipeline stage latency, retrieval quality & CSV exports",
+    label: "Telemetry",
+    description: "Pipeline stage latency, Hybrid RAG retrieval health, and CSV exports",
   },
   {
     href: "/spend",
@@ -63,6 +58,6 @@ export const SYSTEM_SUB_NAV: HubSubNavItem[] = [
   {
     href: "/settings",
     label: "Model Settings",
-    description: "Browser-local LLM provider keys, base URL & default model",
+    description: "BYO Gemini, OpenRouter, or Ollama keys and default model",
   },
 ];

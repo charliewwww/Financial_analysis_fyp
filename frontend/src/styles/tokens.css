@@ -3,28 +3,29 @@
    the same visual hierarchy as the original Streamlit app. */
 
 :root {
+  color-scheme: light;
   --al-gold: #b8860b;
   --al-gold-light: #d4af37;
   --al-gold-container: #fef3c7;
   --al-gold-on: #ffffff;
 
   --al-surface: #f8fafc;
-  --al-surface-card: rgba(255, 255, 255, 0.82);
+  --al-surface-card: #ffffff;
   --al-surface-elevated: #ffffff;
   --al-on-surface: #0f172a;
   --al-on-surface-muted: #64748b;
   --al-outline: #e2e8f0;
   --al-hover: rgba(0, 0, 0, 0.03);
 
-  --al-green-bg: #dcfce7;
-  --al-green-fg: #166534;
-  --al-green-bold: #16a34a;
-  --al-amber-bg: #fef3c7;
-  --al-amber-fg: #78350f;
-  --al-amber-bold: #d97706;
-  --al-red-bg: #fee2e2;
-  --al-red-fg: #991b1b;
-  --al-red-bold: #dc2626;
+  --al-green-bg: #eef7f1;
+  --al-green-fg: #1f5c3a;
+  --al-green-bold: #1e874b;
+  --al-amber-bg: #fbf5e6;
+  --al-amber-fg: #7c5210;
+  --al-amber-bold: #b87a14;
+  --al-red-bg: #fdf0f0;
+  --al-red-fg: #8c2727;
+  --al-red-bold: #c53636;
   --al-gray-bg: #f1f5f9;
   --al-gray-fg: #64748b;
 
@@ -32,8 +33,8 @@
   --al-sector-space: #9575cd;
   --al-sector-optical: #b8860b;
 
-  --al-bullish: #16a34a;
-  --al-bearish: #dc2626;
+  --al-bullish: #1e874b;
+  --al-bearish: #c53636;
   --al-neutral: #64748b;
 
   --al-shadow-premium: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px -8px rgba(15, 23, 42, 0.07);
@@ -49,33 +50,34 @@
 }
 
 .dark {
+  color-scheme: dark;
   --al-gold: #d4af37;
   --al-gold-light: #e8c84a;
   --al-gold-container: #3d2e06;
   --al-gold-on: #1a1305;
 
   --al-surface: #0f172a;
-  --al-surface-card: rgba(30, 41, 59, 0.78);
+  --al-surface-card: #161e2e;
   --al-surface-elevated: #1e293b;
   --al-on-surface: #e2e8f0;
   --al-on-surface-muted: #94a3b8;
   --al-outline: #334155;
   --al-hover: rgba(255, 255, 255, 0.05);
 
-  --al-green-bg: rgba(34, 197, 94, 0.15);
-  --al-green-fg: #86efac;
-  --al-green-bold: #22c55e;
-  --al-amber-bg: rgba(217, 119, 6, 0.18);
-  --al-amber-fg: #fcd34d;
-  --al-amber-bold: #f59e0b;
-  --al-red-bg: rgba(239, 68, 68, 0.15);
-  --al-red-fg: #fca5a5;
-  --al-red-bold: #ef4444;
-  --al-gray-bg: rgba(148, 163, 184, 0.12);
+  --al-green-bg: #0d241b;
+  --al-green-fg: #86d8a6;
+  --al-green-bold: #2ea862;
+  --al-amber-bg: #241d0c;
+  --al-amber-fg: #e8c26b;
+  --al-amber-bold: #d49428;
+  --al-red-bg: #2a1219;
+  --al-red-fg: #eba0a0;
+  --al-red-bold: #d94c4c;
+  --al-gray-bg: #1e293b;
   --al-gray-fg: #94a3b8;
 
-  --al-bullish: #22c55e;
-  --al-bearish: #ef4444;
+  --al-bullish: #2ea862;
+  --al-bearish: #d94c4c;
   --al-neutral: #94a3b8;
 
   --al-shadow-premium: 0 1px 2px rgba(0, 0, 0, 0.25), 0 12px 32px -10px rgba(0, 0, 0, 0.42);
@@ -89,8 +91,6 @@
 @layer components {
   .al-glass {
     background: var(--al-surface-card);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
     border: 1px solid var(--al-outline);
     border-radius: var(--al-radius-card);
     box-shadow: var(--al-shadow-premium);
@@ -108,9 +108,13 @@
   }
 
   .al-card-interactive:hover {
-    border-color: color-mix(in srgb, var(--al-gold) 45%, var(--al-outline));
+    border-color: #d4b254;
     box-shadow: var(--al-shadow-hover);
     transform: translateY(-2px);
+  }
+
+  .dark .al-card-interactive:hover {
+    border-color: #9b7e24;
   }
 
   .al-card-interactive:active {
@@ -126,7 +130,11 @@
 
   .al-row-interactive:hover {
     background: var(--al-hover);
-    border-color: color-mix(in srgb, var(--al-gold) 40%, var(--al-outline));
+    border-color: #d4b254;
+  }
+
+  .dark .al-row-interactive:hover {
+    border-color: #9b7e24;
   }
 
   .al-chip-btn {
@@ -142,13 +150,19 @@
     font-weight: 600;
     cursor: pointer;
     user-select: none;
-    transition: all 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .al-chip-btn:hover {
-    border-color: color-mix(in srgb, var(--al-gold) 50%, var(--al-outline));
+    border-color: #d4b254;
     color: var(--al-on-surface);
     background: var(--al-hover);
+  }
+
+  .dark .al-chip-btn:hover {
+    border-color: #9b7e24;
   }
 
   .al-chip-btn:active {
@@ -156,10 +170,17 @@
   }
 
   .al-chip-btn[data-active="true"] {
-    background: linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%);
-    border-color: transparent;
-    color: var(--al-gold-on);
-    box-shadow: var(--al-shadow-gold);
+    background: #fef9eb;
+    border-color: var(--al-gold);
+    color: #7c5a00;
+    box-shadow: none;
+  }
+
+  .dark .al-chip-btn[data-active="true"] {
+    background: #241d0c;
+    border-color: var(--al-gold);
+    color: #f5d57a;
+    box-shadow: none;
   }
 
   .al-cite-pill {
@@ -174,17 +195,41 @@
     line-height: 1.45;
     vertical-align: baseline;
     cursor: pointer;
-    background: color-mix(in srgb, var(--al-gold) 12%, transparent);
-    color: var(--al-gold);
-    border: 1px solid color-mix(in srgb, var(--al-gold) 28%, transparent);
+    background: #fef9eb;
+    color: #7c5a00;
+    border: 1px solid #e2c97a;
     text-decoration: none;
     transition: all 140ms ease;
   }
 
   .al-cite-pill:hover {
-    background: color-mix(in srgb, var(--al-gold) 22%, transparent);
-    border-color: color-mix(in srgb, var(--al-gold) 55%, transparent);
+    background: #fcf1cf;
+    border-color: var(--al-gold);
     transform: translateY(-0.5px);
+  }
+
+  .dark .al-cite-pill {
+    background: #241d0c;
+    color: #f5d57a;
+    border-color: #7c621b;
+  }
+
+  .dark .al-cite-pill:hover {
+    background: #312710;
+    border-color: var(--al-gold);
+  }
+
+  [data-followed-by-punctuation="true"]:not(.al-cite-pill) {
+    margin-right: 0 !important;
+    padding-right: 0 !important;
+    gap: 0 !important;
+  }
+
+  .al-cite-pill[data-followed-by-punctuation="true"],
+  [data-followed-by-punctuation="true"] > .al-cite-pill {
+    margin-right: 0 !important;
+    padding-right: 3px !important;
+    gap: 0;
   }
 
   .al-gold-gradient {
@@ -222,14 +267,42 @@
     white-space: nowrap;
   }
 
-  .al-pill[data-variant="green"] { background: var(--al-green-bg); color: var(--al-green-fg); }
-  .al-pill[data-variant="amber"] { background: var(--al-amber-bg); color: var(--al-amber-fg); }
-  .al-pill[data-variant="red"] { background: var(--al-red-bg); color: var(--al-red-fg); }
-  .al-pill[data-variant="gray"] { background: var(--al-gray-bg); color: var(--al-gray-fg); }
+  .al-pill[data-variant="green"] {
+    background: var(--al-green-bg);
+    color: var(--al-green-fg);
+    border: 1px solid #86efac;
+  }
+  .dark .al-pill[data-variant="green"] {
+    border-color: #065f46;
+  }
+  .al-pill[data-variant="amber"] {
+    background: var(--al-amber-bg);
+    color: var(--al-amber-fg);
+    border: 1px solid #fcd34d;
+  }
+  .dark .al-pill[data-variant="amber"] {
+    border-color: #92400e;
+  }
+  .al-pill[data-variant="red"] {
+    background: var(--al-red-bg);
+    color: var(--al-red-fg);
+    border: 1px solid #fda4af;
+  }
+  .dark .al-pill[data-variant="red"] {
+    border-color: #9f1239;
+  }
+  .al-pill[data-variant="gray"] {
+    background: var(--al-gray-bg);
+    color: var(--al-gray-fg);
+    border: 1px solid var(--al-outline);
+  }
   .al-pill[data-variant="gold"] {
     background: var(--al-gold-container);
     color: var(--al-gold);
-    border: 1px solid color-mix(in srgb, var(--al-gold) 25%, transparent);
+    border: 1px solid #e2c97a;
+  }
+  .dark .al-pill[data-variant="gold"] {
+    border-color: var(--al-gold);
   }
 
   .al-sector-dot {
@@ -237,7 +310,7 @@
     width: 8px;
     height: 8px;
     border-radius: 9999px;
-    box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 15%, transparent);
+    box-shadow: 0 0 0 2px var(--al-outline);
   }
 
   .al-sector-dot[data-sector="ai"] { color: var(--al-sector-ai); background: var(--al-sector-ai); }
@@ -295,13 +368,14 @@
 
   .al-thesis-banner {
     border-left: 4px solid var(--al-gold);
-    background: linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--al-gold) 6%, transparent) 0%,
-      color-mix(in srgb, var(--al-gold-light) 4%, transparent) 100%
-    );
+    background: #fefcf5;
     border-radius: 0 var(--al-radius-card) var(--al-radius-card) 0;
     padding: 1.25rem 1.5rem;
+  }
+
+  .dark .al-thesis-banner {
+    border-left: 4px solid var(--al-gold);
+    background: #1b1912;
   }
 
   .al-thesis-banner-label {
@@ -376,5 +450,379 @@
     font-family: var(--font-mono, ui-monospace, monospace);
     font-weight: 700;
     letter-spacing: -0.01em;
+  }
+
+  /* Intuition Signals micro-interaction utilities */
+  .al-gauge-needle {
+    transform-box: view-box;
+    transform-origin: 90px 88px;
+    transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+
+  .al-bar-fill-smooth {
+    transition: width 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 220ms ease;
+  }
+
+  .al-signal-glow-bull {
+    background-image: radial-gradient(
+      circle at 50% 0%,
+      rgba(30, 135, 75, 0.08) 0%,
+      transparent 72%
+    );
+  }
+
+  .al-signal-glow-bear {
+    background-image: radial-gradient(
+      circle at 50% 0%,
+      rgba(197, 54, 54, 0.08) 0%,
+      transparent 72%
+    );
+  }
+
+  .al-signal-glow-gold {
+    background-image: radial-gradient(
+      circle at 50% 0%,
+      rgba(184, 134, 11, 0.09) 0%,
+      transparent 72%
+    );
+  }
+
+  /* Clean horizontal chip/pill scroll strips without intrusive native tracks */
+  .al-no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .al-no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Subtle right-edge fade hint for horizontally scrollable chip bars on narrow screens */
+  @media (max-width: 639px) {
+    .al-scroll-fade-x {
+      mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 100%);
+      -webkit-mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 100%);
+    }
+  }
+
+  /* Magnetic brushed-gold specular hover card (driven by --mx / --my pointer vars) */
+  .al-magnetic-card {
+    position: relative;
+    overflow: hidden;
+    transition: border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .al-magnetic-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+      280px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(184, 134, 11, 0.14),
+      transparent 68%
+    );
+    transition: opacity 220ms ease;
+  }
+
+  .dark .al-magnetic-card::after {
+    background: radial-gradient(
+      280px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(212, 175, 55, 0.14),
+      transparent 68%
+    );
+  }
+
+  .al-magnetic-card:hover {
+    border-color: #d4b254;
+  }
+
+  .dark .al-magnetic-card:hover {
+    border-color: #9b7e24;
+  }
+
+  .al-magnetic-card:hover::after {
+    opacity: 1;
+  }
+
+  @media (pointer: coarse) {
+    .al-magnetic-card::after {
+      display: none;
+    }
+  }
+
+  /* Subtle one-shot warm-gold hairline sweep for completion milestones */
+  .al-celebrate-shimmer {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .al-celebrate-shimmer::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background: linear-gradient(
+      110deg,
+      transparent 30%,
+      rgba(184, 134, 11, 0.18) 48%,
+      rgba(212, 175, 55, 0.24) 52%,
+      transparent 70%
+    );
+    transform: translateX(-110%);
+    animation: al-celebrate-sweep 900ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+  }
+
+  /* Calm luxury row entrance stagger choreography for filter switching */
+  .al-stagger-in {
+    animation: al-stagger-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: calc(var(--stagger-idx, 0) * 28ms);
+  }
+}
+
+@keyframes al-stagger-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes al-celebrate-sweep {
+  0% {
+    transform: translateX(-110%);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(110%);
+    opacity: 0;
+  }
+}
+
+/* Editorial signal restraint: keep routine moving-average reference pills calm
+   neutral slate in browsers so emerald/crimson stay reserved for Resistance,
+   Invalidation stop risk, and R:R asymmetry. */
+.al-ruler-neutral-pill {
+  background-color: var(--al-surface-elevated) !important;
+  color: var(--al-on-surface-muted) !important;
+  border-color: var(--al-outline) !important;
+}
+
+/* Synchronous zero-flash theme snap: suppress all CSS transitions during the
+   single frame where .dark is toggled on <html>. */
+html.al-theme-switching,
+html.al-theme-switching *,
+html.al-theme-switching *::before,
+html.al-theme-switching *::after {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .al-gauge-needle,
+  .al-bar-fill-smooth,
+  .al-glass,
+  .al-card-interactive,
+  .al-row-interactive,
+  .al-chip-btn,
+  .al-cite-pill,
+  .al-gold-gradient,
+  .bar-fill,
+  .al-term,
+  .al-magnetic-card,
+  .al-magnetic-card::after,
+  .al-celebrate-shimmer,
+  .al-celebrate-shimmer::before {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  .al-magnetic-card::after,
+  .al-celebrate-shimmer::before {
+    display: none !important;
+    opacity: 0 !important;
+  }
+
+  .al-stagger-in {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .al-card-interactive:hover,
+  .al-card-interactive:active,
+  .al-chip-btn:active,
+  .al-cite-pill:hover,
+  .al-gold-gradient:hover,
+  .al-gold-gradient:active {
+    transform: none !important;
+  }
+}
+
+/* Print / PDF Goldman-style institutional tear-sheet styling: hides interactive
+   shell chrome, enforces crisp ink-on-white surfaces & hairline table borders,
+   and keeps KPI strips, Scenario Matrix, Order Ticket, and Tear-Sheet tables
+   intact across PDF page boundaries. */
+@media print {
+  @page {
+    size: auto;
+    margin: 12mm 14mm;
+  }
+
+  html,
+  body,
+  .dark {
+    color-scheme: light !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    --background: #ffffff !important;
+    --foreground: #0f172a !important;
+    --card: #ffffff !important;
+    --card-foreground: #0f172a !important;
+    --al-surface: #ffffff !important;
+    --al-surface-card: #ffffff !important;
+    --al-surface-elevated: #ffffff !important;
+    --al-on-surface: #0f172a !important;
+    --al-on-surface-muted: #475569 !important;
+    --al-outline: #cbd5e1 !important;
+    --al-bar-track: #e2e8f0 !important;
+    --al-gold: #8a6400 !important;
+    --al-gold-light: #a67c00 !important;
+    --al-gold-container: #fef3c7 !important;
+    --al-green-bg: #eef7f1 !important;
+    --al-green-fg: #1f5c3a !important;
+    --al-amber-bg: #fbf5e6 !important;
+    --al-amber-fg: #7c5210 !important;
+    --al-red-bg: #fdf0f0 !important;
+    --al-red-fg: #8c2727 !important;
+    --al-gray-bg: #f1f5f9 !important;
+    --al-gray-fg: #475569 !important;
+  }
+
+  body {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    font-size: 10pt;
+    line-height: 1.4;
+  }
+
+  /* Hide non-printable navigation, app header chrome, floating docks, and interactive buttons */
+  nav,
+  header,
+  footer,
+  button[aria-label="Open Evidence Chat"],
+  aside[aria-label="MarketPulse evidence chat"],
+  [data-testid="run-progress-dock"],
+  button[aria-label*="expand progress"],
+  [role="status"].fixed,
+  [data-testid="desk-quick-jump"],
+  .al-print-hide,
+  button.print\:hidden,
+  .print\:hidden,
+  .al-magnetic-card::after,
+  .al-celebrate-shimmer::before {
+    display: none !important;
+  }
+
+  main {
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .al-glass,
+  .al-thesis-banner,
+  .al-metric-chip,
+  .al-print-block {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  .al-thesis-banner {
+    border-left: 3pt solid #8a6400 !important;
+    background: #fffbeb !important;
+  }
+
+  .al-print-flow {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  .al-stagger-in {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .al-print-block,
+  .al-metric-chip,
+  #factor-angle-matrix,
+  #trade-discipline-planner,
+  article {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  /* Prevent clipping of wide institutional tables on letter/A4 PDF pages */
+  .overflow-x-auto {
+    overflow: visible !important;
+  }
+
+  table {
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: collapse !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 8.5pt !important;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr,
+  th,
+  td {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  table thead th {
+    background: #f8fafc !important;
+    color: #334155 !important;
+    border-top: 0.75pt solid #cbd5e1 !important;
+    border-bottom: 1.25pt solid #0f172a !important;
+    padding: 4.5pt 6pt !important;
+    font-weight: 700 !important;
+  }
+
+  table tbody td {
+    border-bottom: 0.5pt solid #cbd5e1 !important;
+    padding: 4.5pt 6pt !important;
+    color: #0f172a;
+    background: transparent !important;
+  }
+
+  * {
+    box-shadow: none !important;
+    text-shadow: none !important;
   }
 }

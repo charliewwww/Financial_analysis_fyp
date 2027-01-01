@@ -21,8 +21,12 @@ Usage in a route:
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
-from typing import TYPE_CHECKING
+import asyncio
+import logging
+import random
+import weakref
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from typing import TYPE_CHECKING, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
@@ -31,10 +35,28 @@ from app.core.config import settings
 if TYPE_CHECKING:
     pass
 
+logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
 # ── Module-level engine singleton ──────────────────────────────────
 # Populated by init_engine() during lifespan startup.
 # Using a sentinel rather than None so type-checkers know the type.
 _engine: AsyncEngine | None = None
+
+# Per-event-loop write locks serialize SQLite write transactions inside this
+# process so concurrent 12-worker board fanouts never collide on deferred
+# SQLite read->write lock upgrades (which bypass PRAGMA busy_timeout).
+_sqlite_write_locks: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Lock
+] = weakref.WeakKeyDictionary()
+
+_SQLITE_LOCKED_MARKERS = (
+    "database is locked",
+    "database table is locked",
+    "database schema is locked",
+    "sqlite_busy",
+    "cannot start a transaction within a transaction",
+)
 
 
 def _normalize_async_db_url(url: str) -> str:
@@ -89,9 +111,93 @@ def _enable_sqlite_wal(engine: AsyncEngine) -> None:
     @event.listens_for(engine.sync_engine, "connect")
     def _pragmas(dbapi_conn, _record) -> None:
         cursor = dbapi_conn.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA busy_timeout=30000")
-        cursor.close()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA temp_store=MEMORY")
+        finally:
+            cursor.close()
+
+
+def is_sqlite_engine(engine: AsyncEngine) -> bool:
+    """Return True when ``engine`` uses a SQLite backend."""
+    return str(getattr(engine, "url", "")).startswith("sqlite")
+
+
+def is_sqlite_locked_error(exc: BaseException | None) -> bool:
+    """Return True when ``exc`` (or its cause/orig chain) is a transient SQLite lock error."""
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc] if isinstance(exc, BaseException) else []
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        msg = f"{type(current).__name__} {current}".lower()
+        if any(marker in msg for marker in _SQLITE_LOCKED_MARKERS):
+            return True
+        orig = getattr(current, "orig", None)
+        if isinstance(orig, BaseException):
+            stack.append(orig)
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+    return False
+
+
+def _get_sqlite_write_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _sqlite_write_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _sqlite_write_locks[loop] = lock
+    return lock
+
+
+async def run_write_tx(
+    operation: Callable[[AsyncConnection], Awaitable[_T]],
+    *,
+    engine: AsyncEngine | None = None,
+    max_retries: int = 6,
+    base_delay: float = 0.05,
+) -> _T:
+    """Execute a transactional DB write with SQLite lock serialization & retry.
+
+    On SQLite, concurrent async writers in the same process serialize through a
+    per-event-loop asyncio.Lock and retry any transient ``database is locked``
+    error (e.g., from another process or an open request connection) with
+    jittered exponential backoff.  On PostgreSQL, executes directly with zero
+    extra locking overhead.
+    """
+    eng = engine if engine is not None else get_engine()
+    if not is_sqlite_engine(eng):
+        async with eng.begin() as conn:
+            return await operation(conn)
+
+    lock = _get_sqlite_write_lock()
+    attempts = max(1, int(max_retries) + 1)
+    for attempt in range(attempts):
+        try:
+            async with lock:
+                async with eng.begin() as conn:
+                    return await operation(conn)
+        except Exception as exc:
+            if attempt >= attempts - 1 or not is_sqlite_locked_error(exc):
+                raise
+            delay = min(1.5, base_delay * (2 ** attempt))
+            jittered = delay * (0.75 + 0.5 * random.random())
+            logger.warning(
+                "SQLite write locked (attempt %d/%d) — retrying in %.3fs: %s",
+                attempt + 1,
+                attempts,
+                jittered,
+                exc,
+            )
+            await asyncio.sleep(jittered)
+    raise RuntimeError("Unreachable SQLite retry loop exit")
 
 
 def get_engine() -> AsyncEngine:

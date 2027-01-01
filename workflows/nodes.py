@@ -41,7 +41,9 @@ from utils.prompts import (
     build_validation_prompt,
 )
 from config.settings import REASONING_MODEL, FAST_MODEL, MAX_PROMPT_CHARS, NEWS_MAX_AGE_DAYS
-from data_sources.shared_fetch import cached_call
+from data_sources.shared_fetch import cached_call, get_pit_as_of_date, pit_mode
+from evals import point_in_time as _pit_mod
+from evals.point_in_time import fetch_point_in_time
 from database.reports_db import save_report_from_state
 from utils.numerical_validator import validate_numbers
 from utils.output_quality import check_output_quality
@@ -50,12 +52,33 @@ from utils.anomaly_detection import detect_anomalies
 from vectordb.agentic_rag import format_agentic_evidence_for_prompt, run_agentic_rag
 from vectordb.memory_store import AgentMemoryStore, EpisodicMemory
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+import contextvars
 import logging
 import os
 import re
+import threading
+import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# Serialize ChromaDB SQLite/ONNX writes across parallel pipeline threads.
+_chroma_write_lock = threading.Lock()
+
+_USE_LESSONS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_USE_LESSONS", default=True
+)
+
+
+@contextmanager
+def lessons_override(enabled: bool):
+    """Context-scoped toggle for historical lessons / AgentMemoryStore usage."""
+    token = _USE_LESSONS.set(bool(enabled))
+    try:
+        yield bool(enabled)
+    finally:
+        _USE_LESSONS.reset(token)
 
 
 # ── Langfuse trace helper ────────────────────────────────────────
@@ -235,15 +258,29 @@ def _get_memory_store() -> AgentMemoryStore | None:
 def _query_rag_bounded(**kwargs) -> dict:
     """Cap the vector lookup so analyze does not sit on a hung store."""
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rag")
-    future = pool.submit(rag_query, **kwargs)
+    future = pool.submit(contextvars.copy_context().run, rag_query, **kwargs)
     try:
         return future.result(timeout=20)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+_ORIG_FETCH_PIT = fetch_point_in_time
+
+
+def _assert_not_pit_mode(source_name: str) -> None:
+    """Block any live external fetcher when point-in-time backtest mode is active."""
+    pit_date = get_pit_as_of_date()
+    if pit_date:
+        raise RuntimeError(
+            f"Live fetcher '{source_name}' is forbidden in point-in-time backtest mode "
+            f"(as_of_date={pit_date})"
+        )
+
+
 def _fetch_news(sector_dict: dict) -> list[dict]:
     """Thread target: fetch RSS news articles, shared across analysts for 30 minutes."""
+    _assert_not_pit_mode("news")
     tickers = tuple(sorted(str(t).upper() for t in sector_dict.get("tickers") or []))
     key = (
         tickers,
@@ -255,61 +292,88 @@ def _fetch_news(sector_dict: dict) -> list[dict]:
 
 def _fetch_prices(tickers: list[str]) -> list[dict]:
     """Thread target: fetch Yahoo Finance prices, shared across analysts."""
+    _assert_not_pit_mode("prices")
     key = tuple(sorted(str(t).upper() for t in tickers))
     return cached_call("prices", key, lambda: get_sector_prices(list(tickers)))
 
 
 def _fetch_technicals(tickers: list[str]) -> list[dict]:
     """Thread target: compute technical indicators, shared across analysts."""
+    _assert_not_pit_mode("technicals")
     key = tuple(sorted(str(t).upper() for t in tickers))
     return cached_call("technicals", key, lambda: compute_sector_technicals(list(tickers)))
 
 
 def _fetch_filings(tickers: list[str]) -> list[dict]:
-    """Thread target: fetch SEC EDGAR filings."""
-    filings = []
-    for ticker in tickers:  # Removed [:3] cap — fetch filings for all sector tickers
-        ticker_filings = get_filings_with_text(
-            ticker,
-            filing_types=["10-K", "10-Q", "8-K"],
-            max_filings=2,
-            max_text_chars=6000,
-        )
-        filings.extend(ticker_filings)
-    return filings
+    """Thread target: fetch SEC EDGAR filings, shared across analysts for 30 minutes."""
+    _assert_not_pit_mode("filings")
+    us_tickers = [
+        str(t).strip().upper()
+        for t in (tickers or [])
+        if str(t or "").strip() and not str(t).strip().upper().endswith(".HK")
+    ]
+    if not us_tickers:
+        return []
+    key = tuple(sorted(set(us_tickers)))
+
+    def _load() -> list[dict]:
+        filings: list[dict] = []
+        for ticker in us_tickers:  # Removed [:3] cap — fetch filings for all US tickers
+            try:
+                ticker_filings = get_filings_with_text(
+                    ticker,
+                    filing_types=["10-K", "10-Q", "8-K"],
+                    max_filings=2,
+                    max_text_chars=6000,
+                )
+                if isinstance(ticker_filings, list):
+                    filings.extend(f for f in ticker_filings if isinstance(f, dict))
+            except Exception as exc:
+                logger.warning("SEC filing fetch skipped for %s: %s", ticker, exc)
+        return filings
+
+    return cached_call("filings", key, _load)
 
 
 def _fetch_macro() -> dict:
-    """Thread target: fetch FRED macro snapshot."""
-    return get_macro_snapshot()
+    """Thread target: fetch FRED / Yahoo macro snapshot, shared across all parallel runs."""
+    _assert_not_pit_mode("macro")
+    return cached_call("macro", ("snapshot",), get_macro_snapshot)
 
 
 def _fetch_market_context(tickers: list[str]) -> list[dict]:
-    """Thread target: earnings dates, rating changes and estimate revisions."""
+    """Thread target: earnings dates, rating changes and estimate revisions (shared)."""
+    _assert_not_pit_mode("market_context")
     from data_sources.market_context import context_for_tickers
 
-    return context_for_tickers(tickers)
+    clean = [str(t).strip().upper() for t in (tickers or []) if str(t or "").strip()]
+    if not clean:
+        return []
+    key = tuple(sorted(set(clean)))
+    return cached_call("market_context", key, lambda: context_for_tickers(clean))
 
 
 def fetch_node(state: PipelineState) -> PipelineState:
     """
-    Fetch all raw data for the sector — concurrently.
+    Fetch all raw data for the sector — concurrently in live mode, or strictly
+    point-in-time when ``state.as_of_date`` is set.
 
-    Uses ThreadPoolExecutor to run all five I/O-bound data fetches
-    (news, prices, technicals, filings, macro) in parallel instead of
-    sequentially. Typical wall-time drops from ~30-45s to ~10-15s.
-
-    Reads: sector_id, sector_tickers, sector_keywords
-    Writes: articles, prices, technicals, filings, fetch_metadata
+    Reads: sector_id, sector_tickers, sector_keywords, as_of_date
+    Writes: articles, prices, technicals, filings, macro_data, market_context, fetch_metadata
 
     On re-fetch (retry), broadens search by including the sector name
     and description words as extra keywords so we get different results.
     """
     sector_dict = _state_to_sector_dict(state)
+    as_of = str(getattr(state, "as_of_date", "") or get_pit_as_of_date() or "").strip()
 
     # On re-fetch, widen the search: longer window, company-name query, broader keywords.
     # At most one widen. A second insufficient verdict does not fetch again.
-    widening = state.fetch_retry_count > 0 and not (state.fetch_metadata or {}).get("widened")
+    widening = (
+        not as_of
+        and state.fetch_retry_count > 0
+        and not (state.fetch_metadata or {}).get("widened")
+    )
     if state.fetch_retry_count > 0:
         extra_keywords = state.sector_name.lower().split()
         extra_keywords += state.sector_description.lower().split()[:10]
@@ -325,36 +389,67 @@ def fetch_node(state: PipelineState) -> PipelineState:
         sector_dict["news_max_age_days"] = int(NEWS_MAX_AGE_DAYS) * 2
         logger.info("Re-fetch: widening news window to %s days", sector_dict["news_max_age_days"])
 
-    # ── Launch all fetches concurrently ───────────────────────────
-    # shutdown(wait=False): a source that ignores the 120s timeout must not
-    # keep this stage parked until that thread happens to return.
-    logger.info("Starting concurrent data fetch (6 sources)...")
-    pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="fetch")
-    try:
-        fut_news = pool.submit(_fetch_news, sector_dict)
-        fut_prices = pool.submit(_fetch_prices, state.sector_tickers)
-        fut_technicals = pool.submit(_fetch_technicals, state.sector_tickers)
-        fut_filings = pool.submit(_fetch_filings, state.sector_tickers)
-        fut_macro = pool.submit(_fetch_macro)
-        fut_context = pool.submit(_fetch_market_context, state.sector_tickers)
-
-        futures = {
-            "news": fut_news,
-            "prices": fut_prices,
-            "technicals": fut_technicals,
-            "filings": fut_filings,
-            "macro": fut_macro,
-            "context": fut_context,
+    if as_of:
+        # ── Point-in-time backtest path (zero live fetchers) ──────
+        logger.info("Starting point-in-time data fetch @ %s (live fetchers disabled)...", as_of)
+        pit_fn = (
+            fetch_point_in_time
+            if fetch_point_in_time is not _ORIG_FETCH_PIT
+            else _pit_mod.fetch_point_in_time
+        )
+        with pit_mode(as_of):
+            pit_results = pit_fn(state.sector_tickers, sector_dict, as_of) or {}
+        results = {
+            "news": list(pit_results.get("news") or []),
+            "prices": list(pit_results.get("prices") or []),
+            "technicals": list(pit_results.get("technicals") or []),
+            "filings": [],
+            "macro": {},
+            "context": [],
         }
-        results = {}
-        for name, fut in futures.items():
-            try:
-                results[name] = fut.result(timeout=120)
-            except Exception as exc:
-                logger.error("Concurrent fetch '%s' failed: %s", name, exc)
-                results[name] = [] if name not in {"macro"} else {}
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    else:
+        # ── Launch all live fetches concurrently ──────────────────
+        # shutdown(wait=False): a source that ignores the 120s timeout must not
+        # keep this stage parked until that thread happens to return.
+        logger.info("Starting concurrent data fetch (6 sources)...")
+        pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="fetch")
+        try:
+            fut_news = pool.submit(contextvars.copy_context().run, _fetch_news, sector_dict)
+            fut_prices = pool.submit(contextvars.copy_context().run, _fetch_prices, state.sector_tickers)
+            fut_technicals = pool.submit(contextvars.copy_context().run, _fetch_technicals, state.sector_tickers)
+            fut_filings = pool.submit(contextvars.copy_context().run, _fetch_filings, state.sector_tickers)
+            fut_macro = pool.submit(contextvars.copy_context().run, _fetch_macro)
+            fut_context = pool.submit(contextvars.copy_context().run, _fetch_market_context, state.sector_tickers)
+
+            futures = {
+                "news": fut_news,
+                "prices": fut_prices,
+                "technicals": fut_technicals,
+                "filings": fut_filings,
+                "macro": fut_macro,
+                "context": fut_context,
+            }
+            results = {}
+            # Share a single 120s wall-clock deadline across all 6 concurrent
+            # sources instead of waiting up to 6 * 120s = 720s sequentially.
+            deadline = time.monotonic() + 120.0
+            for name, fut in futures.items():
+                remaining = max(0.1, deadline - time.monotonic())
+                try:
+                    raw_val = fut.result(timeout=remaining)
+                    if name == "macro":
+                        results[name] = raw_val if isinstance(raw_val, dict) else {}
+                    else:
+                        results[name] = (
+                            [item for item in raw_val if isinstance(item, dict)]
+                            if isinstance(raw_val, list)
+                            else []
+                        )
+                except Exception as exc:
+                    logger.error("Concurrent fetch '%s' failed: %s", name, exc)
+                    results[name] = {} if name == "macro" else []
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     # ── Record results into state with NodeRunner logging ─────────
     with NodeRunner(state, "fetch_news") as node:
@@ -378,21 +473,25 @@ def fetch_node(state: PipelineState) -> PipelineState:
         if widening:
             prior["widened"] = True
             prior["widen_on_refetch"] = False
-        article_stats = getattr(fetch_news_for_sector, "last_stats", None) or {}
+        if as_of:
+            prior["point_in_time"] = True
+            prior["as_of_date"] = as_of
+        else:
+            article_stats = getattr(fetch_news_for_sector, "last_stats", None) or {}
+            if article_stats:
+                prior["article_stats"] = dict(article_stats)
         prior.update({
             "total_articles": len(state.articles),
             "sources": list(set(a.source for a in state.articles)),
             "source_counts": _count_by_source(state.articles),
         })
-        if article_stats:
-            prior["article_stats"] = dict(article_stats)
         state.fetch_metadata = prior
         node.decision = f"fetched_{len(state.articles)}_articles"
 
     with NodeRunner(state, "fetch_prices") as node:
         node.input_keys = ["sector_tickers"]
         node.output_keys = ["prices"]
-        state.prices = results["prices"]
+        state.prices = [p for p in (results.get("prices") or []) if isinstance(p, dict)]
         valid = [p for p in state.prices if not p.get("error")]
         logger.info("Got price data for %d/%d tickers", len(valid), len(state.sector_tickers))
         node.decision = f"{len(valid)}/{len(state.sector_tickers)}_valid"
@@ -400,7 +499,7 @@ def fetch_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "fetch_technicals") as node:
         node.input_keys = ["sector_tickers"]
         node.output_keys = ["technicals"]
-        state.technicals = results["technicals"]
+        state.technicals = [t for t in (results.get("technicals") or []) if isinstance(t, dict)]
         valid = [t for t in state.technicals if not t.get("error")]
         logger.info("Computed technicals for %d/%d tickers", len(valid), len(state.sector_tickers))
         node.decision = f"{len(valid)}/{len(state.sector_tickers)}_valid"
@@ -408,7 +507,7 @@ def fetch_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "fetch_filings") as node:
         node.input_keys = ["sector_tickers"]
         node.output_keys = ["filings"]
-        state.filings = results["filings"]
+        state.filings = [f for f in (results.get("filings") or []) if isinstance(f, dict)]
         valid = [f for f in state.filings if "error" not in f]
         with_text = [f for f in valid if f.get("text_total_chars", 0) > 0]
         logger.info("Found %d filings (%d with extracted text)", len(valid), len(with_text))
@@ -416,8 +515,11 @@ def fetch_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "fetch_macro") as node:
         node.input_keys = []
         node.output_keys = ["macro_data"]
-        state.macro_data = results["macro"]
+        raw_macro = results.get("macro")
+        state.macro_data = raw_macro if isinstance(raw_macro, dict) else {}
         meta = state.macro_data.get("_meta", {})
+        if not isinstance(meta, dict):
+            meta = {}
         if meta.get("api_status") == "ok":
             count = meta.get("indicators_fetched", 0)
             logger.info("Got %d macro indicators (Fed rate, CPI, GDP, etc.)", count)
@@ -430,14 +532,14 @@ def fetch_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "fetch_context") as node:
         node.input_keys = ["sector_tickers"]
         node.output_keys = ["market_context"]
-        state.market_context = results.get("context") or []
+        state.market_context = [c for c in (results.get("context") or []) if isinstance(c, dict)]
         node.decision = f"{len(state.market_context)}_tickers"
 
     # ── Ingest into vector DB (best-effort, after all data collected) ──
     with NodeRunner(state, "ingest_vectordb") as node:
         node.input_keys = ["articles", "filings"]
         node.output_keys = []
-        if getattr(state, "as_of_date", ""):
+        if as_of:
             logger.info("Vector store ingest skipped (backtest / point-in-time mode)")
             node.decision = "skipped_backtest"
         elif rag_is_available():
@@ -446,13 +548,26 @@ def fetch_node(state: PipelineState) -> PipelineState:
                 "articles_count": len(state.articles),
                 "filings_count": len(state.filings),
             })
-            n_news = rag_ingest_articles(state.articles, state.sector_id, state.run_id)
-            n_filings = rag_ingest_filings(state.filings, state.sector_id, state.run_id)
-            logger.info("Stored %d articles + %d filing sections", n_news, n_filings)
-            if span:
-                span.update(output={"news_stored": n_news, "filings_stored": n_filings})
-                span.end()
-            node.decision = f"{n_news}_news_{n_filings}_filings"
+            try:
+                with _chroma_write_lock:
+                    n_news = rag_ingest_articles(state.articles, state.sector_id, state.run_id)
+                    n_filings = rag_ingest_filings(state.filings, state.sector_id, state.run_id)
+                logger.info("Stored %d articles + %d filing sections", n_news, n_filings)
+                if span:
+                    span.update(output={"news_stored": n_news, "filings_stored": n_filings})
+                    span.end()
+                node.decision = f"{n_news}_news_{n_filings}_filings"
+            except Exception as exc:
+                # Best-effort: a ChromaDB SQLite/ONNX lock during parallel fanouts
+                # must never crash the entire pipeline run before analysis.
+                logger.warning("Vector store ingest failed (continuing without RAG ingest): %s", exc)
+                if span:
+                    try:
+                        span.update(output={"error": str(exc)})
+                        span.end()
+                    except Exception:
+                        pass
+                node.decision = "error_skipped"
         else:
             logger.info("Vector store: skipped (chromadb not installed)")
             node.decision = "unavailable"
@@ -578,6 +693,69 @@ REASONING: [1-2 sentences explaining your verdict]
 """
 
 
+_HKEX_REFLECT_FUNDAMENTAL_FIELDS = (
+    "pe_ratio",
+    "forward_pe",
+    "revenue_ttm",
+    "eps_ttm",
+    "profit_margin",
+)
+
+_HKEX_SCORE_FUNDAMENTAL_FIELDS = (
+    "pe_ratio",
+    "forward_pe",
+    "revenue_ttm",
+    "eps_ttm",
+    "profit_margin",
+    "gross_margin",
+    "operating_margin",
+)
+
+_REFLECTOR_SEC_RUBRIC_LINE = "4. SEC FILINGS: Any recent filings for context?"
+_REFLECTOR_HKEX_RUBRIC_LINE = (
+    "4. FUNDAMENTALS & FILINGS: Note that HKEX-listed equities (.HK) do not file "
+    "US SEC 10-K/10-Q forms; judge fundamental depth using Yahoo Finance "
+    "financials/earnings telemetry and HKEX news coverage rather than penalizing "
+    "for 0 SEC filings."
+)
+
+
+def _is_hkex_only_tickers(tickers: list[str] | None) -> bool:
+    """Return True when the run has at least one ticker and all end in .HK."""
+    return bool(tickers) and all(
+        str(t or "").strip().upper().endswith(".HK") for t in tickers
+    )
+
+
+def _is_verified_fundamental_value(value: object) -> bool:
+    """Return True for a non-empty, non-NaN fundamental metric value."""
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value == value  # excludes NaN
+    if isinstance(value, str):
+        return bool(value.strip())
+    return False
+
+
+def _count_verified_fundamentals(price: dict, fields: tuple[str, ...]) -> int:
+    """Count verified fundamental fields present in a Yahoo Finance price snapshot."""
+    if not isinstance(price, dict):
+        return 0
+    return sum(1 for key in fields if _is_verified_fundamental_value(price.get(key)))
+
+
+def _build_reflector_system_prompt(is_hkex_only: bool) -> str:
+    """Return the reflector system prompt, adapting rubric item 4 for HKEX-only runs."""
+    if not is_hkex_only:
+        return SYSTEM_PROMPT_REFLECTOR
+    return SYSTEM_PROMPT_REFLECTOR.replace(
+        _REFLECTOR_SEC_RUBRIC_LINE,
+        _REFLECTOR_HKEX_RUBRIC_LINE,
+        1,
+    )
+
+
 def _has_fundamentals(price: dict) -> bool:
     return any(price.get(key) for key in (
         "market_cap", "pe_ratio", "forward_pe", "revenue_ttm", "profit_margin",
@@ -647,12 +825,33 @@ def reflect_node(state: PipelineState) -> PipelineState:
         node.llm_model = FAST_MODEL
 
         # Build a data inventory for the reflector
-        valid_prices = [p for p in state.prices if not p.get("error")]
-        valid_ta = [t for t in state.technicals if not t.get("error")]
-        valid_filings = [f for f in state.filings if "error" not in f]
+        valid_prices = [p for p in state.prices if isinstance(p, dict) and not p.get("error")]
+        valid_ta = [t for t in state.technicals if isinstance(t, dict) and not t.get("error")]
+        valid_filings = [f for f in state.filings if isinstance(f, dict) and "error" not in f]
+
+        is_hkex_only = _is_hkex_only_tickers(state.sector_tickers)
+        reflector_system_prompt = _build_reflector_system_prompt(is_hkex_only)
 
         macro_status = "available" if state.macro_data.get("_meta", {}).get("api_status") == "ok" else "unavailable"
         macro_count = state.macro_data.get("_meta", {}).get("indicators_fetched", 0)
+
+        if is_hkex_only:
+            hkex_tickers_upper = {str(t).strip().upper() for t in state.sector_tickers}
+            fundamental_tickers = {
+                str(p.get("ticker") or "").strip().upper()
+                for p in valid_prices
+                if str(p.get("ticker") or "").strip().upper() in hkex_tickers_upper
+                and _count_verified_fundamentals(p, _HKEX_REFLECT_FUNDAMENTAL_FIELDS) >= 1
+            }
+            fundamental_count = len(fundamental_tickers)
+            filings_inventory_line = (
+                f"- HKEX fundamentals telemetry: {fundamental_count}/{len(state.sector_tickers)} "
+                f"tickers (US SEC EDGAR N/A for .HK equities)\n"
+            )
+            if valid_filings:
+                filings_inventory_line += f"- HKEX filing snippets: {len(valid_filings)}\n"
+        else:
+            filings_inventory_line = f"- SEC filings: {len(valid_filings)}\n"
 
         data_inventory = (
             f"SECTOR: {state.sector_name}\n"
@@ -662,19 +861,19 @@ def reflect_node(state: PipelineState) -> PipelineState:
             f"(from {len(set(a.source for a in state.articles))} sources)\n"
             f"- Price data: {len(valid_prices)}/{len(state.sector_tickers)} tickers\n"
             f"- Technical indicators: {len(valid_ta)}/{len(state.sector_tickers)} tickers\n"
-            f"- SEC filings: {len(valid_filings)}\n"
+            f"{filings_inventory_line}"
             f"- Macro indicators: {macro_count} ({macro_status})\n"
             f"- Fetch retries so far: {state.fetch_retry_count}/{state.max_fetch_retries}\n\n"
             f"NEWS SUMMARY:\n{state.news_summary[:500]}\n"
         )
 
         node.llm_user_prompt = data_inventory
-        node.llm_system_prompt = SYSTEM_PROMPT_REFLECTOR[:200]
+        node.llm_system_prompt = reflector_system_prompt[:200]
 
         try:
             response = call_llm_fast(
                 prompt=data_inventory,
-                system_prompt=SYSTEM_PROMPT_REFLECTOR,
+                system_prompt=reflector_system_prompt,
                 **_lf_kwargs(state, "reflect"),
             )
         except Exception as exc:
@@ -764,7 +963,7 @@ def analyze_node(state: PipelineState) -> PipelineState:
     with NodeRunner(state, "rag_query") as node:
         node.input_keys = ["sector_id", "sector_keywords", "sector_tickers", "articles", "filings"]
         node.output_keys = ["rag_context", "rag_metadata", "evidence_items"]
-        as_of = getattr(state, "as_of_date", "") or ""
+        as_of = str(getattr(state, "as_of_date", "") or get_pit_as_of_date() or "").strip()
         dense_hits: list[dict] = []
         chroma_context = ""
         chroma_meta: dict = {}
@@ -841,7 +1040,7 @@ def analyze_node(state: PipelineState) -> PipelineState:
         agentic_context = ""
         agentic_stats: dict = {}
         try:
-            mem_store = _get_memory_store()
+            mem_store = None if (as_of or not _USE_LESSONS.get()) else _get_memory_store()
             bundle = run_agentic_rag(
                 primary_ticker or state.sector_name,
                 sector_name=state.sector_name,
@@ -891,22 +1090,31 @@ def analyze_node(state: PipelineState) -> PipelineState:
             sector_dict, news_dicts, state.prices, state.filings, state.technicals,
         )
 
-        # Inject macroeconomic context if available
-        macro_text = format_macro_for_prompt(state.macro_data)
-        if macro_text:
-            prompt = f"{macro_text}\n\n---\n\n{prompt}"
+        # Inject macroeconomic context if available (best-effort)
+        try:
+            macro_text = format_macro_for_prompt(state.macro_data)
+            if macro_text:
+                prompt = f"{macro_text}\n\n---\n\n{prompt}"
+        except Exception as exc:
+            logger.warning("Macro prompt formatting skipped: %s", exc)
 
-        from data_sources.market_context import format_market_context
-        context_text = format_market_context(getattr(state, "market_context", None))
-        if context_text:
-            prompt = f"{context_text}\n\n---\n\n{prompt}"
+        try:
+            from data_sources.market_context import format_market_context
+            context_text = format_market_context(getattr(state, "market_context", None))
+            if context_text:
+                prompt = f"{context_text}\n\n---\n\n{prompt}"
+        except Exception as exc:
+            logger.warning("Market context formatting skipped: %s", exc)
 
-        # Inject anomaly alerts if any unusual signals detected
-        anomaly_report = detect_anomalies(state.technicals)
-        anomaly_text = anomaly_report.format_for_prompt()
-        if anomaly_text:
-            prompt = f"{anomaly_text}\n\n---\n\n{prompt}"
-            state.anomaly_alerts = anomaly_report.to_dict_list()
+        # Inject anomaly alerts if any unusual signals detected (best-effort)
+        try:
+            anomaly_report = detect_anomalies(state.technicals)
+            anomaly_text = anomaly_report.format_for_prompt()
+            if anomaly_text:
+                prompt = f"{anomaly_text}\n\n---\n\n{prompt}"
+                state.anomaly_alerts = anomaly_report.to_dict_list()
+        except Exception as exc:
+            logger.warning("Anomaly detection skipped: %s", exc)
 
         # Inject RAG historical context if available
         if state.rag_context:
@@ -1186,18 +1394,7 @@ def validate_node(state: PipelineState) -> PipelineState:
                 llm_issues.append(line.strip())
 
         # Parse LLM dimension scores (1-5) for granular scoring
-        dimension_scores = {}
-        for dim_label in ("Logical Consistency", "Citation Completeness",
-                          "Supply Chain Depth", "Prediction-Evidence Alignment",
-                          "Prediction.Evidence Alignment"):
-            m = re.search(
-                rf'{dim_label}\s*[:=]\s*(\d)',
-                response, re.IGNORECASE,
-            )
-            if m:
-                canonical = dim_label.replace(".", "-").lower().replace(" ", "_")
-                dimension_scores[canonical] = int(m.group(1))
-        state.reasoning_scores = dimension_scores
+        state.reasoning_scores = _parse_reasoning_scores(response)
 
         # ── Merge both layers ────────────────────────────────────
         all_issues = programmatic_issues + llm_issues
@@ -1252,6 +1449,55 @@ def validate_node(state: PipelineState) -> PipelineState:
     return state
 
 
+_REASONING_DIMENSION_PATTERNS = (
+    ("logical_consistency", r"logical[\s\-–—_]+consistency"),
+    ("citation_completeness", r"citation[\s\-–—_]+completeness"),
+    ("supply_chain_depth", r"supply[\s\-–—_]+chain[\s\-–—_]+depth"),
+    (
+        "prediction_evidence_alignment",
+        r"prediction[\s\-–—_./]+evidence[\s\-–—_]+alignment",
+    ),
+)
+
+
+def _normalize_reasoning_score_key(raw_key: str) -> str:
+    """Normalize a reasoning dimension label or key into canonical snake_case."""
+    normalized = re.sub(r"[\s\-–—./]+", "_", str(raw_key or "").strip().lower())
+    return re.sub(r"_+", "_", normalized).strip("_")
+
+
+def _normalize_reasoning_scores(scores: dict | None) -> dict[str, int]:
+    """Return a copy of reasoning_scores with canonical snake_case keys."""
+    if not isinstance(scores, dict):
+        return {}
+    normalized: dict[str, int] = {}
+    for raw_key, value in scores.items():
+        key_str = str(raw_key)
+        canonical = _normalize_reasoning_score_key(key_str)
+        if canonical and key_str != canonical:
+            normalized[canonical] = value
+    for raw_key, value in scores.items():
+        key_str = str(raw_key)
+        canonical = _normalize_reasoning_score_key(key_str)
+        if canonical and key_str == canonical:
+            normalized[canonical] = value
+    return normalized
+
+
+def _parse_reasoning_scores(response: str) -> dict[str, int]:
+    """Parse 1-5 LLM reasoning dimension scores with canonical snake_case keys."""
+    dimension_scores: dict[str, int] = {}
+    for canonical, pattern in _REASONING_DIMENSION_PATTERNS:
+        m = re.search(
+            rf"{pattern}\s*\**\s*[:=]\s*\**\s*\[?(\d)\]?(?!\s*-\s*\d)",
+            response,
+            re.IGNORECASE,
+        )
+        if m:
+            dimension_scores[canonical] = int(m.group(1))
+    return _normalize_reasoning_scores(dimension_scores)
+
+
 def _fmt(value) -> str:
     """Quick format helper for validation messages."""
     if value is None:
@@ -1277,7 +1523,7 @@ def score_node(state: PipelineState) -> PipelineState:
         News coverage     max 2.5  (volume, source diversity, recency)
         Price data        max 2.0  (valid ratio)
         Technicals        max 1.0  (valid ratio)
-        SEC filings       max 0.5  (presence of filing text)
+        SEC filings       max 0.5  (filing text; or verified Yahoo Finance fundamentals for HKEX-only runs)
         Macro data        max 1.0  (indicator count)
         Source diversity   max 1.0  (penalise single-source reliance)
         Validation result max 2.0  (PASSED / WARNING / FAILED)
@@ -1304,22 +1550,55 @@ def score_node(state: PipelineState) -> PipelineState:
         breakdown["news_coverage"] = news_pts
 
         # ── 2. Price data quality (max 2.0) ──────────────────────
-        valid_prices = [p for p in state.prices if not p.get("error")]
+        valid_prices = [p for p in state.prices if isinstance(p, dict) and not p.get("error")]
         price_pts = 0.0
         if state.prices:
             price_pts = round(len(valid_prices) / len(state.prices) * 2.0, 2)
         breakdown["price_data"] = price_pts
 
         # ── 3. Technical analysis quality (max 1.0) ──────────────
-        valid_ta = [t for t in state.technicals if not t.get("error")]
+        valid_ta = [t for t in state.technicals if isinstance(t, dict) and not t.get("error")]
         ta_pts = 0.0
         if state.technicals:
             ta_pts = round(len(valid_ta) / len(state.technicals) * 1.0, 2)
         breakdown["technicals"] = ta_pts
 
-        # ── 4. SEC filings (max 0.5) ─────────────────────────────
-        valid_filings = [f for f in state.filings if "error" not in f]
-        filing_pts = 0.5 if valid_filings else 0.0
+        # ── 4. SEC filings / HKEX fundamentals (max 0.5) ─────────
+        valid_filings = [f for f in state.filings if isinstance(f, dict) and "error" not in f]
+        if valid_filings:
+            filing_pts = 0.5
+        else:
+            score_tickers = list(dict.fromkeys(
+                str(t).strip().upper()
+                for t in (
+                    state.sector_tickers
+                    or [p.get("ticker") for p in state.prices if isinstance(p, dict) and p.get("ticker")]
+                )
+                if str(t or "").strip()
+            ))
+            if _is_hkex_only_tickers(score_tickers):
+                price_by_ticker = {
+                    str(p.get("ticker") or "").strip().upper(): p
+                    for p in valid_prices
+                    if p.get("ticker")
+                }
+                covered = sum(
+                    1
+                    for ticker in score_tickers
+                    if ticker in price_by_ticker
+                    and _count_verified_fundamentals(
+                        price_by_ticker[ticker], _HKEX_SCORE_FUNDAMENTAL_FIELDS
+                    ) >= 2
+                )
+                total_hk = len(score_tickers)
+                if covered == total_hk:
+                    filing_pts = 0.5
+                elif covered * 2 >= total_hk:
+                    filing_pts = 0.25
+                else:
+                    filing_pts = 0.0
+            else:
+                filing_pts = 0.0
         breakdown["filings"] = filing_pts
 
         # ── 5. Macro data (max 1.0) ──────────────────────────────
@@ -1357,6 +1636,8 @@ def score_node(state: PipelineState) -> PipelineState:
         #   Use LLM reasoning dimension scores for granular assessment
         #   when available (1-5 per dimension → avg mapped to 0-2 pts).
         #   Falls back to status-based scoring when scores aren't parsed.
+        if state.reasoning_scores:
+            state.reasoning_scores = _normalize_reasoning_scores(state.reasoning_scores)
         if state.validation_status == "FAILED":
             val_pts = 0.0
         elif state.reasoning_scores:
@@ -1413,7 +1694,8 @@ def save_node(state: PipelineState) -> PipelineState:
     """
     # Backtest / point-in-time runs must never write to the live DB or vector
     # store (they use backdated data). Record a skipped node for provenance.
-    if getattr(state, "as_of_date", ""):
+    as_of = str(getattr(state, "as_of_date", "") or get_pit_as_of_date() or "").strip()
+    if as_of:
         with NodeRunner(state, "save_to_db") as node:
             node.input_keys = ["analysis_text", "confidence_score"]
             node.output_keys = ["report_id"]
@@ -1432,13 +1714,14 @@ def save_node(state: PipelineState) -> PipelineState:
                     "confidence_score": state.confidence_score,
                     "analysis_length": len(state.analysis_text),
                 })
-                n = rag_ingest_analysis(
-                    analysis_text=state.analysis_text,
-                    sector_id=state.sector_id,
-                    sector_name=state.sector_name,
-                    run_id=state.run_id,
-                    confidence_score=state.confidence_score,
-                )
+                with _chroma_write_lock:
+                    n = rag_ingest_analysis(
+                        analysis_text=state.analysis_text,
+                        sector_id=state.sector_id,
+                        sector_name=state.sector_name,
+                        run_id=state.run_id,
+                        confidence_score=state.confidence_score,
+                    )
                 logger.info("Stored analysis in vector DB (%d chunks)", n)
                 if span:
                     span.update(output={"chunks_stored": n})
@@ -1459,13 +1742,20 @@ def save_node(state: PipelineState) -> PipelineState:
             node.decision = "skipped_failed_validation"
             logger.warning("Report save skipped because validation failed")
             return state
-        state.report_id = save_report_from_state(state)
-        node.decision = f"report_id={state.report_id}"
-        logger.info("Report #%s saved to database", state.report_id)
+        try:
+            state.report_id = save_report_from_state(state)
+            node.decision = f"report_id={state.report_id}"
+            logger.info("Report #%s saved to database", state.report_id)
+        except Exception as exc:
+            # Best-effort legacy SQLite persistence: never abort a live FastAPI
+            # run before signal_cards / predictions are persisted.
+            state.report_id = None
+            node.decision = "legacy_db_error"
+            logger.warning("Legacy reports.db save skipped: %s", exc)
 
         # Record live Episodic Memory snapshot (best-effort; skipped during backtests)
         try:
-            mem_store = _get_memory_store()
+            mem_store = None if (as_of or not _USE_LESSONS.get()) else _get_memory_store()
             if mem_store is not None and state.sector_tickers and state.analysis_text:
                 from utils.structured_call import extract_structured_call
                 parsed_call = extract_structured_call(state.analysis_text)
@@ -1621,17 +1911,24 @@ def _parse_predictions(analysis_text: str, tickers: list[str]) -> list[dict]:
 
         # Match ticker line — handles many LLM formatting variants:
         #   **NVDA**: BULLISH | Expected move: +3%
+        #   **ASSET_01:** BULLISH | Expected move: +3%
         #   *   **[LITE]**: **BEARISH** | Expected move: -3% to -6%
+        #   1. **ASSET_01**: NO EDGE | Expected move: 0%
         #   - **NVDA** : BULLISH | Expected move: +5%
         ticker_match = re.match(
-            r'^[-*\s]*\*{0,2}\[?([A-Z]{1,5}(?:\.[A-Z]{1,2})?|\d{1,5}\.HK)\]?\*{0,2}\s*:\s*\*{0,2}(BULLISH|BEARISH|NEUTRAL)\*{0,2}',
+            r'^(?:(?:\d+[.)]\s+)|(?:[-•]\s*)|(?:\*\s+))?\*{0,2}\[?(ASSET_\d{2,}|[A-Z]{1,5}(?:\.[A-Z]{1,2})?|\d{1,5}\.HK)\]?\*{0,2}\s*:\*{0,2}\s*\*{0,2}(BULLISH|BEARISH|NEUTRAL|NO[\s_-]EDGE|ABSTAIN)\*{0,2}',
             stripped, re.IGNORECASE
         )
         if ticker_match:
             if current:
                 predictions.append(current)
             ticker = ticker_match.group(1).upper()
-            direction = ticker_match.group(2).upper()
+            raw_direction = ticker_match.group(2).upper().strip()
+            direction = (
+                "NO_EDGE"
+                if raw_direction in {"NO EDGE", "NO-EDGE", "ABSTAIN"}
+                else raw_direction
+            )
             # Extract predicted change range
             change_match = re.search(r'[Ee]xpected\s+move:\s*(.+?)(?:\n|$)', stripped)
             if not change_match:

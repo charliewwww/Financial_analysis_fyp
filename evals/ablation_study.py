@@ -104,6 +104,8 @@ def run_ablation_study(max_reports: int = 100) -> AblationResult:
             (max_reports,),
         ).fetchall()
         rows = [dict(r) for r in rows]
+    except sqlite3.OperationalError:
+        rows = []
     finally:
         conn.close()
 

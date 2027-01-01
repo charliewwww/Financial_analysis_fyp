@@ -15,14 +15,61 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from weakref import WeakKeyDictionary
+
+from app.services.prediction_resolver import _canonicalize_ticker
 
 _HIT_SECONDS = 30 * 24 * 3600
 _MISS_SECONDS = 7 * 24 * 3600
 _MAX_BYTES = 200_000
-_locks: dict[str, asyncio.Lock] = {}
-_upstream = asyncio.Semaphore(12)
+_UPSTREAM_LIMIT = 12
+_MAX_LOCKS_PER_LOOP = 512
+
+_loop_semaphores: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    WeakKeyDictionary()
+)
+_loop_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    WeakKeyDictionary()
+)
 
 _SAFE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,15}$")
+_SVG_UNSAFE_RE = re.compile(
+    r"(?:<\s*(?:script|foreignobject|iframe|embed|object)"
+    r"|\b(?:javascript|vbscript)\s*:"
+    r"|\bon[a-z]{2,}\s*=)",
+    re.IGNORECASE,
+)
+
+
+def _get_upstream_semaphore() -> asyncio.Semaphore:
+    """Return a loop-bound semaphore limiting concurrent upstream logo downloads."""
+    loop = asyncio.get_running_loop()
+    sem = _loop_semaphores.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_UPSTREAM_LIMIT)
+        _loop_semaphores[loop] = sem
+    return sem
+
+
+def _get_key_lock(key: str) -> asyncio.Lock:
+    """Return a loop-bound per-key lock, evicting oldest idle locks past the bound."""
+    loop = asyncio.get_running_loop()
+    locks = _loop_locks.get(loop)
+    if locks is None:
+        locks = {}
+        _loop_locks[loop] = locks
+    existing = locks.get(key)
+    if existing is not None:
+        return existing
+    if len(locks) >= _MAX_LOCKS_PER_LOOP:
+        for candidate_key in list(locks):
+            if len(locks) < _MAX_LOCKS_PER_LOOP:
+                break
+            if not locks[candidate_key].locked():
+                del locks[candidate_key]
+    lock = asyncio.Lock()
+    locks[key] = lock
+    return lock
 
 
 def cache_dir() -> Path:
@@ -37,10 +84,23 @@ def cache_dir() -> Path:
 
 
 def _safe(ticker: str) -> str | None:
-    cleaned = re.sub(r"[^A-Za-z0-9.\-]", "", (ticker or "").upper())
-    if not _SAFE.match(cleaned):
+    raw = str(ticker or "").strip()
+    if not raw or ".." in raw or "/" in raw or "\\" in raw:
         return None
-    return cleaned
+    canonical = _canonicalize_ticker(raw)
+    if not canonical or ".." in canonical or not _SAFE.match(canonical):
+        return None
+    return canonical
+
+
+def _is_safe_svg(data: bytes) -> bool:
+    """Reject SVG payloads containing active script, embedded content, or event handlers."""
+    if not data or b"\x00" in data:
+        return False
+    text = data.decode("utf-8", errors="ignore")
+    if "<svg" not in text.lower():
+        return False
+    return _SVG_UNSAFE_RE.search(text) is None
 
 
 def _kind(data: bytes, content_type: str) -> str | None:
@@ -58,9 +118,11 @@ def _kind(data: bytes, content_type: str) -> str | None:
     if data.startswith(b"RIFF") and b"WEBP" in data[:16]:
         return "image/webp"
     if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in head):
-        return "image/svg+xml"
+        return "image/svg+xml" if _is_safe_svg(data) else None
     ctype = content_type.split(";")[0].strip().lower()
-    if ctype in {"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"}:
+    if ctype == "image/svg+xml":
+        return "image/svg+xml" if _is_safe_svg(data) else None
+    if ctype in {"image/png", "image/jpeg", "image/gif", "image/webp"}:
         return ctype
     return None
 
@@ -101,7 +163,10 @@ def _read(key: str) -> tuple[bytes, str] | None | str:
     now = blob.stat().st_mtime if blob.exists() else 0
     if blob.exists() and mime.exists() and (_now() - now) < _HIT_SECONDS:
         kind = mime.read_text(encoding="utf-8").strip() or "image/png"
-        return blob.read_bytes(), kind
+        data = blob.read_bytes()
+        if kind == "image/svg+xml" and not _is_safe_svg(data):
+            return None
+        return data, kind
     if miss.exists() and (_now() - miss.stat().st_mtime) < _MISS_SECONDS:
         return "miss"
     return None
@@ -138,17 +203,21 @@ async def load_logo(ticker: str) -> tuple[bytes, str] | None:
     key = _safe(ticker)
     if key is None:
         return None
-    lock = _locks.setdefault(key, asyncio.Lock())
+    lock = _get_key_lock(key)
     async with lock:
         cached = _read(key)
         if cached == "miss":
             return None
         if isinstance(cached, tuple):
             return cached
-        async with _upstream:
+        async with _get_upstream_semaphore():
             found = await asyncio.to_thread(_fetch, key)
         if found is None:
             _write_miss(key)
             return None
-        _write_hit(key, found[0], found[1])
-        return found
+        data, kind = found
+        if kind == "image/svg+xml" and not _is_safe_svg(data):
+            _write_miss(key)
+            return None
+        _write_hit(key, data, kind)
+        return data, kind

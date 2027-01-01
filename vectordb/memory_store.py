@@ -43,7 +43,8 @@ VALID_SEMANTIC_CATEGORIES: frozenset[str] = frozenset({
     "calibration",
 })
 
-DEFAULT_SETTLEMENT_DAYS = 7  # 5 trading days ≈ 7 calendar days
+DEFAULT_SETTLEMENT_DAYS = 11  # Holiday-safe calendar buffer for 5 trading days
+PIT_SETTLEMENT_BUFFER_DAYS = 11
 
 
 # ── Dataclasses ────────────────────────────────────────────────────
@@ -65,6 +66,7 @@ class EpisodicMemory:
     outcome_correct: bool | None = None
     lesson: str = ""
     source_refs: list[str] = field(default_factory=list)
+    settled_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -93,6 +95,7 @@ class EpisodicMemory:
             ),
             lesson=str(data.get("lesson") or ""),
             source_refs=[str(r) for r in (data.get("source_refs") or [])],
+            settled_at=str(data.get("settled_at") or ""),
         )
 
 
@@ -233,6 +236,7 @@ class AgentMemoryStore:
                 ),
                 lesson=str(episode.lesson or "").strip(),
                 source_refs=[str(r) for r in (episode.source_refs or [])],
+                settled_at=str(episode.settled_at or "").strip(),
             )
             self._episodes[mem_id] = stored
             self._save()
@@ -245,6 +249,7 @@ class AgentMemoryStore:
         outcome_change_pct: float,
         outcome_correct: bool | None,
         lesson: str = "",
+        settled_at: str = "",
     ) -> bool:
         """Record realized outcome & post-mortem lesson on an existing episode."""
         with self._lock:
@@ -255,6 +260,8 @@ class AgentMemoryStore:
             ep.outcome_correct = bool(outcome_correct) if outcome_correct is not None else None
             if lesson is not None:
                 ep.lesson = str(lesson).strip()
+            if settled_at:
+                ep.settled_at = str(settled_at).strip()
             self._save()
             return True
 
@@ -289,19 +296,28 @@ class AgentMemoryStore:
 
     # ── Recall Operations (Strict PIT Isolation) ───────────────
 
-    def _is_after_cutoff(self, iso_str: str, cutoff_date: date | None, cutoff_iso: str) -> bool:
-        """Return True if `iso_str` represents a date strictly after `cutoff`."""
-        if cutoff_date is None and not cutoff_iso:
+    def _is_after_cutoff(
+        self,
+        iso_str: str,
+        cutoff_date: date | None,
+        cutoff_iso: str = "",
+    ) -> bool:
+        """Return True if `iso_str` is strictly after `cutoff` — failing CLOSED
+        whenever a PIT cutoff is active and `iso_str` is blank or unparseable."""
+        cutoff_text = str(cutoff_iso or "").strip()
+        if cutoff_date is None and not cutoff_text:
             return False
+        effective_cutoff = cutoff_date if cutoff_date is not None else parse_date(cutoff_text)
+        if effective_cutoff is None:
+            # Active cutoff string is unparseable -> fail closed
+            return True
         raw = str(iso_str or "").strip()
         if not raw:
-            return False
+            return True
         dt = parse_date(raw)
-        if dt is not None and cutoff_date is not None:
-            return dt > cutoff_date
-        if cutoff_iso and len(raw) >= 10:
-            return raw[:10] > cutoff_iso[:10]
-        return False
+        if dt is None:
+            return True
+        return dt > effective_cutoff
 
     def _mask_episode_for_pit(
         self,
@@ -310,17 +326,26 @@ class AgentMemoryStore:
     ) -> EpisodicMemory:
         """
         Return a defensive copy of `ep`, masking outcome fields whenever the
-        episode's settlement window (`created_at + settlement_days`) extends past
-        `cutoff_date`.
+        episode's settlement extends past `cutoff_date`. Uses explicit
+        `settled_at` if present (failing closed if unparseable), otherwise a
+        conservative holiday-safe buffer of at least `PIT_SETTLEMENT_BUFFER_DAYS`
+        calendar days.
         """
         mask_outcome = False
         if cutoff_date is not None:
-            ep_dt = parse_date(ep.created_at)
-            if ep_dt is None:
-                # Conservative: if creation date is unparseable under PIT, mask outcome
-                mask_outcome = True
-            elif ep_dt + timedelta(days=self.settlement_days) > cutoff_date:
-                mask_outcome = True
+            settled_raw = str(getattr(ep, "settled_at", "") or "").strip()
+            if settled_raw:
+                settled_dt = parse_date(settled_raw)
+                if settled_dt is None or settled_dt > cutoff_date:
+                    mask_outcome = True
+            else:
+                ep_dt = parse_date(ep.created_at)
+                effective_days = max(int(self.settlement_days), PIT_SETTLEMENT_BUFFER_DAYS)
+                if ep_dt is None:
+                    # Conservative: if creation date is unparseable under PIT, mask outcome
+                    mask_outcome = True
+                elif ep_dt + timedelta(days=effective_days) > cutoff_date:
+                    mask_outcome = True
 
         return EpisodicMemory(
             memory_id=ep.memory_id,
@@ -336,6 +361,7 @@ class AgentMemoryStore:
             outcome_correct=None if mask_outcome else ep.outcome_correct,
             lesson="" if mask_outcome else ep.lesson,
             source_refs=list(ep.source_refs),
+            settled_at="" if mask_outcome else ep.settled_at,
         )
 
     def recall_episodic(
@@ -461,7 +487,9 @@ class AgentMemoryStore:
                 continue
             if self._is_after_cutoff(f.created_at, cutoff_date, cutoff_iso):
                 continue
-            if self._is_after_cutoff(f.updated_at, cutoff_date, cutoff_iso):
+            if str(f.updated_at or "").strip() and self._is_after_cutoff(
+                f.updated_at, cutoff_date, cutoff_iso
+            ):
                 continue
             # Defensive copy
             candidates.append(SemanticFact(**f.to_dict()))
@@ -690,6 +718,7 @@ class AgentMemoryStore:
 __all__ = [
     "VALID_SEMANTIC_CATEGORIES",
     "DEFAULT_SETTLEMENT_DAYS",
+    "PIT_SETTLEMENT_BUFFER_DAYS",
     "EpisodicMemory",
     "SemanticFact",
     "AgentMemoryStore",

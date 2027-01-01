@@ -174,8 +174,8 @@ _HK_SECTORS: list[dict] = [
     {
         "id": "hk_tech",
         "name": "Hang Seng TECH",
-        "instrument": "^HSTECH",
-        "instrument_name": "Hang Seng TECH Index",
+        "instrument": "3033.HK",
+        "instrument_name": "CSOP Hang Seng TECH ETF",
         "constituents": ["0700.HK", "9988.HK", "3690.HK", "9618.HK", "1810.HK", "9999.HK", "9888.HK"],
     },
     {
@@ -236,7 +236,7 @@ MARKETS: dict[str, dict] = {
         "currency": "HKD",
         "benchmarks": [
             {"ticker": "^HSI", "name": "Hang Seng Index"},
-            {"ticker": "^HSTECH", "name": "Hang Seng TECH"},
+            {"ticker": "3033.HK", "name": "Hang Seng TECH ETF"},
             {"ticker": "^HSCE", "name": "HSCEI"},
         ],
         "quick_picks": [

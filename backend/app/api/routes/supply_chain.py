@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import re
+
 from fastapi import APIRouter, HTTPException, Query
 
 from app.pipeline import runner as _runner  # noqa: F401 — ensures sys.path patch
@@ -12,15 +14,28 @@ from config.supply_chain_data import SUPPLY_CHAIN_DATA  # type: ignore[import]
 
 router = APIRouter(tags=["supply-chain"])
 
+_HKEX_NUMERIC_RE = re.compile(r"^(\d{1,4})\.HK$")
+
+
+def _canonicalize_ticker(raw: str) -> str:
+    """Normalize ticker symbols, left-padding numeric HKEX codes to 4 digits."""
+    cleaned = re.sub(r"\s+", "", raw.strip()).upper()
+    match = _HKEX_NUMERIC_RE.match(cleaned)
+    if match:
+        return f"{match.group(1).zfill(4)}.HK"
+    return cleaned
+
 
 @router.get(
     "/supply-chain",
     summary="List sectors that have curated supply chain data",
 )
 async def list_supply_chain_sectors(
-    market: str | None = Query(default=None, description="us | hk"),
+    market: str | None = Query(default=None, description="us | hk | all"),
 ) -> list[dict]:
-    wanted = market.strip().lower() if market else None
+    wanted = market.strip().lower() if market and market.strip() else None
+    if wanted == "all":
+        wanted = None
     return [
         {
             "id": sid,
@@ -29,8 +44,38 @@ async def list_supply_chain_sectors(
             "market": data.get("market", "us"),
         }
         for sid, data in SUPPLY_CHAIN_DATA.items()
-        if wanted is None or data.get("market", "us") == wanted
+        if wanted is None or str(data.get("market", "us")).strip().lower() == wanted
     ]
+
+
+@router.get(
+    "/supply-chain/ticker/{ticker}",
+    summary="Reverse-lookup curated supply chain sectors containing a ticker",
+)
+async def lookup_supply_chain_by_ticker(ticker: str) -> dict:
+    canonical = _canonicalize_ticker(ticker)
+    matches: list[dict] = []
+    if canonical:
+        for sid, data in SUPPLY_CHAIN_DATA.items():
+            companies = data.get("companies", {})
+            for company_ticker, company in companies.items():
+                if _canonicalize_ticker(company_ticker) == canonical:
+                    matches.append(
+                        {
+                            "id": sid,
+                            "name": data.get("sector_name", sid),
+                            "market": data.get("market", "us"),
+                            "layer": company.get("layer"),
+                            "supplies_to": list(company.get("supplies_to", [])),
+                            "receives_from": list(company.get("receives_from", [])),
+                        }
+                    )
+                    break
+    return {
+        "ticker": canonical,
+        "sectors": matches,
+        "sector_count": len(matches),
+    }
 
 
 @router.get(
@@ -42,10 +87,14 @@ async def get_sector_supply_chain(sector_id: str) -> dict:
     if sector is None:
         raise HTTPException(status_code=404, detail="Sector not found")
     companies = sector.get("companies", {})
+    key_flows = sector.get("key_flows", [])
     return {
         "id": sector_id,
         "name": sector.get("sector_name", sector_id),
         "description": sector.get("description", ""),
+        "market": sector.get("market", "us"),
+        "company_count": len(companies),
+        "flow_count": len(key_flows),
         "chain_layers": sector.get("chain_layers", []),
         "companies": [
             {
@@ -60,5 +109,5 @@ async def get_sector_supply_chain(sector_id: str) -> dict:
             }
             for ticker, c in companies.items()
         ],
-        "key_flows": sector.get("key_flows", []),
+        "key_flows": key_flows,
     }

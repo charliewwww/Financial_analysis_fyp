@@ -27,12 +27,14 @@ export function RingSVG({
   className,
   format = "percent",
 }: RingSVGProps) {
-  const safeMax = max > 0 ? max : 1;
-  const pct = Math.max(0, Math.min(score / safeMax, 1));
+  const safeMax = Number.isFinite(max) && max > 0 ? max : 1;
+  const safeScore = Number.isFinite(score) ? Math.max(0, score) : 0;
+  const safeSize = Number.isFinite(size) && size > 0 ? size : 144;
+  const pct = Math.max(0, Math.min(safeScore / safeMax, 1));
   const r = 64;
   const circ = 2 * Math.PI * r;
   const offset = circ * (1 - pct);
-  const isWarn = score < warnBelow;
+  const isWarn = safeScore < warnBelow;
 
   // Use CSS variables so dark mode flips automatically.
   const ringColor = isWarn ? "var(--al-bearish)" : "var(--al-gold)";
@@ -40,16 +42,18 @@ export function RingSVG({
   const labelColor = "var(--al-on-surface)";
   const subColor = "var(--al-on-surface-muted)";
 
-  const big = format === "percent" ? Math.round(pct * 100) : formatScore(score);
+  const formattedScore = formatScore(safeScore);
+  const formattedMax = formatScore(safeMax);
+  const big = format === "percent" ? Math.round(pct * 100) : formattedScore;
 
   return (
     <div className={className} style={{ display: "inline-block", textAlign: "center" }}>
       <svg
-        width={size}
-        height={size}
+        width={safeSize}
+        height={safeSize}
         viewBox="0 0 144 144"
         role="img"
-        aria-label={`Score ${score} of ${safeMax}`}
+        aria-label={`Score ${formattedScore} of ${formattedMax}`}
       >
         <circle cx="72" cy="72" r={r} stroke={trackColor} strokeWidth={8} fill="none" />
         <circle
@@ -73,6 +77,8 @@ export function RingSVG({
           fontWeight={800}
           fill={labelColor}
           fontFamily="var(--font-manrope), ui-sans-serif, system-ui, sans-serif"
+          className="tabular-nums"
+          style={{ fontVariantNumeric: "tabular-nums" }}
         >
           {big}
           {format === "percent" ? (
@@ -88,8 +94,10 @@ export function RingSVG({
           fontSize="10"
           fill={subColor}
           fontFamily="var(--font-inter), ui-sans-serif, system-ui, sans-serif"
+          className="tabular-nums"
+          style={{ fontVariantNumeric: "tabular-nums" }}
         >
-          {formatScore(score)}/{safeMax}
+          {formattedScore}/{formattedMax}
         </text>
       </svg>
     </div>

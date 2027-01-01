@@ -24,10 +24,13 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    DateTime,
     Float,
     Index,
     Integer,
+    JSON,
     MetaData,
+    String,
     Table,
     Text,
     UniqueConstraint,
@@ -643,6 +646,37 @@ pipeline_batch_items = Table(
 )
 
 
+# ── ticker_dossiers ───────────────────────────────────────────────
+# Stage-2 on-demand institutional research dossiers + verifiable Audit Proof
+# ledgers synthesized from persisted Stage-1 specialist signal cards.
+
+ticker_dossiers = Table(
+    "ticker_dossiers",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("ticker", String(20), nullable=False),
+    Column("user_email", String(255), nullable=True),
+    Column("consensus_signal", String(20), nullable=False),
+    Column("conviction", Float, nullable=False),
+    Column("evidence_score_pct", Integer, nullable=False),
+    Column("executive_summary", Text, nullable=False),
+    Column("full_markdown", Text, nullable=False),
+    Column("sections", JSON, nullable=False),
+    Column("scenarios", JSON, nullable=False),
+    Column("audit_claims", JSON, nullable=False),
+    Column("evidence_math", JSON, nullable=False),
+    Column("raw_data_locker", JSON, nullable=False),
+    Column("outcome_receipt", JSON, nullable=True),
+    Column("sources", JSON, nullable=False),
+    Column("source_card_ids", JSON, nullable=False),
+    Column("model_used", String(100), nullable=False),
+    Column("generated_at", DateTime(timezone=True), nullable=False),
+    Index("ix_ticker_dossiers_ticker", "ticker"),
+    Index("ix_ticker_dossiers_user_email", "user_email"),
+    Index("ix_ticker_dossiers_generated_at", "generated_at"),
+)
+
+
 # ══════════════════════════════════════════════════════════════════
 # DDL HELPER
 # ══════════════════════════════════════════════════════════════════
@@ -1032,6 +1066,32 @@ async def create_all_tables(engine) -> None:
                 decided_at   TEXT,
                 decided_by   TEXT
             )""",
+            """CREATE TABLE IF NOT EXISTS ticker_dossiers (
+                id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                ticker             TEXT NOT NULL,
+                user_email         TEXT,
+                consensus_signal   TEXT NOT NULL,
+                conviction         REAL NOT NULL,
+                evidence_score_pct INTEGER NOT NULL,
+                executive_summary  TEXT NOT NULL,
+                full_markdown      TEXT NOT NULL,
+                sections           TEXT NOT NULL,
+                scenarios          TEXT NOT NULL,
+                audit_claims       TEXT NOT NULL,
+                evidence_math      TEXT NOT NULL,
+                raw_data_locker    TEXT NOT NULL,
+                outcome_receipt    TEXT,
+                sources            TEXT NOT NULL,
+                source_card_ids    TEXT NOT NULL,
+                model_used         TEXT NOT NULL,
+                generated_at       TEXT NOT NULL
+            )""",
+            """CREATE INDEX IF NOT EXISTS ix_ticker_dossiers_ticker
+               ON ticker_dossiers (ticker)""",
+            """CREATE INDEX IF NOT EXISTS ix_ticker_dossiers_user_email
+               ON ticker_dossiers (user_email)""",
+            """CREATE INDEX IF NOT EXISTS ix_ticker_dossiers_generated_at
+               ON ticker_dossiers (generated_at)""",
         ]
         async with engine.begin() as conn:
             for ddl in _SQLITE_DDL:

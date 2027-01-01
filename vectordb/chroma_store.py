@@ -33,7 +33,8 @@ import os
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING
 
 logger = logging.getLogger(__name__)
@@ -132,6 +133,62 @@ def is_available() -> bool:
 # INGEST: Store documents in the vector DB
 # ═══════════════════════════════════════════════════════════════════
 
+_ISO_DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def _parse_published_ts(raw: object) -> int | None:
+    """Parse an article's published timestamp to UTC Unix epoch seconds, or None."""
+    if isinstance(raw, datetime):
+        dt_utc = (
+            raw.replace(tzinfo=timezone.utc)
+            if raw.tzinfo is None
+            else raw.astimezone(timezone.utc)
+        )
+        return int(dt_utc.timestamp())
+    if isinstance(raw, date):
+        return int(datetime(raw.year, raw.month, raw.day, tzinfo=timezone.utc).timestamp())
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or text.lower() == "unknown":
+        return None
+    # Full ISO-8601 datetime or date
+    iso_candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        if len(text) == 10 and _ISO_DATE_PREFIX_RE.match(text):
+            d = date.fromisoformat(text)
+            return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
+        dt = datetime.fromisoformat(iso_candidate)
+        dt_utc = (
+            dt.replace(tzinfo=timezone.utc)
+            if dt.tzinfo is None
+            else dt.astimezone(timezone.utc)
+        )
+        return int(dt_utc.timestamp())
+    except ValueError:
+        pass
+    # RFC-2822 RSS dates (e.g. "Thu, 11 Jun 2026 14:00:00 GMT")
+    try:
+        dt = parsedate_to_datetime(text)
+        if dt is not None:
+            dt_utc = (
+                dt.replace(tzinfo=timezone.utc)
+                if dt.tzinfo is None
+                else dt.astimezone(timezone.utc)
+            )
+            return int(dt_utc.timestamp())
+    except Exception:
+        pass
+    # Fallback: ISO date prefix
+    if len(text) >= 10 and _ISO_DATE_PREFIX_RE.match(text):
+        try:
+            d = date.fromisoformat(text[:10])
+            return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
+        except ValueError:
+            return None
+    return None
+
+
 def ingest_articles(
     articles: list,
     sector_id: str,
@@ -182,9 +239,11 @@ def ingest_articles(
             tag = article.get("relevance") or article.get("relevance_tag") or ""
         ticker_match = re.search(r"ticker(?:-search)?:([A-Za-z0-9.\-]+)", str(tag))
         ticker = ticker_match.group(1).upper() if ticker_match else ""
+        pub_clean = str(published or "").strip()
+        pub_ts = _parse_published_ts(pub_clean)
         meta = {
             "source": source[:100],
-            "published": published[:20],
+            "published": pub_clean[:32],
             "sector_id": sector_id,
             "run_id": run_id,
             "link": link[:500],
@@ -193,6 +252,8 @@ def ingest_articles(
             "ingested_at": datetime.now(timezone.utc).isoformat()[:19],
             "doc_type": "news",
         }
+        if pub_ts is not None:
+            meta["published_ts"] = pub_ts
 
         doc_id = f"{run_id}_{sector_id}_news_{i}"
         docs.append(doc)

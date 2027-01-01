@@ -1,37 +1,45 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
+import { Moon, Sun } from "lucide-react";
 
-type Theme = "light" | "dark";
-
-function readInitialTheme(): Theme {
-  if (typeof window === "undefined") return "dark";
-  const stored = (localStorage.getItem("marketpulse-theme") ?? localStorage.getItem("alpha-lens-theme")) as Theme | null;
-  if (stored === "light" || stored === "dark") return stored;
-  return window.matchMedia("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
-}
+import { playDeskSound } from "@/lib/desk-audio";
+import {
+  getServerThemeSnapshot,
+  getThemeSnapshot,
+  subscribeTheme,
+  toggleTheme,
+  type Theme,
+} from "@/lib/theme";
 
 export function ThemeToggle() {
-  const [theme, setTheme] = useState<Theme>(readInitialTheme);
+  const theme = useSyncExternalStore(
+    subscribeTheme,
+    getThemeSnapshot,
+    getServerThemeSnapshot,
+  );
 
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === "dark") root.classList.add("dark");
-    else root.classList.remove("dark");
-    localStorage.setItem("marketpulse-theme", theme);
-  }, [theme]);
+  const nextTheme: Theme = theme === "dark" ? "light" : "dark";
 
   return (
     <button
+      type="button"
+      data-testid="theme-toggle-btn"
       aria-label="Toggle theme"
-      title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-      onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-      className="text-sm rounded-md border border-border px-2 py-1 hover:bg-muted/40 transition-colors"
+      aria-pressed={theme === "dark"}
+      title={`Switch to ${nextTheme} mode`}
+      onClick={() => {
+        playDeskSound("tick");
+        toggleTheme();
+      }}
+      className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-white text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:bg-[#1e293b] print:hidden"
       suppressHydrationWarning
     >
-      {theme === "dark" ? "☾" : "☀"}
+      {theme === "dark" ? (
+        <Sun className="size-4" aria-hidden />
+      ) : (
+        <Moon className="size-4" aria-hidden />
+      )}
     </button>
   );
 }
