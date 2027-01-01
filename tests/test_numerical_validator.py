@@ -2027,6 +2027,364 @@ class TestWave5QuarterlyEpsExcerptsAndSupportLists:
         assert cvx_bad.hard_discrepancy_count == 1
 
 
+class TestWave6ADollarDistanceToSupportHygiene:
+    """Wave 6A regressions & adversarial probes: dollar-distance-to-support,
+    parenthetical upside/downside/room deltas, offset-bridged technical levels
+    ('major support lies $16.83 lower at $250.28'), '$X down to $Y' pairs,
+    and coordinated named-indicator level pairs — with 100% adversarial spot capture."""
+
+    def test_parenthetical_upside_downside_room_to_level_deltas_no_false_flags(self):
+        """Wave 5B ExOff Group A: parenthetical dollar distances immediately after
+        referenced support/resistance levels classify as price_delta, never spot price."""
+        analysis = (
+            "AMZN at $228.68 sits 1.2% above $225.94 support and above SMA50 ($227.86). "
+            "Upside to $242.06 resistance ($13.38) far exceeds downside to $225.94 support ($2.74).\n"
+            "CVX at $129.11: With downside to $124.68 support ($4.43) exceeding immediate upside "
+            "to $130.62 resistance ($1.51), risk skew is cautious.\n"
+            "GOOGL at $222.69 holds above SMA50 ($219.16) with symmetric room to $234.11 resistance "
+            "($11.42) versus $211.65 support ($11.04).\n"
+        )
+        prices = [
+            {"ticker": "AMZN", "price": 228.68},
+            {"ticker": "CVX", "price": 129.11},
+            {"ticker": "GOOGL", "price": 222.69},
+        ]
+        technicals = [
+            {"ticker": "AMZN", "sma_50": 227.86, "support_level": 225.94, "resistance_level": 242.06},
+            {"ticker": "CVX", "support_level": 124.68, "resistance_level": 130.62},
+            {"ticker": "GOOGL", "sma_50": 219.16, "support_level": 211.65, "resistance_level": 234.11},
+        ]
+        res = validate_numbers(analysis, prices, technicals)
+        assert res.status == "PASSED", res.to_markdown()
+        assert res.hard_discrepancy_count == 0
+        assert res.discrepancy_count == 0
+        deltas = {
+            (c.ticker, round(c.claimed_value, 2))
+            for c in res.checks
+            if c.claim_type == "price_delta"
+        }
+        assert {
+            ("AMZN", 13.38),
+            ("AMZN", 2.74),
+            ("CVX", 4.43),
+            ("CVX", 1.51),
+            ("GOOGL", 11.42),
+            ("GOOGL", 11.04),
+        } <= deltas
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in res.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("AMZN", "resistance_level", 242.06) in verified
+        assert ("AMZN", "support_level", 225.94) in verified
+        assert ("CVX", "support_level", 124.68) in verified
+        assert ("CVX", "resistance_level", 130.62) in verified
+        assert ("GOOGL", "resistance_level", 234.11) in verified
+        assert ("GOOGL", "support_level", 211.65) in verified
+
+    def test_technical_level_relative_offset_bridge_verifies_level_and_ignores_delta(self):
+        """Wave 5B ExOff Group B: 'major support lies $16.83 lower at $250.28',
+        'with major support $29.05 below at $272.60', '52W high just $4.46 away ($205.02)',
+        'resistance lies $13.38 higher at $242.06', and 'SMA50 sits $0.82 below at $227.86'
+        classify the offset as price_delta and actively VERIFY the target technical level."""
+        analysis = (
+            "JPM at $267.11 sits just $0.30 below $267.41 resistance, while major support lies "
+            "$16.83 lower at $250.28.\n"
+            "AMZN at $193.06 has RSI 78.4 and major support lies $25.74 lower at $167.32, "
+            "while SMA50 sits $2.82 below at $190.24.\n"
+            "GOOGL spot ($200.56) sits near resistance ($200.56) with the 52W high just $4.46 away "
+            "($205.02), while major support lies $19.77 lower at $180.79.\n"
+            "AVGO at $301.64 trades on thin volume, with major support $29.05 below at $272.60 "
+            "and resistance sitting $13.36 higher at $315.00.\n"
+        )
+        prices = [
+            {"ticker": "JPM", "price": 267.11},
+            {"ticker": "AMZN", "price": 193.06},
+            {"ticker": "GOOGL", "price": 200.56},
+            {"ticker": "AVGO", "price": 301.64},
+        ]
+        technicals = [
+            {"ticker": "JPM", "support_level": 250.28, "resistance_level": 267.41},
+            {"ticker": "AMZN", "support_level": 167.32, "sma_50": 190.24},
+            {"ticker": "GOOGL", "support_level": 180.79, "resistance_level": 200.56, "52w_high": 205.02},
+            {"ticker": "AVGO", "support_level": 272.60, "resistance_level": 315.00},
+        ]
+        res = validate_numbers(analysis, prices, technicals)
+        assert res.status == "PASSED", res.to_markdown()
+        assert res.hard_discrepancy_count == 0
+        assert res.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in res.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("JPM", "support_level", 250.28) in verified
+        assert ("AMZN", "support_level", 167.32) in verified
+        assert ("AMZN", "sma_50", 190.24) in verified
+        assert ("GOOGL", "support_level", 180.79) in verified
+        assert ("GOOGL", "week_52_high", 205.02) in verified
+        assert ("AVGO", "support_level", 272.60) in verified
+        assert ("AVGO", "resistance_level", 315.00) in verified
+        deltas = {
+            (c.ticker, round(c.claimed_value, 2))
+            for c in res.checks
+            if c.claim_type == "price_delta"
+        }
+        assert {
+            ("JPM", 16.83),
+            ("AMZN", 25.74),
+            ("AMZN", 2.82),
+            ("GOOGL", 19.77),
+            ("GOOGL", 4.46),
+            ("AVGO", 29.05),
+            ("AVGO", 13.36),
+        } <= deltas
+
+    def test_fabricated_technical_level_behind_relative_offset_still_flags(self):
+        """Offset-bridged technical levels and upside/downside parenthetical levels
+        must still catch fabricated support/resistance."""
+        res = validate_numbers(
+            "JPM at $267.11: major support lies $16.83 lower at $190.00.",
+            [{"ticker": "JPM", "price": 267.11}],
+            [{"ticker": "JPM", "support_level": 250.28}],
+        )
+        assert res.status == "PASSED WITH WARNINGS"
+        assert res.discrepancy_count == 1
+        assert any(
+            c.ticker == "JPM"
+            and c.claim_type == "support_level"
+            and round(c.claimed_value, 2) == 190.00
+            and c.status == "DISCREPANCY"
+            for c in res.checks
+        )
+
+        res_paren = validate_numbers(
+            "AMZN at $228.68: Upside to $350.00 resistance ($13.38).",
+            [{"ticker": "AMZN", "price": 228.68}],
+            [{"ticker": "AMZN", "resistance_level": 242.06}],
+        )
+        assert res_paren.status == "PASSED WITH WARNINGS"
+        assert res_paren.discrepancy_count == 1
+        assert any(
+            c.ticker == "AMZN"
+            and c.claim_type == "resistance_level"
+            and round(c.claimed_value, 2) == 350.00
+            and c.status == "DISCREPANCY"
+            for c in res_paren.checks
+        )
+
+    def test_dollar_delta_down_up_to_and_headroom_buffer_to_levels_no_false_flags(self):
+        """Wave 5B ExOff Group C: '$23.41 down to $222.50', '$31.37 down to $213.04',
+        '$19.72 down to $288.55', '$13.38 up to $242.06', and 'headroom/buffer/cushion to $X'."""
+        analysis = (
+            'JPM at $245.91: "Unfavorable $0.38 upside to $246.29 vs $23.41 down to $222.50 at RSI 85.1"\n'
+            'AMZN at $244.41: "Rising VIX (19.08) and $9.59 headroom to $254.00 vs $31.37 down to $213.04"\n'
+            'CVX at $148.18: tight $0.32 headroom to $148.50 resistance vs $19.72 down to $128.46 limits asymmetry.\n'
+            'NVDA at $177.12 has $8.42 buffer above SMA50 ($168.70), $12.10 cushion above support ($165.02), '
+            '$12.10 buffer to $165.02, $8.42 margin of safety above $168.70, and $15.00 up to $192.12 resistance; '
+            'buffer to SMA50 ($168.70) stands at $8.42.\n'
+        )
+        prices = [
+            {"ticker": "JPM", "price": 245.91},
+            {"ticker": "AMZN", "price": 244.41},
+            {"ticker": "CVX", "price": 148.18},
+            {"ticker": "NVDA", "price": 177.12},
+        ]
+        technicals = [
+            {"ticker": "JPM", "support_level": 222.50, "resistance_level": 246.29, "rsi_14": 85.1},
+            {"ticker": "AMZN", "support_level": 213.04, "resistance_level": 254.00},
+            {"ticker": "CVX", "support_level": 128.46, "resistance_level": 148.50},
+            {"ticker": "NVDA", "sma_50": 168.70, "support_level": 165.02, "resistance_level": 192.12},
+        ]
+        res = validate_numbers(analysis, prices, technicals)
+        assert res.status == "PASSED", res.to_markdown()
+        assert res.hard_discrepancy_count == 0
+        assert res.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in res.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("CVX", "resistance_level", 148.50) in verified
+        assert ("NVDA", "sma_50", 168.70) in verified
+        assert ("NVDA", "support_level", 165.02) in verified
+        assert ("NVDA", "resistance_level", 192.12) in verified
+
+    def test_coordinated_named_indicator_or_level_pair_no_false_flags(self):
+        """Wave 5B ExOff Group D: 'Pullback toward SMA20 ($287.54) or $272.60' and
+        HK$/CCY equivalents verify SMA20 without flagging the secondary level as spot."""
+        analysis = (
+            'AVGO at $301.64: "Pullback on thin 0.73x volume toward SMA20 ($287.54) or $272.60"\n'
+            '0700.HK at HK$513.02: Watch below SMA50 (HK$490.00) or HK$465.00; '
+            'major support lies HK$48.02 lower at HK$465.00.\n'
+            'ASSET_01 at $1426.5462: Upside to $1513.4699 resistance ($86.9237) vs '
+            '$45.6444 down to $1380.9018.\n'
+        )
+        prices = [
+            {"ticker": "AVGO", "price": 301.64},
+            {"ticker": "0700.HK", "price": 513.02, "currency": "HKD"},
+            {"ticker": "ASSET_01", "price": 1426.5462, "currency": "CCY"},
+        ]
+        technicals = [
+            {"ticker": "AVGO", "sma_20": 287.54, "support_level": 272.60},
+            {"ticker": "0700.HK", "sma_50": 490.00, "support_level": 465.00},
+            {"ticker": "ASSET_01", "resistance_level": 1513.4699, "support_level": 1380.9018},
+        ]
+        res = validate_numbers(analysis, prices, technicals)
+        assert res.status == "PASSED", res.to_markdown()
+        assert res.hard_discrepancy_count == 0
+        assert res.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in res.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("AVGO", "sma_20", 287.54) in verified
+        assert ("0700.HK", "sma_50", 490.00) in verified
+        assert ("0700.HK", "support_level", 465.00) in verified
+        assert ("ASSET_01", "resistance_level", 1513.47) in verified
+
+    @pytest.mark.parametrize(
+        "label,analysis,prices,technicals",
+        [
+            (
+                "bare_price_above_support",
+                "AMZN price $500 above support.",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "support_level": 225.94}],
+            ),
+            (
+                "solo_ticker_price_above_support",
+                "price $500 above support",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "support_level": 225.94}],
+            ),
+            (
+                "solo_ticker_trading_at",
+                "trading at $500",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [],
+            ),
+            (
+                "solo_ticker_spot_with_cushion",
+                "spot $500 with $10 cushion",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "support_level": 225.94}],
+            ),
+            (
+                "spot_with_cushion_above_support",
+                "AMZN spot $500 with $10 cushion above $225.94 support.",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "support_level": 225.94}],
+            ),
+            (
+                "cross_sentence_paren_spot_after_cushion",
+                "AMZN has $10 cushion above support. Spot ($500.00).",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "support_level": 225.94}],
+            ),
+            (
+                "same_sentence_paren_spot_after_upside_level",
+                "AMZN upside to $242.06 resistance, spot ($500.00).",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "resistance_level": 242.06}],
+            ),
+            (
+                "fabricated_spot_next_to_valid_parenthetical_upside",
+                "AMZN trades at $500.00 with upside to $242.06 resistance ($13.38).",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "resistance_level": 242.06}],
+            ),
+            (
+                "unlabeled_trades_delta_lower_at_spot",
+                "AMZN trades $10 lower at $500.00.",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "support_level": 225.94}],
+            ),
+            (
+                "support_prior_clause_then_trades_lower_at_spot",
+                "AMZN support at $225.94, while stock trades $10 lower at $500.00.",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "support_level": 225.94}],
+            ),
+            (
+                "spot_is_down_to_fabricated",
+                "AMZN is down to $500.00 today.",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [],
+            ),
+            (
+                "spot_fell_down_to_fabricated",
+                "AMZN fell down to $500.00 today.",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [],
+            ),
+            (
+                "spot_prefixed_down_to_fabricated",
+                "AMZN trades at $228.68 down to $500.00.",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [],
+            ),
+            (
+                "spot_before_down_to_support",
+                "AMZN spot $500.00 down to $225.94 support.",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "support_level": 225.94}],
+            ),
+            (
+                "price_before_lower_at_support",
+                "AMZN price $500.00 lower at $225.94.",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "support_level": 225.94}],
+            ),
+            (
+                "margin_of_safety_at_fabricated_spot",
+                "1299.HK cannot measure margin of safety at HK$150.00.",
+                [{"ticker": "1299.HK", "price": 77.56, "currency": "HKD"}],
+                [],
+            ),
+            (
+                "fabricated_spot_before_coord_sma_or_level",
+                "AVGO trades at $500.00 below SMA20 ($287.54) or $272.60.",
+                [{"ticker": "AVGO", "price": 301.64}],
+                [{"ticker": "AVGO", "sma_20": 287.54, "support_level": 272.60}],
+            ),
+            (
+                "hkex_fabricated_spot_with_valid_cushion_and_offset",
+                "0700.HK trades at HK$680.00 with HK$16.80 cushion; major support lies HK$16.80 lower at HK$496.22.",
+                [{"ticker": "0700.HK", "price": 513.02, "currency": "HKD"}],
+                [{"ticker": "0700.HK", "support_level": 496.22}],
+            ),
+            (
+                "terse_spot_before_resistance_paren_without_delta_head",
+                "AMZN $500.00 resistance ($242.06).",
+                [{"ticker": "AMZN", "price": 228.68}],
+                [{"ticker": "AMZN", "resistance_level": 242.06}],
+            ),
+            (
+                "blinded_fabricated_spot_with_parenthetical_upside",
+                "ASSET_01 trades at $2100.0000 with upside to $1513.4699 resistance ($86.9237).",
+                [{"ticker": "ASSET_01", "price": 1426.5462, "currency": "CCY"}],
+                [{"ticker": "ASSET_01", "resistance_level": 1513.4699}],
+            ),
+        ],
+    )
+    def test_wave6a_adversarial_fabricated_spot_prices_hard_flagged(
+        self, label, analysis, prices, technicals
+    ):
+        """100% of adversarial fabricated spot-price probes adjacent to cushion/buffer/offset/
+        down-to/margin-of-safety/SMA phrasing MUST remain hard-flagged as claim_type='price'."""
+        res = validate_numbers(analysis, prices, technicals)
+        assert res.status == "FAILED", f"{label}: got {res.status}, checks={res.checks}"
+        assert res.hard_discrepancy_count >= 1, f"{label}: hard={res.hard_discrepancy_count}, checks={res.checks}"
+        assert any(
+            c.status == "DISCREPANCY" and c.claim_type == "price" and c.is_hard_error
+            for c in res.checks
+        ), f"{label}: missing hard price discrepancy in {res.checks}"
+
+
+
 
 
 

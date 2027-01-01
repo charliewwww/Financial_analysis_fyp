@@ -1192,7 +1192,9 @@ _PRICE_LEVEL_CUES = (
     "slide to", "slides to", "move toward", "move to ",
     "bounce to", "bounces to", "bounce back to", "bounce off", "rebound off", "rebounds off",
     "snapback to", "melt-up to", "dislocation off",
-    "toward ", "towards ", "downside to", "upside to", "room to ", "gap to ", "cap to ",
+    "toward ", "towards ", "downside to", "upside to",
+    "room to ", "headroom to ", "cushion to ", "buffer to ", "runway to ", "distance to ", "spread to ",
+    "gap to ", "cap to ",
     "drop to", "drops to", "fall to", "falls to", "cut to", "raised to", "implying", "implied",
     "as low as ", "as high as ",
     "average price", "repurchase", "buyback",
@@ -1276,7 +1278,7 @@ _PRICE_DELTA_AFTER_NOUN_RE = re.compile(
     r'(?:(?:price|dollar|downside|upside|net|daily|weekly|intraday|tactical|'
     r'technical|near-term|immediate|remaining|total|extra|additional|thin|tight|'
     r'support|resistance|sma(?:\d+)?|52[\s-]?w(?:eek|k)?|band|bb|bollinger)\s+){0,2}'
-    r'(?:cushion|buffer|gap|spread|distance|headroom|room|runway|'
+    r'(?:cushion|buffer|gap|spread|distance|headroom|room|runway|margin\s+of\s+safety|'
     r'cap(?=\s+(?:to|above|below|under)\b)|'
     r'upside|downside|offset|delta|difference|discount|premium|drop|decline|slide|rally|'
     r'gain|loss|move|swing|pullback|drawdown)\b',
@@ -1284,11 +1286,12 @@ _PRICE_DELTA_AFTER_NOUN_RE = re.compile(
 )
 
 # Predicate cushion/buffer value separated by a parenthetical reference level, e.g.
-# "buffer above SMA50 (HK$82.46) is only HK$0.56".
+# "buffer above SMA50 (HK$82.46) is only HK$0.56",
+# "buffer to SMA50 ($227.86) stands at $0.82".
 _PRICE_DELTA_SUBJECT_IS_BEFORE_RE = re.compile(
-    r'\b(?:cushion|buffer|gap|spread|distance|headroom|room|upside|downside)\s+'
+    r'\b(?:cushion|buffer|gap|spread|distance|headroom|room|runway|upside|downside)\s+'
     r'(?:above|below|under|over|to|from|between)\b(?:[^.;,]|\.\d)*'
-    r'\bis\s+(?:now\s+|still\s+|currently\s+)?'
+    r'\b(?:is|stands\s+at|sits\s+at|remains(?:\s+at)?)\s+(?:now\s+|still\s+|currently\s+)?'
     r'(?:only\s+|just\s+|barely\s+|merely\s+|roughly\s+|about\s+|approximately\s+|~)?\s*$',
     re.IGNORECASE,
 )
@@ -1298,7 +1301,8 @@ _PRICE_DELTA_AFTER_DIR_RE = re.compile(
     r'(?:'
         r'(?:(?:left|remaining|hold)\s+)?\b(?:above|below|under|over|beneath|away(?:\s+from)?|overhead|short\s+of|shy\s+of|'
         r'separat(?:es|ing|ed))\b'
-        r'|\bto\s+(?:its\s+|the\s+)?(?:(?:immediate|near-term|key|major|primary)\s+)?'
+        r'|\b(?:down|up)\s+to\s+~?' + _PRICE_START_PAT
+        + r'|\bto\s+(?:its\s+|the\s+)?(?:(?:immediate|near-term|key|major|primary)\s+)?'
         r'(?:sma\s*(?:\(\s*(?:200|50|20)\s*\)|[\s_-]?(?:200|50|20)\b)|\d+-?day\s+(?:sma|ma)|support|resistance|'
         r'52[\s-]?w(?:eek|k)?\s+(?:high|low)|(?:upper|lower)\s+(?:bollinger|band|bb\b)|'
         + _PRICE_TOKEN_PAT + r'\s+(?:(?:immediate|near-term|key|major|primary)\s+)?(?:support|resistance|sma\d*|52[\s-]?w))'
@@ -1307,6 +1311,67 @@ _PRICE_DELTA_AFTER_DIR_RE = re.compile(
         r'sma|52[\s-]?w|high|low|peak|trough|floor|ceiling|target|band|ma\b|'
         r'moving\s+average|(?:hk|us)?\$\d|ccy\s+\d)'
     r')',
+    re.IGNORECASE,
+)
+
+# Relative offset directly following a preceding technical label and introducing the
+# actual level, e.g. "major support lies $16.83 lower at $250.28",
+# "with major support $29.05 below at $272.60", "resistance sits $13.38 higher at $242.06",
+# "with the 52W high just $4.46 away ($205.02)", "major support lies $16.83 lower."
+_PRICE_DELTA_TECH_OFFSET_AFTER_RE = re.compile(
+    r'^\s*(?:\([^)]*%\s*\)\s*)?'
+    r'(?:'
+        r'(?:lower|higher|below|above|under|over|down|up|away|overhead)\s+'
+        r'(?:(?:spot|current\s+price)\s+)?'
+        r'(?:(?:at|near|around)\s*~?' + _PRICE_START_PAT + r'|\(\s*~?' + _PRICE_START_PAT + r')'
+        r'|(?:lower|higher)\s*(?:$|[,.;)\]]|\b(?:than|from|vs\.?|versus|and|while)\b)'
+    r')',
+    re.IGNORECASE,
+)
+
+# Bridging relative offset between a preceding technical label and its actual price level:
+# "major support lies $16.83 lower at $250.28" -> strip "$16.83 lower at " so $250.28
+# inherits `support_level` and is verified against ta_data["support_level"].
+_PREV_DELTA_BRIDGE_RE = re.compile(
+    r'(?:only\s+|just\s+|barely\s+|merely\s+|roughly\s+|about\s+|approximately\s+|~)?'
+    + _PRICE_TOKEN_PAT
+    + r'\s*(?:\([^)]*%\s*\)\s*)?'
+    r'(?:lower|higher|below|above|under|over|down|up|away|overhead)'
+    r'(?:\s+(?:spot|current\s+price))?'
+    r'\s*(?:(?:at|near|around)\s*~?|\(\s*~?)\s*$',
+    re.IGNORECASE,
+)
+
+# Guard preventing parenthetical spot mentions ("Spot ($500.00)", "price ($500.00)")
+# from ever being misread as parenthetical cushion/distance deltas.
+_PAREN_SPOT_BEFORE_RE = re.compile(
+    r'\b(?:spot(?:\s+price)?|price|close|closing\s+price|last|quote|stock|shares?)\s*'
+    r'\(\s*(?:only\s+|just\s+|roughly\s+|about\s+|approximately\s+|~)?\s*(?:[\*_`]+)?\s*$',
+    re.IGNORECASE,
+)
+
+# Clause-local parenthetical dollar distance directly after a delta noun or after a
+# referenced technical level within an upside/downside/room/cushion/buffer clause:
+#   "Upside to $242.06 resistance ($13.38) far exceeds downside to $225.94 support ($2.74)"
+#   "symmetric room to $234.11 resistance ($11.42) versus $211.65 support ($11.04)"
+#   "downside cushion to $164.53 support ($12.17)"
+_PRICE_DELTA_PAREN_LEVEL_BEFORE_RE = re.compile(
+    r'\b(?:cushion|buffer|gap|spread|distance|headroom|runway|room|upside|downside)'
+    r'(?:'
+        r'\b'
+        r'|'
+        r'\b(?:[^.;]|(?<=\d)\.(?=\d))*?'
+        + _PRICE_TOKEN_PAT
+        + r'(?:\s*(?:[\*_`]+)?\s*'
+        r'(?:(?:immediate|near-term|key|major|primary|static|dynamic|critical|52[\s-]?w(?:eek|k)?)\s+){0,2}'
+        r'(?:support|resistance|floor|ceiling|high|low|level|zone|band|target|'
+        r'sma(?:\s*\(\s*(?:200|50|20)\s*\)|[\s_-]?(?:200|50|20)\b|\b)|'
+        r'(?:200|50|20)[\s-]?day\s+(?:sma|ma))'
+        r'(?:\s+(?:level|zone|band))?)?'
+    r')'
+    r'\s*(?:[\*_`]+)?\s*\(\s*'
+    r'(?:[+-]?\d+(?:\.\d+)?%\s*(?:,|/|or)\s*)?'
+    r'(?:only\s+|just\s+|roughly\s+|about\s+|approximately\s+|~)?\s*(?:[\*_`]+)?\s*$',
     re.IGNORECASE,
 )
 
@@ -1584,6 +1649,22 @@ _POST_LABEL_PAREN_DELTA_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Bare parenthetical distance right after a post-positional level label inside an
+# upside/downside/room/cushion clause: "Upside to $242.06 resistance ($13.38)".
+_POST_LABEL_BARE_PAREN_DELTA_RE = re.compile(
+    r'^\s*(?:[\*_`]+)?(?:\s+(?:level|zone|area|band|line))?\s*\(\s*'
+    r'(?:[+-]?\d+(?:\.\d+)?%\s*(?:,|/|or)\s*)?'
+    r'(?:only\s+|just\s+|roughly\s+|about\s+|approximately\s+|~)?'
+    + _PRICE_TOKEN_PAT
+    + r'\s*(?:\)|,|/)',
+    re.IGNORECASE,
+)
+
+_DELTA_HEAD_NOUN_RE = re.compile(
+    r'\b(?:cushion|buffer|gap|spread|distance|headroom|runway|room|upside|downside)\b',
+    re.IGNORECASE,
+)
+
 # Bridges connecting a generic post-positional role ("resistance"/"support") to a
 # specific indicator describing the SAME price level (e.g. "$173.92 resistance at 50-day SMA",
 # "$139.31 (support / 20-day SMA)", "$139.31 support (20-day SMA)").
@@ -1614,6 +1695,8 @@ _POST_PAREN_CLOSE_ONLY_RE = re.compile(
 def _match_post_positional(
     raw_after: str,
     patterns: list[tuple[str, str]],
+    *,
+    allow_bare_paren_delta: bool = False,
 ) -> str | None:
     """Match a post-positional qualifier that directly modifies the current price.
 
@@ -1713,7 +1796,17 @@ def _match_post_positional(
             # (unless it's a bare post-label followed by a parenthetical delta/ATR note)
             abs_end = slice_offset + m.end()
             if _INTRODUCES_NEXT_PRICE_RE.match(tail[abs_end:]):
-                if is_paren or not _POST_LABEL_PAREN_DELTA_RE.match(tail[abs_end:]):
+                is_paren_delta = (
+                    not is_paren
+                    and (
+                        _POST_LABEL_PAREN_DELTA_RE.match(tail[abs_end:]) is not None
+                        or (
+                            allow_bare_paren_delta
+                            and _POST_LABEL_BARE_PAREN_DELTA_RE.match(tail[abs_end:]) is not None
+                        )
+                    )
+                )
+                if not is_paren_delta:
                     continue
 
             valid_matches.append((m.start(), m.end(), label))
@@ -1763,7 +1856,14 @@ def _match_post_positional(
     return best_label
 
 
-def _is_price_delta(raw_before: str, raw_after: str, before: str, *, has_direct_tech_before: bool = False) -> bool:
+def _is_price_delta(
+    raw_before: str,
+    raw_after: str,
+    before: str,
+    *,
+    has_direct_tech_before: bool = False,
+    sent_before: str = "",
+) -> bool:
     """True when a dollar figure represents a relative distance/cushion/buffer/offset
     rather than an absolute spot price or technical level."""
     tail = re.sub(r'^[\*_`]+', '', raw_after)
@@ -1794,25 +1894,42 @@ def _is_price_delta(raw_before: str, raw_after: str, before: str, *, has_direct_
     if _PRICE_DELTA_WITHIN_BEFORE_RE.search(raw_before) and _PRICE_DELTA_WITHIN_AFTER_RE.match(tail):
         return True
 
-    # 3. Parenthetical cushion value compared against ATR, e.g.
-    #    "downside cushion to $164.53 support ($12.17, over 2x ATR(14) of $5.43)".
-    #    Guarded by `not has_direct_tech_before` so "buffer above SMA50 (HK$82.46)"
-    #    still verifies HK$82.46 as sma_50.
-    if not has_direct_tech_before and re.search(r'\(\s*(?:only\s+|just\s+|roughly\s+|about\s+|~)?\s*$', raw_before):
+    # 3. Parenthetical distance/cushion value after a referenced level or ATR note, e.g.
+    #    "downside cushion to $164.53 support ($12.17, over 2x ATR(14) of $5.43)",
+    #    "Upside to $242.06 resistance ($13.38) far exceeds downside to $225.94 support ($2.74)",
+    #    "symmetric room to $234.11 resistance ($11.42) versus $211.65 support ($11.04)".
+    #    Guarded by `not has_direct_tech_before` so "buffer above SMA50 (HK$82.46)" still
+    #    verifies HK$82.46 as sma_50, and by `not _PAREN_SPOT_BEFORE_RE` + same-clause
+    #    scoping so "cushion above support. Spot ($500.00)" stays hard-flagged as spot price.
+    if (
+        not has_direct_tech_before
+        and not _PAREN_SPOT_BEFORE_RE.search(raw_before)
+        and re.search(
+            r'\(\s*(?:[+-]?\d+(?:\.\d+)?%\s*(?:,|/|or)\s*)?'
+            r'(?:only\s+|just\s+|roughly\s+|about\s+|approximately\s+|~)?\s*(?:[\*_`]+)?\s*$',
+            raw_before,
+        )
+    ):
         if _PRICE_DELTA_PAREN_ATR_AFTER_RE.match(tail):
             return True
-        if re.search(r'\b(?:cushion|buffer|gap|spread|distance|headroom)\b', raw_before):
+        paren_ctx = sent_before if sent_before else raw_before
+        if _PRICE_DELTA_PAREN_LEVEL_BEFORE_RE.search(paren_ctx):
             return True
 
-    # 4. Unambiguous relative distance to spot / "away" / "overhead" even when a tech
-    #    label appeared earlier ("$400.62 resistance just $9.80 away",
+    # 4. Unambiguous relative distance to spot / "away" / "overhead" or a technical
+    #    offset introducing its own level ("major support lies $16.83 lower at $250.28",
+    #    "with major support $29.05 below at $272.60", "$400.62 resistance just $9.80 away",
     #    "$410.20 resistance is only $3.68 overhead", "$383.71 SMA50 ($7.11 below spot)")
-    if not ends_with_spot_prep and _PRICE_DELTA_DIRECT_SPOT_AFTER_RE.match(tail):
+    if not ends_with_spot_prep and (
+        _PRICE_DELTA_DIRECT_SPOT_AFTER_RE.match(tail)
+        or _PRICE_DELTA_TECH_OFFSET_AFTER_RE.match(tail)
+    ):
         return True
 
     # 5. Directional offset directly after the number ("$0.63 above $176.49 support",
     #    "$5.12 below SMA20", "only $3.43 (+0.5%) above SMA50", "$4.59 left above support",
-    #    "just HK$2.72 to SMA50", "Only $1.28 separates spot from support"),
+    #    "just HK$2.72 to SMA50", "Only $1.28 separates spot from support",
+    #    "$23.41 down to $222.50"),
     #    guarded against spot prepositions ("trades at $341.0 below SMA50") and
     #    preceding technical labels ("20-day SMA is $139.31 above key support"),
     #    except when an explicit small-distance quantifier ("just/only/barely/merely")
@@ -2003,6 +2120,22 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
         pos = before.rfind(sep)
         if pos != -1:
             before = before[pos + len(sep):]
+    # Preserve a preceding technical label across a bridging relative offset, e.g.
+    # "major support lies $16.83 lower at $250.28",
+    # "with major support $29.05 below at $272.60",
+    # "with the 52W high just $4.46 away ($205.02)",
+    # without ever hiding an unlabeled spot claim like "NVDA trades $10 lower at $500.00".
+    bridged_tech_before: str | None = None
+    _bridge_m = _PREV_DELTA_BRIDGE_RE.search(before)
+    if _bridge_m is not None:
+        _pre_bridge = before[:_bridge_m.start()]
+        _pre_bridge_dollars = list(_PRICE_TOKEN_RE.finditer(_pre_bridge))
+        if _pre_bridge_dollars:
+            _pre_bridge = _pre_bridge[_pre_bridge_dollars[-1].end():]
+            _pre_bridge = re.sub(r'^\s*\([^)]*\)', '', _pre_bridge)
+            _pre_bridge = _PREV_PRICE_BARE_LABEL_RE.sub('', _pre_bridge, count=1)
+        bridged_tech_before = _pre_bridge
+
     prev_dollar = list(_PRICE_TOKEN_RE.finditer(before))
     had_prev_dollar = bool(prev_dollar)
     if prev_dollar:
@@ -2022,9 +2155,9 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     # on an earlier price (e.g. "$207.20 resistance above $186.34 support") cannot
     # leak onto this price, while keeping `before` intact for `_PRICE_LEVEL_CUES`
     # ("above HK$376.66", "toward the 52-week midpoint near $128.20").
-    tech_before = before
+    tech_before = bridged_tech_before if bridged_tech_before is not None else before
     tech_seps = (" above ", " below ", " under ", " over ", " beyond ", " into ", " onto ", " with ", " toward ", " towards ")
-    if had_prev_dollar:
+    if had_prev_dollar and bridged_tech_before is None:
         tech_seps = tech_seps + (" to ",)
     for sep in tech_seps:
         pos = tech_before.rfind(sep)
@@ -2077,8 +2210,15 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
 
     # Relative price distances / cushions / buffers / spreads / upside-downside offsets
     # ("$0.63 above $176.49 support", "HK$16.80 cushion above HK$496.22",
-    #  "cushion of $12.17", "$5.12 below SMA20", "Only $1.28 separates spot from support")
-    if _is_price_delta(raw_before, raw_after, before, has_direct_tech_before=(best_before_type is not None)):
+    #  "cushion of $12.17", "$5.12 below SMA20", "Only $1.28 separates spot from support",
+    #  "Upside to $242.06 resistance ($13.38)", "major support lies $16.83 lower at $250.28")
+    if _is_price_delta(
+        raw_before,
+        raw_after,
+        before,
+        has_direct_tech_before=(best_before_type is not None),
+        sent_before=sent_before,
+    ):
         return "price_delta"
 
     if best_before_type is not None:
@@ -2103,7 +2243,15 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     # "$162.85 52-week low"), never letting labels that introduce a FOLLOWING price
     # ("HK$341.0 against immediate resistance at HK$359.2",
     #  "HK$341.0 below its 50-day SMA of HK$376.66") leak backwards onto this price.
-    post_tech = _match_post_positional(raw_after, _TECH_PRICE_PATTERNS)
+    _allow_bare_paren_delta = (
+        _DELTA_HEAD_NOUN_RE.search(sent_before) is not None
+        and _SPOT_PREPOSITION_BEFORE_RE.search(raw_before) is None
+    )
+    post_tech = _match_post_positional(
+        raw_after,
+        _TECH_PRICE_PATTERNS,
+        allow_bare_paren_delta=_allow_bare_paren_delta,
+    )
     if post_tech is not None:
         return post_tech
 
@@ -2172,6 +2320,15 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     # Other non-spot levels (targets, stops, buyback avg prices, thresholds, breakouts past X)
     if any(cue in before for cue in _PRICE_LEVEL_CUES):
         return "price_level"
+    # Dollar-delta "down to / up to" target levels, e.g.
+    # "$23.41 down to $222.50", "$31.37 down to $213.04", "$19.72 down to $288.55",
+    # without ever hiding a spot claim like "NVDA is down to $500.00" or "fell down to $500.00".
+    _delta_dir_to_m = re.search(
+        _PRICE_TOKEN_PAT + r'\s*(?:\([^)]*%\s*\)\s*)?(?:down|up)\s+to\s+~?\s*$',
+        raw_before,
+    )
+    if _delta_dir_to_m is not None and not _SPOT_PREPOSITION_BEFORE_RE.search(raw_before[:_delta_dir_to_m.start()]):
+        return "price_level"
     if _DIRECT_LEVEL_VERB_BEFORE_RE.search(before):
         return "price_level"
     if re.search(
@@ -2185,7 +2342,7 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     if re.search(
         r'\b(?:watch|watching|monitor|monitoring|defend|defending|toward|towards|'
         r'break\s+of|breach\s+of|test\s+of|retest\s+of|below|above|under|over)\s+'
-        r'(?:the\s+)?~?' + _PRICE_TOKEN_PAT + r'\s+(?:and|or)\s+~?\s*$',
+        r'(?:the\s+|its\s+)?~?' + _coord_list_item + r'\s+(?:and|or)\s+~?\s*$',
         raw_before,
     ):
         return "price_level"
