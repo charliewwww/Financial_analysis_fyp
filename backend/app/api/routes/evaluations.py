@@ -14,6 +14,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.api.routes.performance import router as performance_proof_router
 from app.core.auth import CurrentUser
 from app.db.engine import get_db
 from app.pipeline import runner as _runner  # noqa: F401 — sys.path patch
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 DB = Annotated[AsyncConnection, Depends(get_db)]
 
 router = APIRouter(tags=["evaluations"])
+router.include_router(performance_proof_router)
 
 _ALLOWED_MARKETS = frozenset({"", "all", "us", "hk"})
 _ALLOWED_SOURCES = frozenset({"all", "analyst", "house"})

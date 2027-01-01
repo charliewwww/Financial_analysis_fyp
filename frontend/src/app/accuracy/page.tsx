@@ -14,6 +14,7 @@ import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
 import { ConvictionPips } from "@/components/IntuitionSignals";
 import { HorizonBadges } from "@/components/HorizonCalls";
 import { HubSubNav } from "@/components/HubSubNav";
+import { BacktestProofStrip } from "@/components/BacktestProofStrip";
 import { PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
 import {
   SignalQuickInspectDrawer,
@@ -2123,6 +2124,8 @@ export default function AccuracyPage() {
           <Pill variant="gold" className="shrink-0">outcome ledger</Pill>
         </div>
       </header>
+
+      <BacktestProofStrip />
 
       {stats.isError ? (
         <ErrorState

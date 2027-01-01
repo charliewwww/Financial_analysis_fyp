@@ -24,7 +24,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
+import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Annotated
@@ -1047,6 +1049,41 @@ async def create_ticker_dossier(
 # ── Chief Strategist verdict for a ticker  (declared before /{card_id}) ──
 
 
+def _cached_live_vix_and_snapshot() -> tuple[float | None, dict[str, Any] | None]:
+    """Read cached macro VIX telemetry without triggering blocking network I/O."""
+    try:
+        from app.api.routes import markets as markets_routes
+
+        cached = getattr(markets_routes, "_regime_cache", None)
+        ttl = float(getattr(markets_routes, "_REGIME_TTL_SECONDS", 300.0))
+        if (
+            isinstance(cached, tuple)
+            and len(cached) == 2
+            and isinstance(cached[0], (int, float))
+            and isinstance(cached[1], dict)
+            and (time.time() - float(cached[0])) < ttl
+        ):
+            payload = cached[1]
+            raw_vix = payload.get("vix_level")
+            vix_val = (
+                float(raw_vix)
+                if isinstance(raw_vix, (int, float))
+                and not isinstance(raw_vix, bool)
+                and math.isfinite(float(raw_vix))
+                and float(raw_vix) >= 0.0
+                else None
+            )
+            snapshot: dict[str, Any] | None = (
+                {"vix_level": vix_val, "regime": payload.get("regime")}
+                if vix_val is not None
+                else None
+            )
+            return vix_val, snapshot
+    except Exception:
+        logger.debug("Live VIX regime cache lookup skipped", exc_info=True)
+    return None, None
+
+
 @router.get(
     "/verdict/{ticker}",
     response_model=ChiefVerdictResponse,
@@ -1059,8 +1096,15 @@ async def create_ticker_dossier(
 )
 async def get_chief_verdict(ticker: str, db: DB, user: CurrentUser) -> ChiefVerdictResponse:
     symbol = _canonicalize_signal_ticker(ticker)
+    vix_level, market_snapshot = _cached_live_vix_and_snapshot()
     verdict = await chief_strategist_service.generate_verdict(
-        db, symbol, user, persist=True
+        db,
+        symbol,
+        user,
+        persist=True,
+        apply_risk_overlay=True,
+        vix_level=vix_level,
+        market_snapshot=market_snapshot,
     )
     if verdict is None:
         raise HTTPException(

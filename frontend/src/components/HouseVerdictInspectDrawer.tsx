@@ -47,6 +47,7 @@ import {
 } from "@/components/HorizonCalls";
 import { ConvictionPips } from "@/components/IntuitionSignals";
 import { Pill, ThesisBanner, type PillVariant } from "@/components/primitives";
+import { RiskOverlayGatePill } from "@/components/BacktestProofStrip";
 import { TickerLogo } from "@/components/TickerLogo";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -84,6 +85,7 @@ interface AnalystSnapshotItem {
 export type ChiefVerdictWithSnapshot = ChiefVerdict & {
   analyst_snapshot?: AnalystSnapshotItem[] | null;
   analyst_views?: AnalystSnapshotItem[] | null;
+  risk_overlay?: api.ChiefVerdictRiskOverlay | null;
 };
 
 interface NormalizedAnalystVote {
@@ -962,6 +964,7 @@ export function HouseVerdictInspectDrawer({
                         {verdict.agreement}
                       </Pill>
                     ) : null}
+                    <RiskOverlayGatePill overlay={verdict.risk_overlay} />
                   </div>
 
                   {outcomeContext && outcomeBadgeText ? (

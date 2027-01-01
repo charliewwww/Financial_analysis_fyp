@@ -59,8 +59,10 @@ import {
   createBatch,
   triggerBoardRun,
   triggerSectorSynthesis,
+  type ChiefVerdictWithOverlay,
   type MarketSectorCatalogItem,
 } from "@/lib/api";
+import { RiskOverlayGatePill } from "@/components/BacktestProofStrip";
 import { BatchProgress, useActiveBatch } from "@/components/BatchProgress";
 import { useOvernight, OVERNIGHT_DEFAULT_CYCLE_DELAY_MS } from "@/components/overnight/OvernightContext";
 import { sortAgents } from "@/lib/agent-catalog";
@@ -1778,7 +1780,7 @@ function ChiefVerdictPanel({
 }: {
   ticker: string;
   totalAgents: number;
-  data?: ChiefVerdict;
+  data?: ChiefVerdictWithOverlay;
   isPending: boolean;
   error: Error | null;
   onGenerate: () => void;
@@ -1830,6 +1832,7 @@ function ChiefVerdictPanel({
             <Pill variant="gray">conviction {data.conviction}/5</Pill>
             <Pill variant="gray">{VERDICT_AGREEMENT_LABEL[data.agreement] ?? data.agreement}</Pill>
             <Pill variant="gray">{data.analysts.length}/{totalAgents} analysts</Pill>
+            <RiskOverlayGatePill overlay={data.risk_overlay} />
             {!showHorizons && hasHorizonCall(data.horizons) ? (
               <HorizonBadges horizons={data.horizons} />
             ) : null}
@@ -4739,7 +4742,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     asNumber(plannerTechnicalRow?.rsi_14) ??
     asNumber(plannerTechnicalRow?.rsi) ??
     asNumber(plannerTechnicalRow?.rsi14);
-  const chiefVerdict = useMutation<ChiefVerdict, Error, string>({
+  const chiefVerdict = useMutation<ChiefVerdictWithOverlay, Error, string>({
     mutationFn: (targetTicker) => fetchChiefVerdict(targetTicker),
   });
   const activeVerdict = useMemo(() => {

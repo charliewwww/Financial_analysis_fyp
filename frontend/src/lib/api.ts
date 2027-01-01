@@ -153,7 +153,33 @@ export function fetchLatestSignal(ticker: string, agentId?: number): Promise<Sig
   return apiFetch(`/signals/latest/${ticker}${qs}`);
 }
 
-export function fetchChiefVerdict(ticker: string): Promise<ChiefVerdict> {
+export interface ChiefVerdictRiskOverlay {
+  policy?: string;
+  ticker?: string;
+  market?: string;
+  action: "BUY" | "SELL" | "HOLD" | "NO_EDGE" | string;
+  conviction?: number;
+  probability_up?: number | null;
+  expected_move_pct?: number | null;
+  horizon_days?: number;
+  agreement?: string;
+  deciding_reason?: string;
+  summary?: string;
+  dissent?: string;
+  risk_assessment?: string;
+  generated_at?: string;
+  round_trip_cost_bps?: number | null;
+  vix_level?: number | null;
+  gating_passed: boolean;
+  risk_gate_reason: string | null;
+  overlay_metadata?: Record<string, unknown>;
+}
+
+export type ChiefVerdictWithOverlay = ChiefVerdict & {
+  risk_overlay?: ChiefVerdictRiskOverlay | null;
+};
+
+export function fetchChiefVerdict(ticker: string): Promise<ChiefVerdictWithOverlay> {
   // The verdict is synthesised on demand by an LLM, so allow a generous window.
   return apiFetch(`/signals/verdict/${encodeURIComponent(ticker)}`, { timeoutMs: 120_000 });
 }
@@ -1006,6 +1032,54 @@ export function fetchPerformance(params: {
   if (params.horizon && params.horizon !== "all") query.set("horizon", params.horizon);
   const suffix = query.toString() ? `?${query}` : "";
   return apiFetch(`/evaluations/performance${suffix}`);
+}
+
+export interface BacktestProofOverlay20d {
+  hit_rate: number | null;
+  net_excess_1x_pct: number | null;
+  net_excess_2x_pct: number | null;
+  lo_sharpe: number | null;
+  ls_return_pct: number | null;
+  ls_sharpe: number | null;
+  loto_passes: boolean | null;
+  blinding_verdict: string | null;
+  blinding_unblinded_hit: number | null;
+  blinding_blinded_hit: number | null;
+}
+
+export interface BacktestProofPreRegistered20d {
+  n: number;
+  hit_rate: number | null;
+  net_excess_1x_pct: number | null;
+  ls_return_pct: number | null;
+  loto_passes: boolean | null;
+}
+
+export interface BacktestProofProspectiveLedger {
+  ok: boolean;
+  predictions_checked: number;
+  settlements_checked: number;
+  ledger_head_hash_short: string | null;
+}
+
+export interface BacktestProofResponse {
+  available: boolean;
+  source_file: string | null;
+  model_id: string | null;
+  universe_stocks: number;
+  years_covered: number;
+  total_evaluations: number;
+  judgement_completion_pct: number | null;
+  validator_real_hallucinations: number | null;
+  overlay_20d: BacktestProofOverlay20d | null;
+  pre_registered_20d: BacktestProofPreRegistered20d | null;
+  short_5d_note: string;
+  prospective_ledger: BacktestProofProspectiveLedger;
+  caveats: string[];
+}
+
+export function fetchBacktestProof(): Promise<BacktestProofResponse> {
+  return apiFetch("/performance/backtest-proof");
 }
 
 export function resolveOutcomes(): Promise<{

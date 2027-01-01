@@ -39,6 +39,7 @@ import { useMarket, type MarketId } from "@/lib/market-context";
 import { ErrorState } from "@/components/StateMessage";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
+import { BacktestProofStrip } from "@/components/BacktestProofStrip";
 import {
   BaselineComparisonChart,
   CalibrationPlot,
@@ -2916,6 +2917,8 @@ export default function PerformancePage() {
           </span>
         </div>
       ) : null}
+
+      <BacktestProofStrip />
 
       <section
         aria-label="Key performance metrics"
