@@ -335,7 +335,7 @@ def _extract_vix_level(cell: dict[str, Any], gt_rec: dict[str, Any] | None = Non
             val = _safe_float(src.get(key))
             if val is not None and val >= 0.0:
                 return val
-        for macro_key in ("macro", "pit_macro"):
+        for macro_key in ("macro", "pit_macro", "pit_macro_regime"):
             val = _extract_vix_from_macro_obj(src.get(macro_key))
             if val is not None:
                 return val
@@ -2564,6 +2564,8 @@ def reapply_verdict_policy(
         views: list[ChiefVerdictAnalystView] = []
         weights: dict[Any, float] = {}
         horizon_inputs: list[dict[str, Any]] = []
+        short_probs: list[tuple[float, float]] = []
+        short_exps: list[tuple[float, float]] = []
         med_probs: list[tuple[float, float]] = []
         med_exps: list[tuple[float, float]] = []
 
@@ -2584,6 +2586,12 @@ def reapply_verdict_policy(
                 if q_st == "FAILED":
                     w *= 0.5
             weights[idx] = w
+            sp = _clean_prob(v.get("probability_up"))
+            if sp is not None:
+                short_probs.append((sp, w))
+            se = _safe_float(v.get("expected_move_pct"))
+            if se is not None:
+                short_exps.append((se, w))
             if d in {"BULLISH", "BEARISH", "NEUTRAL"} and conv is not None:
                 views.append(
                     ChiefVerdictAnalystView(
@@ -2669,10 +2677,26 @@ def reapply_verdict_policy(
             synth_tag = "rule_based"
 
         house_action = _normalize_action(verdict.action)
+        if pol == "quorum" and house_action == "NO_EDGE":
+            house_prob: float | None = None
+            house_exp: float | None = None
+        else:
+            house_prob = (
+                round(sum(x * w for x, w in short_probs) / sum(w for _, w in short_probs), 4)
+                if short_probs and sum(w for _, w in short_probs) > 0
+                else c["probability_up"]
+            )
+            house_exp = (
+                round(sum(x * w for x, w in short_exps) / sum(w for _, w in short_exps), 4)
+                if short_exps and sum(w for _, w in short_exps) > 0
+                else c["expected_move_pct"]
+            )
         rebuilt = _normalize_cell({
             **c,
             "predicted_direction": house_action,
             "conviction": int(verdict.conviction),
+            "probability_up": house_prob,
+            "expected_move_pct": house_exp,
             "predicted_direction_20d": dir_20d,
             "conviction_20d": conv_20d,
             "probability_up_20d": prob_20d,
@@ -3260,15 +3284,17 @@ def _infer_anonymize(entry: dict[str, Any], gt_rec: dict[str, Any] | None = None
         if key in entry and entry[key] is not None:
             return bool(entry[key])
     track = str(entry.get("track") or "").strip().lower()
+    if "unblind" in track or "1b" in track:
+        return False
     if "1a" in track or "blind" in track or "anon" in track:
         return True
-    if "1b" in track or "unblind" in track:
-        return False
     if gt_rec:
         for key in ("anonymized", "anonymize", "blinded"):
             if key in gt_rec and gt_rec[key] is not None:
                 return bool(gt_rec[key])
         gt_track = str(gt_rec.get("track") or "").strip().lower()
+        if "unblind" in gt_track or "1b" in gt_track:
+            return False
         if "1a" in gt_track or "blind" in gt_track or "anon" in gt_track:
             return True
     return False
@@ -3752,6 +3778,9 @@ def _grade_full_desk_group(
         house_exp = round(sum(v * w for v, w in exps) / wsum, 4) if wsum > 0 else None
 
     house_action = _normalize_action(rule_verdict.action)
+    if use_quorum and house_action == "NO_EDGE":
+        house_prob = None
+        house_exp = None
     return _normalize_cell({
         "cell_id": str(gt_rec.get("cell_id") or f"{ticker}|{cutoff}"),
         "ticker": ticker,
@@ -4734,28 +4763,50 @@ def _extract_wave_row(
     graded_cells_map = run_payload.get("graded_cells") or {}
 
     resolved_cohort_key = cohort_key
-    if resolved_cohort_key not in cohorts and cohorts:
+    cdata: dict[str, Any] | None = cohorts.get(resolved_cohort_key)
+    recomputed_cells: list[dict[str, Any]] | None = None
+    if cdata is None and resolved_cohort_key.endswith("_quorum"):
+        base_key = resolved_cohort_key[: -len("_quorum")]
+        base_cells = graded_cells_map.get(base_key)
+        if isinstance(base_cells, list) and base_cells:
+            apply_w = bool(prov.get("apply_validation_weights", True))
+            recomputed_cells = reapply_verdict_policy(
+                base_cells, policy="quorum", apply_validation_weights=apply_w
+            )
+            cdata = summarize_cohort(
+                recomputed_cells,
+                label=f"{label} (Quorum-Gated)",
+                n_resamples=200,
+                seed=DEFAULT_RNG_SEED,
+            )
+    if cdata is None and cohorts:
         resolved_cohort_key = next(iter(cohorts.keys()))
-    cdata = cohorts.get(resolved_cohort_key) or {}
+        cdata = cohorts.get(resolved_cohort_key)
+    cdata = cdata or {}
     itt = cdata.get("itt") or {}
     ic = cdata.get("rank_ic") or {}
     cal = cdata.get("calibration") or {}
     pf = cdata.get("portfolio") or {}
     vq = cdata.get("validation_and_quality") or {}
 
+    cells_for_fallback = (
+        recomputed_cells
+        if recomputed_cells is not None
+        else graded_cells_map.get(resolved_cohort_key)
+    )
+
     # Backward-compatible 2x friction extraction (compute from graded_cells for Wave 0 JSONs)
     fs = cdata.get("friction_sensitivity")
-    if not fs and isinstance(graded_cells_map.get(resolved_cohort_key), list):
-        fs = compute_friction_sensitivity(graded_cells_map[resolved_cohort_key])
+    if not fs and isinstance(cells_for_fallback, list):
+        fs = compute_friction_sensitivity(cells_for_fallback)
     fs_2x = (fs or {}).get("stressed_2x") or {}
 
     # Optional 20d horizon summary
     mh = cdata.get("horizons") or {}
     h20 = mh.get("20d") if mh.get("has_20d_ground_truth") else None
-    if h20 is None and isinstance(graded_cells_map.get(resolved_cohort_key), list):
-        raw_cells = graded_cells_map[resolved_cohort_key]
-        if any(_cell_actual_20d(c) is not None for c in raw_cells if isinstance(c, dict)):
-            mh_calc = compute_multi_horizon_summary(raw_cells, n_resamples=200, seed=DEFAULT_RNG_SEED)
+    if h20 is None and isinstance(cells_for_fallback, list):
+        if any(_cell_actual_20d(c) is not None for c in cells_for_fallback if isinstance(c, dict)):
+            mh_calc = compute_multi_horizon_summary(cells_for_fallback, n_resamples=200, seed=DEFAULT_RNG_SEED)
             h20 = mh_calc["20d"] if mh_calc["has_20d_ground_truth"] else None
 
     paired = run_payload.get("paired_analysis") or {}
@@ -4763,20 +4814,46 @@ def _extract_wave_row(
     bd_desk = (paired.get("blinding_diff") or {}).get("full_desk_unblinded_vs_blinded") or {}
 
     regimes = cdata.get("regimes")
-    if not regimes and isinstance(graded_cells_map.get(resolved_cohort_key), list):
-        regimes = compute_regime_breakdowns(graded_cells_map[resolved_cohort_key])
+    if not regimes and isinstance(cells_for_fallback, list):
+        regimes = compute_regime_breakdowns(cells_for_fallback)
 
     lo = pf.get("long_only") or {}
     ls = pf.get("long_short") or {}
+
+    raw_policy = str(prov.get("verdict_policy") or "baseline").strip().lower()
+    if resolved_cohort_key.endswith("_quorum"):
+        eff_policy = "quorum"
+    elif raw_policy == "both":
+        eff_policy = "baseline"
+    else:
+        eff_policy = raw_policy
+
+    cohort_cutoffs: list[str] = []
+    cohort_tickers: list[str] = []
+    if isinstance(cells_for_fallback, list) and cells_for_fallback:
+        cohort_cutoffs = sorted({
+            str(c.get("cutoff"))
+            for c in cells_for_fallback
+            if isinstance(c, dict) and c.get("cutoff")
+        })
+        cohort_tickers = sorted({
+            str(c.get("ticker"))
+            for c in cells_for_fallback
+            if isinstance(c, dict) and c.get("ticker")
+        })
+    if not cohort_cutoffs:
+        cohort_cutoffs = list(prov.get("cutoffs") or [])
+    if not cohort_tickers:
+        cohort_tickers = list(prov.get("tickers") or [])
 
     row: dict[str, Any] = {
         "wave_label": label,
         "cohort_key": resolved_cohort_key,
         "model_label": str(prov.get("model_label") or ""),
-        "verdict_policy": str(prov.get("verdict_policy") or "baseline"),
-        "n_tickers": len(prov.get("tickers") or []),
-        "n_cutoffs": len(prov.get("cutoffs") or []),
-        "cutoffs": list(prov.get("cutoffs") or []),
+        "verdict_policy": eff_policy,
+        "n_tickers": len(cohort_tickers),
+        "n_cutoffs": len(cohort_cutoffs),
+        "cutoffs": cohort_cutoffs,
         "attempted": itt.get("attempted"),
         "completed": itt.get("completed"),
         "abstain_rate": itt.get("abstain_rate"),

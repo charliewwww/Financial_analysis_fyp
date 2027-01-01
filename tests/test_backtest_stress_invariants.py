@@ -715,6 +715,66 @@ def test_quorum_gating_decision_boundary_matrix() -> None:
     )
 
 
+def test_quorum_clears_5d_prob_and_exp_on_no_edge_and_blinded_cutoff_count() -> None:
+    """Regression (#107 P1 + P2):
+    1) Quorum NO_EDGE downgrades MUST clear 5d probability_up & expected_move_pct so
+       5d Quorum Rank IC / Brier / BSS never leak stale ungated Baseline forecasts.
+    2) Cross-wave comparison derives blinded cohort cutoff counts from the cohort's
+       own graded cells (e.g. 4 cutoffs) rather than top-level provenance (10 cutoffs).
+    """
+    strong_votes = [
+        {"agent_name": "A1", "direction": "BULLISH", "conviction": 4, "weight": 1.0, "probability_up": 0.78, "expected_move_pct": 3.5},
+        {"agent_name": "A2", "direction": "BULLISH", "conviction": 4, "weight": 1.0, "probability_up": 0.72, "expected_move_pct": 2.5},
+        {"agent_name": "A3", "direction": "NO_EDGE", "conviction": 1, "weight": 1.0, "probability_up": 0.50, "expected_move_pct": 0.0},
+        {"agent_name": "A4", "direction": "NO_EDGE", "conviction": 1, "weight": 1.0, "probability_up": 0.50, "expected_move_pct": 0.0},
+    ]
+    weak_lone_votes = [
+        {"agent_name": "A1", "direction": "BULLISH", "conviction": 2, "weight": 1.0, "probability_up": 0.85, "expected_move_pct": 5.0},
+        {"agent_name": "A2", "direction": "NO_EDGE", "conviction": 1, "weight": 1.0, "probability_up": 0.50, "expected_move_pct": 0.0},
+        {"agent_name": "A3", "direction": "NO_EDGE", "conviction": 1, "weight": 1.0, "probability_up": 0.50, "expected_move_pct": 0.0},
+        {"agent_name": "A4", "direction": "NO_EDGE", "conviction": 1, "weight": 1.0, "probability_up": 0.50, "expected_move_pct": 0.0},
+    ]
+    base_cells = [
+        {**_make_cell("NVDA", "2025-01-17", "BUY", 4.0, 1.0, prob_up=0.625, exp_move=1.5), "analyst_votes": strong_votes},
+        {**_make_cell("MSFT", "2025-02-21", "BUY", -3.0, 0.5, prob_up=0.5875, exp_move=1.25), "analyst_votes": weak_lone_votes},
+    ]
+    q_cells = bs.reapply_verdict_policy(base_cells, policy="quorum")
+    by_tk = {c["ticker"]: c for c in q_cells}
+    assert by_tk["NVDA"]["predicted_direction"] == "BUY"
+    assert by_tk["NVDA"]["probability_up"] == 0.625
+    assert by_tk["NVDA"]["expected_move_pct"] == 1.5
+    # Weak lone-analyst cell downgraded to NO_EDGE -> prob & expected_move cleared to None!
+    assert by_tk["MSFT"]["predicted_direction"] == "NO_EDGE"
+    assert by_tk["MSFT"]["probability_up"] is None
+    assert by_tk["MSFT"]["expected_move_pct"] is None
+
+    # Calibration & Rank IC on quorum cohort only count the 1 non-NO_EDGE cell (NOT 2!)
+    q_sum = bs.summarize_cohort(q_cells, label="q", n_resamples=200, seed=42)
+    assert q_sum["calibration"]["n"] == 1
+    assert q_sum["rank_ic"]["n_pooled"] == 1
+
+    # Round-trip quorum -> baseline restores 5d probability_up & expected_move_pct cleanly
+    restored = {c["ticker"]: c for c in bs.reapply_verdict_policy(q_cells, policy="baseline")}
+    assert restored["MSFT"]["predicted_direction"] == "BUY"
+    assert restored["MSFT"]["probability_up"] == 0.5875
+    assert restored["MSFT"]["expected_move_pct"] == 1.25
+
+    # P2: Blinded cohort cutoff count comes from its own 2 cutoffs, not top-level 10 cutoffs!
+    mock_doc = {
+        "provenance": {
+            "model_label": "test",
+            "verdict_policy": "both",
+            "tickers": ["NVDA", "MSFT", "LLY", "TSLA"],
+            "cutoffs": [f"2025-{m:02d}-01" for m in range(1, 11)],
+        },
+        "cohorts": {"blinded_full_desk": bs.summarize_cohort(base_cells, label="bl", n_resamples=200, seed=42)},
+        "graded_cells": {"blinded_full_desk": base_cells},
+    }
+    cmp = bs.summarize_cross_wave_comparison(mock_doc, cohort_key="blinded_full_desk")
+    assert cmp["rows"][0]["n_cutoffs"] == 2
+    assert cmp["rows"][0]["cutoffs"] == ["2025-01-17", "2025-02-21"]
+
+
 # ── 15-16. Cross-Wave Comparison Table Accuracy & Wave 0 Backward Compat ────
 
 
