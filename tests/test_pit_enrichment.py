@@ -30,6 +30,7 @@ from evals.point_in_time import (
     fetch_point_in_time,
     forward_return,
     forward_return_multi_horizon,
+    get_pit_snapshot,
 )
 
 
@@ -1821,4 +1822,482 @@ class TestPointInTimeWiringAndMultiHorizon:
         assert "NVDA" not in prompt_blinded
         assert "45.5x" in prompt_blinded
         assert "70.1%" in prompt_blinded
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 5. Wave 4A — Strict PIT SEC Filing Excerpt Extractor & Snapshot Wiring
+# ═══════════════════════════════════════════════════════════════════
+
+
+class TestPitSecFilingExcerptsZeroLookahead:
+    def setup_method(self):
+        pit_fundamentals.clear_pit_fundamentals_cache()
+
+    def teardown_method(self):
+        pit_fundamentals.clear_pit_fundamentals_cache()
+
+    def test_strict_filing_date_cutoff_never_fetches_future_or_expired_accession(self):
+        """A filing 1 day after cutoff (or undated/expired) MUST NEVER be fetched or inspected."""
+        cutoff = "2024-05-10"
+        tickers_json = {"0": {"cik_str": 1018724, "ticker": "AMZN", "title": "AMAZON COM INC"}}
+        submissions = {
+            "name": "AMAZON COM INC",
+            "filings": {
+                "recent": {
+                    "form": ["8-K", "10-Q", "8-K", "10-Q", "8-K", "10-K"],
+                    "filingDate": [
+                        "2024-05-11",   # +1 day AFTER cutoff -> MUST NEVER FETCH!
+                        "2024-06-01",   # Future 10-Q -> MUST NEVER FETCH!
+                        "",             # Undated -> MUST NEVER FETCH!
+                        "2024-05-01",   # Eligible 10-Q
+                        "2024-04-30",   # Eligible 8-K Item 2.02
+                        "2023-10-15",   # Older than lookback_days=120 -> MUST NEVER FETCH!
+                    ],
+                    "accessionNumber": [
+                        "0001018724-24-000999",  # forbidden +1d
+                        "0001018724-24-000998",  # forbidden future
+                        "0001018724-24-000997",  # forbidden undated
+                        "0001018724-24-000083",  # valid 10-Q
+                        "0001018724-24-000081",  # valid 8-K 2.02
+                        "0001018724-23-000010",  # expired (>120d)
+                    ],
+                    "items": [["2.02", "9.01"], [], ["2.02"], [], ["2.02", "9.01"], []],
+                    "primaryDocument": [
+                        "future-8k.htm",
+                        "future-10q.htm",
+                        "undated-8k.htm",
+                        "amzn-20240331.htm",
+                        "amzn-20240430.htm",
+                        "amzn-20230930.htm",
+                    ],
+                    "primaryDocDescription": ["8-K", "10-Q", "8-K", "10-Q", "8-K", "10-K"],
+                }
+            },
+        }
+        forbidden_tokens = ("000101872424000999", "000101872424000998", "000101872424000997", "000101872423000010")
+        fetched_urls: list[str] = []
+
+        def _fake_sec_json(url: str, timeout: int = 25):
+            fetched_urls.append(url)
+            if "company_tickers.json" in url:
+                return tickers_json
+            if "submissions/CIK0001018724.json" in url:
+                return submissions
+            raise AssertionError(f"Unexpected _sec_fetch_json URL: {url}")
+
+        def _fake_archive_json(url: str, timeout: int = 12):
+            for bad in forbidden_tokens:
+                assert bad not in url, f"LOOKAHEAD VIOLATION: fetched forbidden accession URL {url}"
+            fetched_urls.append(url)
+            if "000101872424000081/index.json" in url:
+                return {
+                    "directory": {
+                        "item": [
+                            {"name": "amzn-20240430.htm", "size": "4500"},
+                            {"name": "amzn-20240331xex991.htm", "size": "48000"},
+                        ]
+                    }
+                }
+            raise AssertionError(f"Unexpected archive index URL: {url}")
+
+        def _fake_doc_fetch(url: str, *, max_bytes: int = 358400, timeout: int = 12):
+            for bad in forbidden_tokens:
+                assert bad not in url, f"LOOKAHEAD VIOLATION: fetched forbidden doc URL {url}"
+            fetched_urls.append(url)
+            if "amzn-20240331xex991.htm" in url:
+                return (
+                    "<html><body>"
+                    "<p>Net sales increased 13% to $143.3 billion in the first quarter, compared with $127.4 billion in first quarter 2023.</p>"
+                    "<p>AWS segment sales increased 17% year-over-year to $25.0 billion and operating income rose to $9.4 billion.</p>"
+                    "</body></html>"
+                )
+            if "amzn-20240331.htm" in url:
+                return (
+                    "<html><body>"
+                    "<p>Operating income increased to $15.3 billion in Q1 2024 driven by North America retail margin expansion and cloud demand.</p>"
+                    "</body></html>"
+                )
+            raise AssertionError(f"Unexpected doc URL: {url}")
+
+        with (
+            patch.object(pit_fundamentals, "_sec_fetch_json", side_effect=_fake_sec_json),
+            patch.object(pit_fundamentals, "_sec_fetch_archive_json", side_effect=_fake_archive_json),
+            patch.object(pit_fundamentals, "_sec_fetch_filing_document", side_effect=_fake_doc_fetch),
+        ):
+            excerpts = pit_fundamentals.fetch_pit_sec_filing_excerpts(
+                "AMZN", cutoff, max_filings=2, lookback_days=120, max_chars_per_filing=750
+            )
+
+        assert len(excerpts) == 2
+        expected_keys = {"form", "filing_date", "accession", "items", "section", "excerpt"}
+        for item in excerpts:
+            assert set(item.keys()) == expected_keys
+            assert item["filing_date"] <= cutoff
+            assert len(item["excerpt"]) <= 750
+
+        # Rank 1: 8-K Item 2.02 Exhibit 99.1; Rank 2: 10-Q
+        assert excerpts[0]["form"] == "8-K"
+        assert excerpts[0]["filing_date"] == "2024-04-30"
+        assert excerpts[0]["accession"] == "0001018724-24-000081"
+        assert "2.02" in excerpts[0]["items"]
+        assert excerpts[0]["section"] == "Exhibit 99.1 Earnings Release"
+        assert "$143.3 billion" in excerpts[0]["excerpt"]
+        assert "AWS" in excerpts[0]["excerpt"]
+
+        assert excerpts[1]["form"] == "10-Q"
+        assert excerpts[1]["filing_date"] == "2024-05-01"
+        assert excerpts[1]["accession"] == "0001018724-24-000083"
+        assert excerpts[1]["items"] == []
+        assert "Operating income increased to $15.3 billion" in excerpts[1]["excerpt"]
+
+    def test_exhibit_99_1_preference_boilerplate_stripping_and_length_capping(self):
+        """Prefers Exhibit 99.1 over cover sheet/slides, strips SEC boilerplate & XBRL, and caps cleanly."""
+        tickers_json = {"0": {"cik_str": 19617, "ticker": "JPM", "title": "JPMORGAN CHASE & CO"}}
+        submissions = {
+            "name": "JPMORGAN CHASE & CO",
+            "filings": {
+                "recent": {
+                    "form": ["8-K"],
+                    "filingDate": ["2024-04-12"],
+                    "accessionNumber": ["0000019617-24-000315"],
+                    "items": [["2.02", "9.01"]],
+                    "primaryDocument": ["jpm-20240412.htm"],
+                    "primaryDocDescription": ["8-K"],
+                }
+            },
+        }
+        index_payload = {
+            "directory": {
+                "item": [
+                    {"name": "jpm-20240412.htm", "size": "5200"},
+                    {"name": "0000019617-24-000315-index.htm", "size": "6000"},
+                    {"name": "0000019617-24-000315.txt", "size": "500000"},
+                    {"name": "ex10-1_agreement.htm", "size": "32000"},
+                    {"name": "jpm-ex99-2_slides.htm", "size": "45000"},
+                    {"name": "jpm-ex99_1_earnings.htm", "size": "65000"},
+                ]
+            }
+        }
+        ex99_html = """
+        <html>
+        <head><title>Exhibit 99.1</title><style>.x{color:red}</style><script>var secret=1;</script></head>
+        <body>
+        <ix:header><xbrli:context id="c1">us-gaap:NetIncomeLoss hidden metadata</xbrli:context></ix:header>
+        <p>UNITED STATES SECURITIES AND EXCHANGE COMMISSION Washington, D.C. 20549</p>
+        <p>Commission File Number 1-5805. Check the appropriate box below if the Form 8-K filing is intended to simultaneously satisfy the filing obligation.</p>
+        <p>Pursuant to the requirements of the Securities Exchange Act of 1934, the registrant has duly caused this report to be signed on its behalf.</p>
+        <p>Forward-looking statements within the meaning of the Private Securities Litigation Reform Act are subject to risks and actual results may differ materially.</p>
+        <p>JPMorgan Chase &amp; Co. reported first-quarter net income of &#36;13.4 billion, or &#36;4.44 per diluted share, with ROTCE of 21% and CET1 capital ratio of 15.0%.</p>
+        <p>Net interest income rose 11% year-over-year to &#36;23.1 billion, while sequential NII declined 4% on deposit margin compression and lower deposit balances in CCB.</p>
+        <p>Management maintained full-year NII guidance of approximately &#36;90 billion while flagging persistent inflation, higher interest rates, and geopolitical risks in its outlook.</p>
+        <p>Investor Contact: Mikael Grubb Media Contact: Joseph Evangelisti</p>
+        </body></html>
+        """
+        fetched_docs: list[str] = []
+
+        def _fake_doc(url: str, *, max_bytes: int = 524288, timeout: int = 12):
+            fetched_docs.append(url)
+            assert "jpm-ex99_1_earnings.htm" in url, f"Should prefer Exhibit 99.1, got {url}"
+            return ex99_html
+
+        with (
+            patch.object(
+                pit_fundamentals,
+                "_sec_fetch_json",
+                side_effect=lambda u, timeout=25: tickers_json if "tickers" in u else submissions,
+            ),
+            patch.object(pit_fundamentals, "_sec_fetch_archive_json", return_value=index_payload),
+            patch.object(pit_fundamentals, "_sec_fetch_filing_document", side_effect=_fake_doc),
+        ):
+            ex = pit_fundamentals.fetch_pit_sec_filing_excerpts(
+                "JPM", "2024-05-10", max_filings=1, max_chars_per_filing=260
+            )
+
+        assert len(ex) == 1
+        assert len(fetched_docs) == 1
+        txt = ex[0]["excerpt"]
+        assert len(txt) <= 260
+        assert ex[0]["section"] == "Exhibit 99.1 Earnings Release"
+        assert "UNITED STATES SECURITIES" not in txt
+        assert "Commission File Number" not in txt
+        assert "Check the appropriate box" not in txt
+        assert "Pursuant to the requirements" not in txt
+        assert "Private Securities Litigation" not in txt
+        assert "Investor Contact" not in txt
+        assert "var secret" not in txt
+        assert "$13.4 billion" in txt
+        assert "&amp;" not in txt
+        # Ends cleanly on a sentence or ellipsis word boundary (never mid-word garbage)
+        assert txt.endswith(".") or txt.endswith("...")
+
+    def test_hk_and_index_tickers_return_empty_with_zero_sec_network_calls(self):
+        """Non-US (.HK) and index (^HSI, ^VIX) tickers return [] without ANY SEC network call."""
+        with (
+            patch.object(pit_fundamentals, "_sec_fetch_json", side_effect=AssertionError("SEC call forbidden")),
+            patch.object(pit_fundamentals, "_sec_fetch_archive_json", side_effect=AssertionError("SEC call forbidden")),
+            patch.object(pit_fundamentals, "_sec_fetch_filing_document", side_effect=AssertionError("SEC call forbidden")),
+            patch("requests.get", side_effect=AssertionError("HTTP call forbidden")),
+        ):
+            for sym in ("0700.HK", "0941.HK", "0005.HK", "9618.HK", "^HSI", "^VIX", "DX-Y.NYB", ""):
+                assert pit_fundamentals.fetch_pit_sec_filing_excerpts(sym, "2024-05-10") == []
+
+    def test_disk_cache_hit_avoids_second_network_fetch_keyed_by_cik_acc_doc(self, tmp_path: Path):
+        """Disk cache keyed by (cik, accession, doc_name) makes repeated cutoffs zero-network."""
+        tickers_json = {"0": {"cik_str": 1652044, "ticker": "GOOGL", "title": "ALPHABET INC."}}
+        submissions = {
+            "name": "ALPHABET INC.",
+            "filings": {
+                "recent": {
+                    "form": ["8-K"],
+                    "filingDate": ["2024-04-25"],
+                    "accessionNumber": ["0001652044-24-000050"],
+                    "items": [["2.02", "9.01"]],
+                    "primaryDocument": ["goog-20240425.htm"],
+                    "primaryDocDescription": ["8-K"],
+                }
+            },
+        }
+        index_payload = {
+            "directory": {
+                "item": [
+                    {"name": "goog-20240425.htm", "size": "4000"},
+                    {"name": "goog-ex991.htm", "size": "32000"},
+                ]
+            }
+        }
+        doc_html = (
+            "<html><body><p>Consolidated revenues increased 15% year over year to $80.5 billion "
+            "in Q1 2024, with Cloud revenue up 28% and operating margin expanding to 32%.</p></body></html>"
+        )
+        call_counts = {"json": 0, "index": 0, "doc": 0}
+
+        def _fake_json(url: str, timeout: int = 25):
+            call_counts["json"] += 1
+            return tickers_json if "tickers" in url else submissions
+
+        def _fake_index(url: str, timeout: int = 12):
+            call_counts["index"] += 1
+            return index_payload
+
+        def _fake_doc(url: str, *, max_bytes: int = 524288, timeout: int = 12):
+            call_counts["doc"] += 1
+            return doc_html
+
+        with (
+            patch.object(pit_fundamentals, "_sec_fetch_json", side_effect=_fake_json),
+            patch.object(pit_fundamentals, "_sec_fetch_archive_json", side_effect=_fake_index),
+            patch.object(pit_fundamentals, "_sec_fetch_filing_document", side_effect=_fake_doc),
+        ):
+            first = pit_fundamentals.fetch_pit_sec_filing_excerpts(
+                "GOOGL", "2024-05-10", use_disk_cache=True, cache_dir=tmp_path
+            )
+            # Clear all in-memory caches so repeat call MUST rely strictly on disk cache!
+            pit_fundamentals.clear_pit_fundamentals_cache()
+            second = pit_fundamentals.fetch_pit_sec_filing_excerpts(
+                "GOOGL", "2024-05-17", use_disk_cache=True, cache_dir=tmp_path
+            )
+
+        assert first == second
+        assert len(first) == 1
+        assert "$80.5 billion" in first[0]["excerpt"]
+        assert call_counts == {"json": 2, "index": 1, "doc": 1}  # ZERO second fetches!
+        cached_file = (
+            tmp_path / "excerpts" / "excerpt_CIK0001652044_000165204424000050_goog-ex991.htm.json"
+        )
+        assert cached_file.is_file()
+        cached_data = json.loads(cached_file.read_text(encoding="utf-8"))
+        assert cached_data["cik"] == "0001652044"
+        assert cached_data["accession"] == "0001652044-24-000050"
+        assert cached_data["doc_name"] == "goog-ex991.htm"
+
+    def test_streaming_ixbrl_header_skip_byte_cap_and_error_fallback(self):
+        """Huge iXBRL 10-K stream discards >350 KB <ix:header>, stops at cap, and errors fail gracefully."""
+        header_chunk = b"<ix:header>" + (b"<xbrli:context>noise</xbrli:context>" * 12000) + b"</ix:header>"
+        body_prose = (
+            b"<p>Quarterly revenue grew 22% to $12.5 billion with gross margin expanding 180 bps "
+            b"driven by custom AI accelerator demand and strong software backlog.</p>"
+        )
+        tail_filler = b"<p>" + (b"filler text sentence for stream limit testing. " * 20000) + b"</p>"
+        full_payload = header_chunk + body_prose + tail_filler
+
+        chunks_yielded = 0
+
+        class _FakeStreamResp:
+            encoding = "utf-8"
+
+            def __init__(self):
+                self.closed = False
+
+            def raise_for_status(self):
+                return None
+
+            def iter_content(self, chunk_size=16384):
+                nonlocal chunks_yielded
+                for off in range(0, len(full_payload), chunk_size):
+                    chunks_yielded += 1
+                    yield full_payload[off : off + chunk_size]
+
+            def close(self):
+                self.closed = True
+
+        fake_resp = _FakeStreamResp()
+        with (
+            patch.object(pit_fundamentals, "_sec_rate_limit"),
+            patch("requests.get", return_value=fake_resp) as mock_get,
+        ):
+            text = pit_fundamentals._sec_fetch_filing_document(
+                "https://www.sec.gov/Archives/edgar/data/1/2/huge10k.htm",
+                max_bytes=32 * 1024,
+                timeout=12,
+            )
+
+        assert fake_resp.closed is True
+        assert mock_get.call_args.kwargs["stream"] is True
+        assert mock_get.call_args.kwargs["timeout"] == 12
+        assert "User-Agent" in mock_get.call_args.kwargs["headers"]
+        assert len(text) <= 32 * 1024 + 64
+        assert "Quarterly revenue grew 22%" in text
+        # Stopped well before reading the full >1 MB tail filler
+        assert chunks_yielded < (len(full_payload) // 16384)
+
+        # Graceful fallback: network failure on submissions returns [] instead of crashing
+        with patch.object(pit_fundamentals, "_sec_fetch_json", side_effect=RuntimeError("SEC 503")):
+            assert pit_fundamentals.fetch_pit_sec_filing_excerpts("AVGO", "2024-05-10") == []
+
+    def test_overflow_archive_only_fetches_overlapping_pre_cutoff_files(self):
+        """Prolific issuers (like JPM) scan only overlapping pre-cutoff overflow archives."""
+        tickers_json = {"0": {"cik_str": 19617, "ticker": "JPM", "title": "JPMORGAN CHASE & CO"}}
+        submissions = {
+            "name": "JPMORGAN CHASE & CO",
+            "filings": {
+                "recent": {
+                    "form": ["424B2"],
+                    "filingDate": ["2026-04-01"],
+                    "accessionNumber": ["0000019617-26-000001"],
+                    "items": [[]],
+                    "primaryDocument": ["note.htm"],
+                    "primaryDocDescription": ["424B2"],
+                },
+                "files": [
+                    {
+                        "name": "CIK0000019617-submissions-002.json",
+                        "filingFrom": "2025-01-01",
+                        "filingTo": "2025-12-31",
+                    },
+                    {
+                        "name": "CIK0000019617-submissions-001.json",
+                        "filingFrom": "2024-03-01",
+                        "filingTo": "2024-06-01",
+                    },
+                ],
+            },
+        }
+        archive_001 = {
+            "form": ["8-K", "8-K"],
+            "filingDate": ["2024-05-15", "2024-04-12"],  # 05-15 is post-cutoff -> blocked!
+            "accessionNumber": ["0000019617-24-000999", "0000019617-24-000315"],
+            "items": [["2.02"], ["2.02", "9.01"]],
+            "primaryDocument": ["future.htm", "jpm-20240412.htm"],
+            "primaryDocDescription": ["8-K", "8-K"],
+        }
+        fetched_archives: list[str] = []
+
+        def _fake_archive(url: str, timeout: int = 12):
+            fetched_archives.append(url)
+            assert "submissions-002.json" not in url, "Must NOT fetch post-cutoff 2025 overflow file"
+            assert "000001961724000999" not in url, "Must NOT fetch post-cutoff accession"
+            if "submissions-001.json" in url:
+                return archive_001
+            if "000001961724000315/index.json" in url:
+                return {"directory": {"item": [{"name": "ex99_1.htm", "size": "15000"}]}}
+            raise AssertionError(f"Unexpected archive URL: {url}")
+
+        with (
+            patch.object(
+                pit_fundamentals,
+                "_sec_fetch_json",
+                side_effect=lambda u, timeout=25: tickers_json if "tickers" in u else submissions,
+            ),
+            patch.object(pit_fundamentals, "_sec_fetch_archive_json", side_effect=_fake_archive),
+            patch.object(
+                pit_fundamentals,
+                "_sec_fetch_filing_document",
+                return_value="<p>First-quarter net income rose 6% to $13.4 billion with CET1 ratio of 15.0%.</p>",
+            ),
+        ):
+            ex = pit_fundamentals.fetch_pit_sec_filing_excerpts("JPM", "2024-05-10", max_filings=1)
+
+        assert len(ex) == 1
+        assert ex[0]["filing_date"] == "2024-04-12"
+        assert "$13.4 billion" in ex[0]["excerpt"]
+
+    def test_point_in_time_snapshot_include_filing_excerpts_wiring_and_guard(self):
+        """fetch_point_in_time & get_pit_snapshot wire include_filing_excerpts safely (default False)."""
+        sector = {"name": "AMZN", "tickers": ["AMZN"], "keywords": ["AMZN"]}
+        sample_excerpt = {
+            "form": "8-K",
+            "filing_date": "2024-04-30",
+            "accession": "0001018724-24-000081",
+            "items": ["2.02", "9.01"],
+            "section": "Exhibit 99.1 Earnings Release",
+            "excerpt": "Net sales increased 13% to $143.3 billion in Q1 2024.",
+        }
+
+        # 1) Default include_filing_excerpts=False: extractor NEVER called, get_pit_snapshot sets []
+        with (
+            patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "AMZN", "price": 185.0, "error": None}),
+            patch("evals.point_in_time.compute_technicals", return_value={"ticker": "AMZN", "rsi_14": 58.0, "error": None}),
+            patch("evals.point_in_time.news_as_of", return_value=[]),
+            patch(
+                "data_sources.pit_fundamentals.fetch_pit_sec_filing_excerpts",
+                side_effect=AssertionError("Should not run when include_filing_excerpts=False"),
+            ),
+        ):
+            base = fetch_point_in_time(["AMZN"], sector, "2024-05-10")
+            snap_default = get_pit_snapshot("AMZN", "2024-05-10")
+
+        assert "filing_excerpts" not in base  # Preserves exact 6-key contract!
+        assert snap_default["filing_excerpts"] == []
+
+        # 2) include_filing_excerpts=True populates snapshot["filing_excerpts"]
+        with (
+            patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "AMZN", "price": 185.0, "error": None}),
+            patch("evals.point_in_time.compute_technicals", return_value={"ticker": "AMZN", "rsi_14": 58.0, "error": None}),
+            patch("evals.point_in_time.news_as_of", return_value=[]),
+            patch(
+                "data_sources.pit_fundamentals.fetch_pit_sec_filing_excerpts",
+                return_value=[sample_excerpt],
+            ),
+        ):
+            snap_on = get_pit_snapshot("AMZN", "2024-05-10", include_filing_excerpts=True)
+
+        assert snap_on["filing_excerpts"] == [sample_excerpt]
+
+        # 3) Defense-in-depth: future excerpt date raises RuntimeError loudly
+        with (
+            patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "AMZN", "price": 185.0, "error": None}),
+            patch("evals.point_in_time.compute_technicals", return_value={"ticker": "AMZN", "rsi_14": 58.0, "error": None}),
+            patch("evals.point_in_time.news_as_of", return_value=[]),
+            patch(
+                "data_sources.pit_fundamentals.fetch_pit_sec_filing_excerpts",
+                return_value=[{**sample_excerpt, "filing_date": "2024-05-11"}],
+            ),
+        ):
+            with pytest.raises(RuntimeError, match="lookahead violation"):
+                get_pit_snapshot("AMZN", "2024-05-10", include_filing_excerpts=True)
+
+        # 4) Graceful fallback on HKEX or extractor error -> []
+        with (
+            patch("evals.point_in_time.get_stock_snapshot", return_value={"ticker": "0941.HK", "price": 72.0, "error": None}),
+            patch("evals.point_in_time.compute_technicals", return_value={"ticker": "0941.HK", "rsi_14": 52.0, "error": None}),
+            patch("evals.point_in_time.news_as_of", return_value=[]),
+            patch(
+                "data_sources.pit_fundamentals.fetch_pit_sec_filing_excerpts",
+                side_effect=ValueError("transient network error"),
+            ),
+        ):
+            snap_err = get_pit_snapshot("0941.HK", "2024-05-10", include_filing_excerpts=True)
+
+        assert snap_err["filing_excerpts"] == []
+
 

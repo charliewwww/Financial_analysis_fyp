@@ -501,12 +501,12 @@ def _anonymized_identity(
 
 
 def _strip_anonymization_metadata(obj: Any) -> Any:
-    """Recursively drop internal `_anonymization` keys before prompt serialization."""
+    """Recursively drop internal anonymization/audit keys before prompt serialization."""
     if isinstance(obj, dict):
         return {
             k: _strip_anonymization_metadata(v)
             for k, v in obj.items()
-            if k != "_anonymization"
+            if k not in {"_anonymization", "filing_excerpts_redacted_for_blinding"}
         }
     if isinstance(obj, list):
         return [_strip_anonymization_metadata(item) for item in obj]
@@ -892,9 +892,19 @@ def anonymize_pit_snapshot(
     def _transform(obj: Any, parent_key: str = "") -> Any:
         if isinstance(obj, dict):
             new_dict: dict[str, Any] = {}
+            had_filing_excerpts = False
             for k, v in obj.items():
                 k_low = str(k).strip().lower()
-                if k_low == "fundamentals" and isinstance(v, list):
+                if k_low == "filing_excerpts":
+                    # Raw SEC prose inevitably leaks product/brand/executive names
+                    # ("AWS", "iPhone", "Blackwell", "Jamie Dimon"). Completely redact
+                    # to [] in blinded mode so zero identity/date clues can ever leak.
+                    new_dict[k] = []
+                    if isinstance(v, list) and len(v) > 0:
+                        had_filing_excerpts = True
+                    elif v and not isinstance(v, list):
+                        had_filing_excerpts = True
+                elif k_low == "fundamentals" and isinstance(v, list):
                     new_dict[k] = [_anonymize_fundamental_entry(item) for item in v]
                 elif k_low == "filings" and isinstance(v, list):
                     new_dict[k] = [_anonymize_filing_entry(item) for item in v]
@@ -918,6 +928,8 @@ def anonymize_pit_snapshot(
                     new_dict[k] = round(float(v) * scale, 4)
                 else:
                     new_dict[k] = _transform(v, parent_key=k_low)
+            if had_filing_excerpts:
+                new_dict["filing_excerpts_redacted_for_blinding"] = True
             return new_dict
         if isinstance(obj, list):
             return [_transform(item, parent_key=parent_key) for item in obj]
@@ -1857,6 +1869,28 @@ def _compact_filings_for_single_llm(filings: Any) -> Any:
     return compact_list
 
 
+def _compact_filing_excerpts_for_single_llm(excerpts: Any) -> Any:
+    """Compact PIT SEC filing excerpts list for single-llm JSON without mutating input."""
+    if not isinstance(excerpts, list):
+        return excerpts
+    compact_list: list[Any] = []
+    for item in excerpts:
+        if not isinstance(item, dict):
+            compact_list.append(item)
+            continue
+        entry: dict[str, Any] = {}
+        for k in ("form", "filing_date", "items", "section", "excerpt"):
+            val = item.get(k)
+            if val is None or val == "" or val == []:
+                continue
+            if k == "excerpt" and isinstance(val, str) and len(val) > 750:
+                val = val[:747] + "..."
+            entry[k] = val
+        if entry:
+            compact_list.append(entry)
+    return compact_list
+
+
 def _serialize_single_llm_snapshot(
     snapshot: Any, *, max_chars: int = 12000
 ) -> str:
@@ -1869,8 +1903,9 @@ def _serialize_single_llm_snapshot(
       3. compact `fundamentals`
       4. compact `macro` (`_regime` + key changes)
       5. compact `filings`
-      6. `context` / extra keys
-      7. `news` (packed greedily into remaining budget)
+      6. compact `filing_excerpts`
+      7. `context` / extra keys
+      8. `news` (packed greedily into remaining budget)
     """
     if max_chars < 2:
         raise ValueError(f"max_chars must be >= 2 for valid JSON, got {max_chars}")
@@ -1890,10 +1925,14 @@ def _serialize_single_llm_snapshot(
         ordered["macro"] = _compact_macro_for_single_llm(snapshot["macro"], minimal=False)
     if "filings" in snapshot:
         ordered["filings"] = _compact_filings_for_single_llm(snapshot["filings"])
+    if "filing_excerpts" in snapshot:
+        ordered["filing_excerpts"] = _compact_filing_excerpts_for_single_llm(
+            snapshot["filing_excerpts"]
+        )
     if "context" in snapshot:
         ordered["context"] = copy.deepcopy(snapshot["context"])
     for key, val in snapshot.items():
-        if key not in ordered and key != "news":
+        if key not in ordered and key not in ("news", "filing_excerpts_redacted_for_blinding"):
             ordered[key] = copy.deepcopy(val)
 
     raw_news = snapshot.get("news") if isinstance(snapshot.get("news"), list) else []

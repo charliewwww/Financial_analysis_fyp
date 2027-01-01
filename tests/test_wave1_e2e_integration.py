@@ -49,6 +49,7 @@ from utils.numerical_validator import validate_numbers  # noqa: E402
 from utils.prompts import (  # noqa: E402
     HKEX_CURRENCY_GUARDRAIL,
     build_analysis_prompt,
+    format_market_data_for_prompt,
 )
 from utils.structured_call import extract_structured_call  # noqa: E402
 
@@ -1552,3 +1553,129 @@ def test_e2e_build_analysis_prompt_hkex_guardrail_isolation_and_dimensionless_pa
     for shared_signal in ("58.2", "53.0%", "31.5%", "+2.3%", "+6.4%", "RSI(14)", "QUANTITATIVE REGIME ANCHORS"):
         assert shared_signal in p_unblinded
         assert shared_signal in p_blinded
+
+
+# ── Test 19: Wave 4A Blinding Redacts filing_excerpts Completely (Zero Brand/Exec/Date Leak) ──
+
+
+def test_e2e_anonymize_pit_snapshot_redacts_filing_excerpts_with_zero_brand_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """anonymize_pit_snapshot completely redacts filing_excerpts to [] and flags
+    filing_excerpts_redacted_for_blinding=True so brand/product/exec names (AWS,
+    iPhone, Blackwell, Jamie Dimon) can NEVER leak into blinded snapshots or prompts."""
+    raw = _make_enriched_nvda_snapshot("2025-06-06")
+    raw["filing_excerpts"] = [
+        {
+            "form": "8-K",
+            "filing_date": "2025-05-28",
+            "accession": "0001045810-25-000115",
+            "items": ["2.02", "9.01"],
+            "section": "Exhibit 99.1 Earnings Release",
+            "excerpt": (
+                "Blackwell GPU production ramped across AWS and Azure cloud hyperscalers; "
+                "executives Andy Jassy, Jamie Dimon, and Jensen Huang noted iPhone and AI demand in 2025."
+            ),
+        }
+    ]
+    raw_before = copy.deepcopy(raw)
+
+    blinded_full = rb.anonymize_pit_snapshot(raw, "NVDA", "NVIDIA", "2025-06-06")
+    # Input purity
+    assert raw == raw_before
+    # Complete redaction + audit flag
+    assert blinded_full["filing_excerpts"] == []
+    assert blinded_full["filing_excerpts_redacted_for_blinding"] is True
+
+    blinded = rb._strip_anonymization_metadata(blinded_full)
+    assert "filing_excerpts_redacted_for_blinding" not in blinded
+    single_json = rb._serialize_single_llm_snapshot(blinded, max_chars=12000)
+    # Defense-in-depth: even serializing unstripped blinded_full omits the audit flag
+    single_json_raw_blind = rb._serialize_single_llm_snapshot(blinded_full, max_chars=12000)
+    assert "filing_excerpts_redacted_for_blinding" not in single_json
+    assert "filing_excerpts_redacted_for_blinding" not in single_json_raw_blind
+    blinded_prompt_via_formatter = format_market_data_for_prompt(
+        {**blinded, "macro": rb.macro_for_blinded_prompt(blinded["macro"])},
+        blinded=True,
+    )
+
+    captured_prompts: list[str] = []
+
+    def _fake_llm(*, prompt: str, system_prompt: str = "", temperature: float = 0.0, **kwargs: Any) -> str:
+        captured_prompts.append(prompt)
+        return '```json\n{"signal": "NO_EDGE", "conviction": 2, "probability_up": 0.50, "expected_move_pct": 0.0}\n```'
+
+    monkeypatch.setattr(rb, "fetch_point_in_time", lambda tickers, sector, cutoff: copy.deepcopy(raw))
+    monkeypatch.setattr(rb, "call_llm", _fake_llm)
+    monkeypatch.setattr(
+        rb,
+        "forward_return",
+        lambda ticker, cutoff, **kw: {
+            "ticker": ticker, "as_of": cutoff, "entry_date": "2025-06-09", "settled_on": "2025-06-16",
+            "change_pct": 1.0, "benchmark_ticker": "SPY", "benchmark_return_pct": 0.5,
+            "excess_return_pct": 0.5, "actual_direction": "NEUTRAL", "neutral_band_pct": 2.0,
+        },
+    )
+    model = {
+        "id": "mock-blind-ex", "label": "Mock Blind Excerpt",
+        "key_env": "OLLAMA_API_KEY", "base": "http://localhost:11434/v1",
+        "in": 0.0, "out": 0.0, "extra_body": None,
+    }
+    rec = rb.run_single_llm_cell(model, "NVDA", "NVIDIA", "Semiconductors", "2025-06-06", anonymize=True)
+    assert "error" not in rec
+    assert len(captured_prompts) == 1
+
+    forbidden_clues = (
+        "AWS", "Azure", "iPhone", "Blackwell", "Jamie Dimon", "Andy Jassy", "Jensen Huang",
+        "NVDA", "NVIDIA", "0001045810", "2025", "Exhibit 99.1",
+        "filing_excerpts_redacted_for_blinding",
+    )
+    for label, blob in (
+        ("blinded_json", json.dumps(blinded, ensure_ascii=False)),
+        ("single_llm_json", single_json),
+        ("single_llm_prompt", captured_prompts[0]),
+        ("full_desk_prompt", blinded_prompt_via_formatter),
+    ):
+        assert not re.search(r"(?<![A-Za-z])SEC(?![A-Za-z])", blob), f"SEC leaked in {label}"
+        for clue in forbidden_clues:
+            assert clue not in blob, f"Filing excerpt clue {clue!r} leaked into {label}!"
+    assert "## POINT-IN-TIME SEC FILING EXCERPTS" not in blinded_prompt_via_formatter
+
+    # When filing_excerpts was already [] pre-blinding, preserve [] without flagging redacted=True
+    empty_ex_raw = copy.deepcopy(raw)
+    empty_ex_raw["filing_excerpts"] = []
+    blinded_empty = rb.anonymize_pit_snapshot(empty_ex_raw, "NVDA", "NVIDIA", "2025-06-06")
+    assert blinded_empty["filing_excerpts"] == []
+    assert not blinded_empty.get("filing_excerpts_redacted_for_blinding")
+
+
+# ── Test 20: Unblinded single_llm Snapshot Serialization Retains Compact filing_excerpts ──
+
+
+def test_e2e_unblinded_single_llm_serialization_retains_filing_excerpts() -> None:
+    """In unblinded mode, _serialize_single_llm_snapshot retains compact filing_excerpts <= max_chars."""
+    raw = _make_enriched_nvda_snapshot("2025-06-06")
+    raw["filing_excerpts"] = [
+        {
+            "form": "8-K",
+            "filing_date": "2025-05-28",
+            "accession": "0001045810-25-000115",
+            "items": ["2.02", "9.01"],
+            "section": "Exhibit 99.1 Earnings Release",
+            "excerpt": "Data center revenue rose 73% year-over-year to $39.1 billion in Q1 FY26.",
+        }
+    ]
+    serialized = rb._serialize_single_llm_snapshot(raw, max_chars=12000)
+    assert len(serialized) <= 12000
+    parsed = json.loads(serialized)
+    assert len(parsed["filing_excerpts"]) == 1
+    assert parsed["filing_excerpts"][0]["form"] == "8-K"
+    assert parsed["filing_excerpts"][0]["filing_date"] == "2025-05-28"
+    assert "$39.1 billion" in parsed["filing_excerpts"][0]["excerpt"]
+
+    # Also verify unblinded full-desk prompt renders the exact filing_excerpts schema cleanly
+    unblinded_prompt = format_market_data_for_prompt(raw, blinded=False)
+    assert "## POINT-IN-TIME SEC FILING EXCERPTS" in unblinded_prompt
+    assert "Exhibit 99.1 Earnings Release" in unblinded_prompt
+    assert "$39.1 billion" in unblinded_prompt
+

@@ -34,6 +34,7 @@ Strict Zero-Lookahead Guarantees:
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import math
@@ -152,16 +153,22 @@ _CACHE_LOCK = threading.Lock()
 _CIK_MAP_CACHE: dict[str, tuple[str, str]] = {}  # TICKER -> (cik_10, company_name)
 _COMPANYFACTS_CACHE: dict[str, dict[str, Any]] = {}  # cik_10 -> raw json
 _SUBMISSIONS_CACHE: dict[str, dict[str, Any]] = {}   # cik_10 -> raw json
+_SUBMISSIONS_ARCHIVE_CACHE: dict[str, dict[str, Any]] = {}  # archive_name -> raw json
+_FILING_INDEX_CACHE: dict[tuple[str, str], dict[str, Any]] = {}  # (cik_10, acc) -> index.json
+_FILING_EXCERPT_CACHE: dict[tuple[str, str, str], list[str]] = {}  # (cik_10, acc, doc) -> cleaned paragraphs
 _HKEX_STATEMENTS_CACHE: dict[str, dict[str, Any]] = {}  # ticker -> statement frames
 _SPLITS_CACHE: dict[str, list[tuple[date, float]]] = {}  # TICKER -> sorted [(split_date, ratio), ...]
 
 
 def clear_pit_fundamentals_cache() -> None:
-    """Clear all in-memory PIT fundamentals/SEC/HKEX/splits caches (used by tests)."""
+    """Clear all in-memory PIT fundamentals/SEC/HKEX/splits/excerpts caches (used by tests)."""
     with _CACHE_LOCK:
         _CIK_MAP_CACHE.clear()
         _COMPANYFACTS_CACHE.clear()
         _SUBMISSIONS_CACHE.clear()
+        _SUBMISSIONS_ARCHIVE_CACHE.clear()
+        _FILING_INDEX_CACHE.clear()
+        _FILING_EXCERPT_CACHE.clear()
         _HKEX_STATEMENTS_CACHE.clear()
         _SPLITS_CACHE.clear()
 
@@ -190,12 +197,13 @@ def _sec_headers() -> dict[str, str]:
         }
 
 
-def _sec_rate_limit() -> None:
+def _sec_rate_limit(min_interval: float = 0.13) -> None:
     global _LAST_REQ_TS
+    interval = max(0.0, float(min_interval))
     with _RATE_LOCK:
         elapsed = time.monotonic() - _LAST_REQ_TS
-        if elapsed < 0.13:  # <= ~7.7 req/sec, strictly below SEC's 10 req/sec limit
-            time.sleep(0.13 - elapsed)
+        if elapsed < interval:  # strictly below SEC's 10 req/sec limit
+            time.sleep(interval - elapsed)
         _LAST_REQ_TS = time.monotonic()
 
 
@@ -2457,6 +2465,1008 @@ def get_pit_filings(
         max_filings=max_filings,
         lookback_days=lookback_days,
     )
+
+
+# ── Strict PIT SEC Filing Text Excerpt Extractor (8-K 2.02 / 10-Q / 10-K) ──
+
+_SEC_EXCERPT_RATE_LIMIT_SEC = 0.16  # >= 0.15s polite spacing between live SEC requests
+_SEC_EXCERPT_TIMEOUT_SEC = 12
+_SEC_PERIODIC_MAX_BYTES = 350 * 1024  # ~350 KB max visible HTML body for 10-Q / 10-K
+_SEC_PERIODIC_MAX_WIRE_BYTES = 4 * 1024 * 1024  # Hard wire safety cap while skipping <ix:header>
+_SEC_8K_MAX_BYTES = 512 * 1024        # cap 8-K exhibit reads too
+_SEC_ARCHIVE_FILE_RE = re.compile(r"^CIK\d+-submissions-\d+\.json$")
+_SEC_SUBMISSION_TXT_RE = re.compile(r"^\d{10}-\d{2}-\d{6}\.txt$", re.IGNORECASE)
+_NON_US_EXCHANGE_SUFFIXES = (
+    ".HK", ".SS", ".SZ", ".TW", ".TWO", ".KS", ".KQ", ".T",
+    ".L", ".TO", ".V", ".PA", ".DE", ".AX", ".SI", ".NYB",
+)
+
+_EXCERPT_BOILERPLATE_PHRASES = (
+    "united states securities and exchange commission",
+    "securities and exchange commission",
+    "washington, d.c. 20549",
+    "commission file number",
+    "check the appropriate box",
+    "exact name of registrant",
+    "state or other jurisdiction of incorporation",
+    "i.r.s. employer identification",
+    "irs employer identification",
+    "registrant's telephone number",
+    "indicate by check mark",
+    "emerging growth company",
+    "large accelerated filer",
+    "non-accelerated filer",
+    "smaller reporting company",
+    "pursuant to the requirements of the securities exchange act",
+    "pursuant to rule 425",
+    "pursuant to rule 14a-12",
+    "pursuant to rule 14d-2",
+    "pursuant to rule 13e-4",
+    "securities registered pursuant to section 12",
+    "title of each class",
+    "trading symbol",
+    "private securities litigation reform act",
+    "safe harbor statement",
+    "safe harbor for forward-looking",
+    "forward-looking statements within the meaning of",
+    "forward-looking statements are subject to",
+    "actual results may differ materially",
+    "undertake no obligation to update",
+    "shall not be deemed \"filed\" for purposes of section 18",
+    "deemed filed for purposes of section 18",
+    "incorporated by reference in any filing",
+    "furnished herewith as exhibit",
+    "is furnished and shall not be deemed",
+    "duly caused this report to be signed",
+    "non-gaap measures should not be considered in isolation",
+    "for more information, visit",
+    "a live webcast of the conference call",
+    "replay will be available",
+    "indicate the number of shares outstanding",
+    "shares of common stock, par value",
+    "investor contact:",
+    "media contact:",
+    "http://fasb.org",
+    "http://xbrl.sec.gov",
+    "us-gaap:",
+    "xbrli:",
+    "iso4217:",
+)
+
+_HIGH_SIGNAL_KEYWORDS = (
+    "revenue", "revenues", "net sales", "sales", "net income", "earnings",
+    "diluted", "eps", "operating income", "operating margin", "gross margin",
+    "net margin", "margin", "margins", "operating cash flow", "free cash flow",
+    "cash flow", "ebitda", "net interest income", "rotce", "cet1", "roe",
+    "guidance", "outlook", "expect", "expects", "expected", "forecast",
+    "projected", "increased", "decreased", "grew", "growth", "year-over-year",
+    "quarter", "segment", "demand", "backlog", "pipeline", "momentum",
+    "headwind", "tailwind", "macro", "credit", "provision", "provisions",
+    "loan", "loans", "deposit", "deposits", "capex", "capital expenditure",
+    "capital expenditures", "capacity", "cloud", "aws", "ai", "infrastructure",
+    "share repurchase", "buyback", "dividend", "risk", "risks", "tariff",
+    "inflation", "interest rate", "interest rates", "basis points", "bps",
+    "operating expenses", "profit", "profitability", "production", "volumes",
+)
+
+_HIGH_SIGNAL_KEYWORD_RES = tuple(
+    re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE) for kw in _HIGH_SIGNAL_KEYWORDS
+)
+_QUANT_SIGNAL_RE = re.compile(
+    r"(?:\$\s*\d|\d+(?:\.\d+)?\s*%|\b\d+(?:\.\d+)?\s*(?:billion|million|trillion|bps|basis points)\b)",
+    re.IGNORECASE,
+)
+_EX99_1_RE = re.compile(
+    r"(?:ex(?:hibit)?[-_.]?99[-_.]?1(?![0-9])|ex991|dex991|(?:^|[^0-9])99[-_.]1(?:[^0-9]|$))",
+    re.IGNORECASE,
+)
+_EX99_GENERIC_RE = re.compile(
+    r"(?:ex(?:hibit)?[-_.]?99(?![-_.]?[2-9])|(?:^|[^0-9])99(?![-_.]?[2-9])(?:[^0-9]|$))",
+    re.IGNORECASE,
+)
+_EX99_2_RE = re.compile(
+    r"(?:ex(?:hibit)?[-_.]?99[-_.]?2|ex992|dex992)",
+    re.IGNORECASE,
+)
+_EARNINGS_NAME_RE = re.compile(
+    r"(?:earning|release|press|results|q[1-4]\d{2,4}er)",
+    re.IGNORECASE,
+)
+_SLIDE_PENALTY_RE = re.compile(
+    r"(?:slide|presentation|supplement|chart|deck|table)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_us_or_index_ticker(ticker: str) -> bool:
+    tk = str(ticker or "").strip().upper()
+    if not tk or any(ch.isspace() for ch in tk):
+        return True
+    if tk.startswith("^") or "=" in tk:
+        return True
+    return any(tk.endswith(sfx) for sfx in _NON_US_EXCHANGE_SUFFIXES)
+
+
+def _sec_fetch_archive_json(url: str, timeout: int = _SEC_EXCERPT_TIMEOUT_SEC) -> dict[str, Any]:
+    """Rate-limited (>=0.15s), short-timeout SEC JSON fetch for archive metadata."""
+    _sec_rate_limit(_SEC_EXCERPT_RATE_LIMIT_SEC)
+    resp = requests.get(url, headers=_sec_headers(), timeout=timeout)
+    resp.raise_for_status()
+    data = resp.json()
+    return data if isinstance(data, dict) else {}
+
+
+def _sec_fetch_filing_document(
+    url: str,
+    *,
+    max_bytes: int = _SEC_PERIODIC_MAX_BYTES,
+    timeout: int = _SEC_EXCERPT_TIMEOUT_SEC,
+) -> str:
+    """Stream-read up to ``max_bytes`` of visible document HTML from SEC EDGAR.
+
+    For modern Inline XBRL (iXBRL) ``10-Q``/``10-K`` files whose hidden
+    ``<ix:header>...</ix:header>`` metadata block can exceed 350 KB before any
+    visible prose appears, discards hidden header bytes on the fly (up to a hard
+    4 MB wire safety cap) and collects up to ``max_bytes`` of visible body HTML.
+    """
+    _sec_rate_limit(_SEC_EXCERPT_RATE_LIMIT_SEC)
+    resp = requests.get(url, headers=_sec_headers(), timeout=timeout, stream=True)
+    try:
+        resp.raise_for_status()
+        chunks: list[bytes] = []
+        body_bytes = 0
+        wire_bytes = 0
+        cap = max(1024, int(max_bytes))
+        wire_cap = max(cap, _SEC_PERIODIC_MAX_WIRE_BYTES)
+        in_ix_header = False
+        carry = b""
+        streamed_any = False
+
+        iter_fn = getattr(resp, "iter_content", None)
+        if callable(iter_fn):
+            for raw_chunk in iter_fn(chunk_size=16384):
+                if not raw_chunk:
+                    continue
+                streamed_any = True
+                chunk = raw_chunk.encode("utf-8", errors="replace") if isinstance(raw_chunk, str) else bytes(raw_chunk)
+                wire_bytes += len(chunk)
+
+                buf = carry + chunk
+                low = buf.lower()
+                if in_ix_header:
+                    end_idx = low.find(b"</ix:header>")
+                    if end_idx == -1:
+                        carry = buf[-24:]
+                        if wire_bytes >= wire_cap:
+                            break
+                        continue
+                    buf = buf[end_idx + len(b"</ix:header>") :]
+                    in_ix_header = False
+                    carry = b""
+                    low = buf.lower()
+
+                start_idx = low.find(b"<ix:header")
+                if start_idx != -1:
+                    before = buf[:start_idx]
+                    after = buf[start_idx:]
+                    if before:
+                        take = min(len(before), cap - body_bytes)
+                        if take > 0:
+                            chunks.append(before[:take])
+                            body_bytes += take
+                    end_idx = after.lower().find(b"</ix:header>")
+                    if end_idx != -1:
+                        rest = after[end_idx + len(b"</ix:header>") :]
+                        if rest and body_bytes < cap:
+                            take = min(len(rest), cap - body_bytes)
+                            chunks.append(rest[:take])
+                            body_bytes += take
+                        carry = b""
+                    else:
+                        in_ix_header = True
+                        carry = after[-24:]
+                else:
+                    # Keep last 16 bytes in carry in case '<ix:header' splits across chunk boundary
+                    if len(buf) > 16:
+                        emit, carry = buf[:-16], buf[-16:]
+                    else:
+                        emit, carry = b"", buf
+                    if emit:
+                        take = min(len(emit), cap - body_bytes)
+                        if take > 0:
+                            chunks.append(emit[:take])
+                            body_bytes += take
+
+                if body_bytes >= cap or wire_bytes >= wire_cap:
+                    break
+
+            if not in_ix_header and carry and body_bytes < cap:
+                take = min(len(carry), cap - body_bytes)
+                if take > 0:
+                    chunks.append(carry[:take])
+                    body_bytes += take
+
+        if chunks:
+            raw_bytes = b"".join(chunks)
+        elif streamed_any:
+            raw_bytes = b""
+        else:
+            raw_content = getattr(resp, "content", b"")
+            if isinstance(raw_content, (bytes, bytearray)) and raw_content:
+                raw_bytes = bytes(raw_content[:cap])
+            else:
+                raw_text = getattr(resp, "text", "")
+                return str(raw_text)[:cap] if raw_text else ""
+
+        enc = (getattr(resp, "encoding", None) or "").strip().lower()
+        if enc and enc not in {"iso-8859-1", "latin-1", "latin1", "ascii"}:
+            try:
+                return raw_bytes.decode(enc, errors="replace")
+            except LookupError:
+                pass
+        return raw_bytes.decode("utf-8", errors="replace")
+    finally:
+        close_fn = getattr(resp, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+
+def _load_submissions_archive(
+    archive_name: str,
+    *,
+    use_disk_cache: bool | None = None,
+    cache_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """Load an SEC overflow submissions archive file (cached in memory & on disk)."""
+    name = str(archive_name or "").strip()
+    if not _SEC_ARCHIVE_FILE_RE.match(name):
+        return None
+    with _CACHE_LOCK:
+        if name in _SUBMISSIONS_ARCHIVE_CACHE:
+            return _SUBMISSIONS_ARCHIVE_CACHE[name]
+
+    disk_on = _disk_cache_enabled(use_disk_cache)
+    root = cache_dir if cache_dir is not None else _default_cache_dir()
+    cache_file = root / f"submissions_archive_{name}"
+
+    data: dict[str, Any] | None = None
+    if disk_on:
+        data = _read_json_cache(cache_file)
+
+    if data is None:
+        url = f"https://data.sec.gov/submissions/{name}"
+        try:
+            data = _sec_fetch_archive_json(url, timeout=_SEC_EXCERPT_TIMEOUT_SEC)
+            if disk_on and isinstance(data, dict) and data:
+                _write_json_cache(cache_file, data)
+        except Exception as exc:
+            logger.debug("SEC submissions archive fetch failed for %s: %s", name, exc)
+            return None
+
+    with _CACHE_LOCK:
+        _SUBMISSIONS_ARCHIVE_CACHE[name] = data
+    return data
+
+
+def _load_filing_index_json(
+    cik_10: str,
+    accession: str,
+    *,
+    use_disk_cache: bool | None = None,
+    cache_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """Fetch & cache ``index.json`` for a single strictly-eligible SEC accession."""
+    key = (cik_10, accession)
+    with _CACHE_LOCK:
+        if key in _FILING_INDEX_CACHE:
+            return _FILING_INDEX_CACHE[key]
+
+    disk_on = _disk_cache_enabled(use_disk_cache)
+    root = cache_dir if cache_dir is not None else _default_cache_dir()
+    acc_nodash = accession.replace("-", "")
+    cache_file = root / "excerpts" / f"index_CIK{cik_10}_{acc_nodash}.json"
+
+    data: dict[str, Any] | None = None
+    if disk_on:
+        data = _read_json_cache(cache_file)
+
+    if data is None:
+        cik_int = int(cik_10)
+        url = f"https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc_nodash}/index.json"
+        try:
+            data = _sec_fetch_archive_json(url, timeout=_SEC_EXCERPT_TIMEOUT_SEC)
+            if disk_on and isinstance(data, dict) and data:
+                _write_json_cache(cache_file, data)
+        except Exception as exc:
+            logger.debug("SEC index.json fetch failed for CIK%s/%s: %s", cik_10, accession, exc)
+            return None
+
+    with _CACHE_LOCK:
+        _FILING_INDEX_CACHE[key] = data
+    return data
+
+
+def _score_8k_exhibit_filename(name: str, *, primary_doc: str = "", size: int = 0) -> int:
+    """Score an 8-K directory item for Exhibit 99.1 earnings press release preference."""
+    clean = str(name or "").strip()
+    low = clean.lower()
+    if not low or not low.endswith((".htm", ".html", ".txt")):
+        return -1
+    if primary_doc and low == primary_doc.strip().lower():
+        return -1
+    if (
+        low in {"index.htm", "index.html"}
+        or low.endswith(("-index.htm", "-index.html", "index-headers.html"))
+        or re.match(r"^r\d+\.htm$", low)
+        or _SEC_SUBMISSION_TXT_RE.match(low)
+    ):
+        return -1
+
+    score = 0
+    if _EX99_1_RE.search(low):
+        score += 100
+    elif _EX99_GENERIC_RE.search(low):
+        score += 70
+    elif _EX99_2_RE.search(low):
+        score += 20
+
+    if _EARNINGS_NAME_RE.search(low):
+        score += 45
+    if _SLIDE_PENALTY_RE.search(low):
+        score -= 30
+    if low.endswith((".htm", ".html")):
+        score += 10
+    if size >= 2000:
+        score += 10
+    elif 0 < size < 600:
+        score -= 25
+    return score
+
+
+def _select_8k_exhibit_doc(
+    index_data: dict[str, Any] | None,
+    *,
+    primary_doc: str = "",
+) -> str | None:
+    """Pick the best Exhibit 99.1 earnings press release document from ``index.json``."""
+    if not isinstance(index_data, dict):
+        return None
+    directory = index_data.get("directory")
+    if not isinstance(directory, dict):
+        return None
+    items = directory.get("item")
+    if not isinstance(items, list):
+        return None
+
+    best_name: str | None = None
+    best_score = 44  # Minimum score threshold (excludes unrelated exhibits & slides)
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        raw_size = item.get("size")
+        try:
+            size = int(raw_size) if raw_size not in (None, "") else 0
+        except (TypeError, ValueError):
+            size = 0
+        score = _score_8k_exhibit_filename(name, primary_doc=primary_doc, size=size)
+        if score > best_score:
+            best_score = score
+            best_name = name
+    return best_name
+
+
+def _select_primary_doc_from_index(index_data: dict[str, Any] | None) -> str | None:
+    """Fallback primary HTML document lookup when submissions metadata omits ``primaryDocument``."""
+    if not isinstance(index_data, dict):
+        return None
+    items = (index_data.get("directory") or {}).get("item")
+    if not isinstance(items, list):
+        return None
+    candidates: list[tuple[int, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        low = name.lower()
+        if not low.endswith((".htm", ".html")):
+            continue
+        if (
+            low in {"index.htm", "index.html"}
+            or low.endswith(("-index.htm", "-index.html", "index-headers.html"))
+            or re.match(r"^r\d+\.htm$", low)
+        ):
+            continue
+        try:
+            size = int(item.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        candidates.append((size, name))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    return candidates[0][1]
+
+
+def _normalize_filing_line(text: str) -> str:
+    s = html.unescape(text or "")
+    s = s.replace("\xa0", " ").replace("\u200b", "").replace("\ufeff", "")
+    s = s.replace("\u2018", "'").replace("\u2019", "'")
+    s = s.replace("\u201c", '"').replace("\u201d", '"')
+    s = s.replace("\u2013", "-").replace("\u2014", "-")
+    s = re.sub(r"\s+", " ", s).strip()
+    # Re-tighten inline XBRL token spacing around punctuation & currency
+    s = re.sub(r"\s+([%,.;:!?)])", r"\1", s)
+    s = re.sub(r"([($])\s+", r"\1", s)
+    return s
+
+
+def _is_boilerplate_or_noise_paragraph(text: str) -> bool:
+    if not text or len(text) < 35:
+        return True
+    low = text.lower()
+    if any(phrase in low for phrase in _EXCERPT_BOILERPLATE_PHRASES):
+        return True
+    alpha_words = re.findall(r"[A-Za-z]{2,}", text)
+    if len(alpha_words) < 6:
+        return True
+    non_ws = re.sub(r"\s+", "", text)
+    alpha_chars = sum(1 for ch in non_ws if ch.isalpha())
+    if non_ws and (alpha_chars / len(non_ws)) < 0.38:
+        return True
+    # Reject table-of-contents lines ending in standalone page numbers or dotted leaders
+    if re.search(r"\.{4,}\s*\d+\s*$", text):
+        return True
+    if re.match(r"^(?:part\s+[ivx]+|item\s+\d+[a-z]?\.?)\s+.*\b\d{1,3}\s*$", low) and len(text) < 120:
+        return True
+    return False
+
+
+def _strip_html_to_paragraphs(raw_text: str) -> list[str]:
+    """Strip HTML/style/script/XBRL tags & boilerplate cleanly into readable paragraphs."""
+    if not raw_text or not raw_text.strip():
+        return []
+
+    cleaned = raw_text
+    # Remove hidden XBRL headers, scripts, styles, comments before HTML parsing
+    cleaned = re.sub(r"<!--[\s\S]*?-->", " ", cleaned)
+    for tag in ("script", "style", "head", "noscript", "svg", "ix:header", "ix:hidden", "xbrli:context", "xbrli:unit"):
+        cleaned = re.sub(
+            rf"<{tag}\b[^>]*>[\s\S]*?</{tag}>",
+            " ",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+    # Strip any truncated trailing open tag or unclosed hidden header at end of stream cap
+    cleaned = re.sub(r"<(?:ix:header|ix:hidden|script|style)\b[\s\S]*$", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<[^>]*$", "", cleaned)
+
+    raw_lines: list[str] = []
+    if "<" in cleaned and ">" in cleaned:
+        try:
+            from bs4 import BeautifulSoup
+
+            soup = BeautifulSoup(cleaned, "html.parser")
+            for bad in soup.find_all(["script", "style", "head", "noscript", "svg", "meta", "link", "title"]):
+                bad.decompose()
+            for blk in soup.find_all(["p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "br", "hr", "section", "article", "blockquote"]):
+                blk.append("\n")
+            plain = soup.get_text(separator=" ")
+            raw_lines = plain.split("\n")
+        except Exception:
+            plain = re.sub(r"</?(?:p|div|li|tr|h[1-6]|br|hr|section|article|blockquote)\b[^>]*>", "\n", cleaned, flags=re.IGNORECASE)
+            plain = re.sub(r"<[^>]+>", " ", plain)
+            raw_lines = plain.split("\n")
+    else:
+        # Plain text filing: split on blank lines or hard newlines
+        raw_lines = re.split(r"\r?\n\s*\r?\n|\r?\n", cleaned)
+
+    paragraphs: list[str] = []
+    seen_low: set[str] = set()
+    for line in raw_lines:
+        norm = _normalize_filing_line(line)
+        if _is_boilerplate_or_noise_paragraph(norm):
+            continue
+        sig = norm[:120].lower()
+        if sig in seen_low:
+            continue
+        seen_low.add(sig)
+        paragraphs.append(norm)
+    return paragraphs
+
+
+def _score_paragraph_signal(text: str, idx: int, total: int) -> float:
+    """Rank clean paragraphs by earnings / financial / guidance / risk signal value."""
+    kw_hits = sum(1 for pat in _HIGH_SIGNAL_KEYWORD_RES if pat.search(text))
+    score = kw_hits * 2.5
+    if _QUANT_SIGNAL_RE.search(text):
+        score += 3.5
+    # Lead-position boost (headline financial highlights & CEO commentary sit near top)
+    if total > 0:
+        pos_frac = idx / max(1, total)
+        if pos_frac <= 0.30:
+            score += 2.5 * (1.0 - pos_frac / 0.30)
+    # Mild preference for crisp 80-650 char commentary over huge wall-of-text footnotes
+    n_chars = len(text)
+    if 80 <= n_chars <= 650:
+        score += 1.0
+    elif n_chars > 1200 and kw_hits < 3:
+        score -= 2.0
+    return score
+
+
+def _cap_excerpt_cleanly(text: str, max_chars: int) -> str:
+    """Cap ``text`` strictly to <= ``max_chars`` on a clean sentence or word boundary."""
+    clean = re.sub(r"\s+", " ", (text or "")).strip()
+    limit = max(1, int(max_chars))
+    if len(clean) <= limit:
+        return clean
+
+    # Prefer cutting cleanly at a sentence boundary in the upper 45% of the budget
+    min_sent = int(limit * 0.55)
+    window = clean[:limit]
+    best_sent = -1
+    for sep in (". ", "! ", "? "):
+        pos = window.rfind(sep)
+        if pos >= min_sent and pos + 1 > best_sent:
+            best_sent = pos + 1
+    if best_sent > 0:
+        return clean[:best_sent].strip()
+
+    if limit <= 3:
+        return clean[:limit]
+    cut = clean.rfind(" ", 0, limit - 3)
+    if cut >= int(limit * 0.4):
+        return clean[:cut].rstrip(" ,;:-") + "..."
+    return clean[: limit - 3].rstrip() + "..."
+
+
+def _select_high_signal_excerpt(paragraphs: list[str], max_chars: int) -> str:
+    """Pick the highest-signal paragraphs in document order and cap cleanly."""
+    if not paragraphs or max_chars <= 0:
+        return ""
+    total = len(paragraphs)
+    scored = [
+        (_score_paragraph_signal(p, idx, total), idx, p)
+        for idx, p in enumerate(paragraphs)
+    ]
+    # Prefer top-scoring paragraphs, then assemble them in original document order
+    scored.sort(key=lambda t: (t[0], -t[1]), reverse=True)
+
+    chosen: list[tuple[int, str]] = []
+    budget = 0
+    for _score, idx, p in scored:
+        sep_len = 2 if chosen else 0
+        if not chosen:
+            chosen.append((idx, p))
+            budget = len(p)
+            if budget >= max_chars:
+                break
+            continue
+        if budget + sep_len + len(p) <= max_chars + 160:
+            chosen.append((idx, p))
+            budget += sep_len + len(p)
+        if budget >= max_chars:
+            break
+
+    chosen.sort(key=lambda pair: pair[0])
+    combined = "  ".join(p for _, p in chosen)
+    return _cap_excerpt_cleanly(combined, max_chars)
+
+
+def _load_or_extract_doc_paragraphs(
+    cik_10: str,
+    accession: str,
+    doc_name: str,
+    *,
+    max_bytes: int,
+    use_disk_cache: bool | None = None,
+    cache_dir: Path | None = None,
+) -> list[str]:
+    """Fetch, clean, and disk-cache paragraphs for ``(cik_10, accession, doc_name)``."""
+    cache_key = (cik_10, accession, doc_name)
+    with _CACHE_LOCK:
+        if cache_key in _FILING_EXCERPT_CACHE:
+            return list(_FILING_EXCERPT_CACHE[cache_key])
+
+    disk_on = _disk_cache_enabled(use_disk_cache)
+    root = cache_dir if cache_dir is not None else _default_cache_dir()
+    acc_nodash = accession.replace("-", "")
+    safe_doc = re.sub(r"[^A-Za-z0-9._-]", "_", doc_name)[:80] or "doc"
+    cache_file = root / "excerpts" / f"excerpt_CIK{cik_10}_{acc_nodash}_{safe_doc}.json"
+
+    if disk_on:
+        cached = _read_json_cache(cache_file)
+        if (
+            isinstance(cached, dict)
+            and cached.get("cik") == cik_10
+            and cached.get("accession") == accession
+            and cached.get("doc_name") == doc_name
+            and isinstance(cached.get("paragraphs"), list)
+        ):
+            paras = [str(p) for p in cached["paragraphs"] if isinstance(p, str) and p.strip()]
+            with _CACHE_LOCK:
+                _FILING_EXCERPT_CACHE[cache_key] = paras
+            return list(paras)
+
+    cik_int = int(cik_10)
+    url = f"https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc_nodash}/{doc_name}"
+    try:
+        raw_doc = _sec_fetch_filing_document(
+            url, max_bytes=max_bytes, timeout=_SEC_EXCERPT_TIMEOUT_SEC
+        )
+    except Exception as exc:
+        logger.debug("SEC filing doc fetch failed for %s: %s", url, exc)
+        return []
+
+    paras = _strip_html_to_paragraphs(raw_doc)[:80]
+    with _CACHE_LOCK:
+        _FILING_EXCERPT_CACHE[cache_key] = paras
+    if disk_on and paras:
+        _write_json_cache(
+            cache_file,
+            {
+                "cik": cik_10,
+                "accession": accession,
+                "doc_name": doc_name,
+                "paragraphs": paras,
+            },
+        )
+    return list(paras)
+
+
+@dataclass(frozen=True)
+class _ExcerptCandidate:
+    form: str
+    filing_date: date
+    accession: str
+    items: tuple[str, ...]
+    primary_doc: str
+    primary_desc: str
+
+
+def _collect_excerpt_candidates_from_block(
+    block: dict[str, Any],
+    *,
+    cutoff: date,
+    min_date: date,
+    seen_acc: set[str],
+) -> tuple[list[_ExcerptCandidate], date | None]:
+    """Scan one SEC submissions block strictly enforcing ``min_date <= filingDate <= cutoff``."""
+    if not isinstance(block, dict):
+        return [], None
+    form_list = block.get("form") or []
+    fdate_list = block.get("filingDate") or []
+    acc_list = block.get("accessionNumber") or []
+    items_list = block.get("items") or []
+    pdoc_list = block.get("primaryDocument") or []
+    pdesc_list = block.get("primaryDocDescription") or []
+
+    n = min(len(form_list), len(fdate_list))
+    out: list[_ExcerptCandidate] = []
+    earliest_seen: date | None = None
+
+    for i in range(n):
+        f_date = _parse_strict_iso_date(fdate_list[i])
+        if f_date is not None and (earliest_seen is None or f_date < earliest_seen):
+            earliest_seen = f_date
+
+        # STRICT ZERO-LOOKAHEAD: fail-closed on missing/unparseable or future filingDate
+        if f_date is None or f_date > cutoff or f_date < min_date:
+            continue
+
+        form = str(form_list[i] or "").strip().upper()
+        if form not in {"8-K", "10-Q", "10-K", "10-Q/A", "10-K/A"}:
+            continue
+
+        acc = str(acc_list[i] if i < len(acc_list) else "").strip()
+        if not acc or acc in seen_acc:
+            continue
+
+        raw_items = items_list[i] if i < len(items_list) else []
+        if isinstance(raw_items, str):
+            parsed_items = tuple(x.strip() for x in raw_items.split(",") if x.strip())
+        elif isinstance(raw_items, list):
+            parsed_items = tuple(str(x).strip() for x in raw_items if str(x).strip())
+        else:
+            parsed_items = ()
+
+        if form == "8-K" and not ({"2.02", "7.01", "8.01"} & set(parsed_items)):
+            continue
+
+        seen_acc.add(acc)
+        pdoc = str(pdoc_list[i] if i < len(pdoc_list) else "").strip()
+        pdesc = str(pdesc_list[i] if i < len(pdesc_list) else "").strip()
+        out.append(
+            _ExcerptCandidate(
+                form=form,
+                filing_date=f_date,
+                accession=acc,
+                items=parsed_items,
+                primary_doc=pdoc,
+                primary_desc=pdesc,
+            )
+        )
+    return out, earliest_seen
+
+
+def fetch_pit_sec_filing_excerpts(
+    ticker: str,
+    as_of_date: str,
+    *,
+    max_filings: int = 2,
+    lookback_days: int = 120,
+    max_chars_per_filing: int = 750,
+    use_disk_cache: bool | None = None,
+    cache_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch strictly zero-lookahead SEC filing text excerpts (``filingDate <= as_of_date``).
+
+    Zero-Lookahead & Safety Guarantees:
+      * Immediately returns ``[]`` for non-US tickers (``.HK``, indices, etc.) or missing CIK
+        with zero SEC network calls.
+      * Strictly filters ``as_of_date - lookback_days <= filingDate <= as_of_date``
+        (fail-closed on missing/unparseable dates) and NEVER fetches ``index.json`` or any
+        document for an accession whose ``filingDate > as_of_date``.
+      * Ranks eligible filings by signal value:
+          (1) ``8-K`` with Item ``2.02`` (or ``7.01``/``8.01`` with an Exhibit 99.1 earnings
+              press release), preferring Exhibit 99.1 over the 8-K cover sheet;
+          (2) most recent ``10-Q`` / ``10-K`` (stream-read up to ~350 KB max).
+      * Disk-caches extracted text under the SEC EDGAR cache root keyed by
+        ``(cik, accession, doc_name)``.
+      * Graceful fallback: skips failed docs and returns ``[]`` on error (never crashes a
+        backtest, while still failing loudly on any lookahead invariant violation).
+    """
+    cutoff = _parse_cutoff_date(as_of_date)
+    cutoff_iso = cutoff.isoformat()
+    tk = _canonicalize_ticker(ticker)
+    if (
+        not tk
+        or _is_non_us_or_index_ticker(tk)
+        or int(max_filings) <= 0
+        or int(max_chars_per_filing) <= 0
+    ):
+        return []
+
+    max_n = int(max_filings)
+    char_cap = int(max_chars_per_filing)
+    min_date = cutoff - timedelta(days=max(1, int(lookback_days)))
+
+    try:
+        lookup = _lookup_cik(tk, use_disk_cache=use_disk_cache, cache_dir=cache_dir)
+        if not lookup:
+            return []
+        cik_10, _company_name = lookup
+        submissions = _load_submissions(cik_10, use_disk_cache=use_disk_cache, cache_dir=cache_dir)
+        if not isinstance(submissions, dict):
+            return []
+    except Exception as exc:
+        logger.warning("PIT SEC filing excerpts lookup failed for %s @ %s: %s", tk, cutoff_iso, exc)
+        return []
+
+    filings_node = submissions.get("filings") or {}
+    recent_block = filings_node.get("recent") or {}
+    seen_acc: set[str] = set()
+    candidates, earliest_recent = _collect_excerpt_candidates_from_block(
+        recent_block, cutoff=cutoff, min_date=min_date, seen_acc=seen_acc
+    )
+
+    # For prolific issuers (e.g., JPM structured-note filings), scan only overlapping
+    # SEC overflow submission files covering [min_date, cutoff] newest-first.
+    if earliest_recent is None or earliest_recent > min_date:
+        raw_files = filings_node.get("files") or []
+        overlapping: list[tuple[date, str]] = []
+        if isinstance(raw_files, list):
+            for entry in raw_files:
+                if not isinstance(entry, dict):
+                    continue
+                fname = str(entry.get("name") or "").strip()
+                f_from = _parse_strict_iso_date(entry.get("filingFrom"))
+                f_to = _parse_strict_iso_date(entry.get("filingTo"))
+                if not fname or f_from is None or f_to is None:
+                    continue
+                if f_from <= cutoff and f_to >= min_date:
+                    overlapping.append((f_to, fname))
+        overlapping.sort(key=lambda pair: pair[0], reverse=True)
+
+        for f_to, fname in overlapping[:25]:
+            # Early stop once we already have both a newer 8-K 2.02 AND newer 10-Q/10-K
+            # and all remaining archive files end strictly earlier than both.
+            if max_n <= 2:
+                has_t1 = [c.filing_date for c in candidates if c.form == "8-K" and "2.02" in c.items]
+                has_t2 = [c.filing_date for c in candidates if c.form in {"10-Q", "10-K"}]
+                if has_t1 and has_t2 and f_to < min(max(has_t1), max(has_t2)):
+                    break
+            archive_block = _load_submissions_archive(
+                fname, use_disk_cache=use_disk_cache, cache_dir=cache_dir
+            )
+            if not isinstance(archive_block, dict):
+                continue
+            more, _ = _collect_excerpt_candidates_from_block(
+                archive_block, cutoff=cutoff, min_date=min_date, seen_acc=seen_acc
+            )
+            candidates.extend(more)
+
+    if not candidates:
+        return []
+
+    tier1_202 = sorted(
+        [c for c in candidates if c.form == "8-K" and "2.02" in c.items],
+        key=lambda c: c.filing_date,
+        reverse=True,
+    )
+    tier1_other_8k = sorted(
+        [c for c in candidates if c.form == "8-K" and "2.02" not in c.items],
+        key=lambda c: c.filing_date,
+        reverse=True,
+    )
+    tier2_periodic = sorted(
+        [c for c in candidates if c.form in {"10-Q", "10-K", "10-Q/A", "10-K/A"}],
+        key=lambda c: (0 if c.form in {"10-Q", "10-K"} else 1, -c.filing_date.toordinal()),
+    )
+
+    # Probe 7.01/8.01 8-Ks ONLY when no Item 2.02 exists (or when the 8-K
+    # primary description explicitly signals earnings/results). Item 2.02
+    # ALWAYS outranks 7.01/8.01 so routine non-earnings press releases never
+    # displace a real quarterly earnings release.
+    promoted_8k: list[tuple[_ExcerptCandidate, str | None]] = [(c, None) for c in tier1_202]
+    other_to_probe = [
+        c for c in tier1_other_8k
+        if (not tier1_202) or bool(_EARNINGS_NAME_RE.search(c.primary_desc or ""))
+    ][:3]
+    for cand in other_to_probe:
+        if cand.filing_date > cutoff:
+            raise RuntimeError(
+                f"PIT lookahead violation before SEC index fetch for {tk}: "
+                f"{cand.accession} filed {cand.filing_date} > {cutoff_iso}"
+            )
+        idx_json = _load_filing_index_json(
+            cik_10, cand.accession, use_disk_cache=use_disk_cache, cache_dir=cache_dir
+        )
+        ex_doc = _select_8k_exhibit_doc(idx_json, primary_doc=cand.primary_doc)
+        if ex_doc and (
+            not tier1_202
+            or bool(_EARNINGS_NAME_RE.search(ex_doc))
+            or bool(_EARNINGS_NAME_RE.search(cand.primary_desc or ""))
+        ):
+            promoted_8k.append((cand, ex_doc))
+
+    promoted_8k.sort(
+        key=lambda pair: (1 if "2.02" in pair[0].items else 0, pair[0].filing_date.toordinal()),
+        reverse=True,
+    )
+
+    def _extract_candidate(
+        cand: _ExcerptCandidate,
+        *,
+        preselected_doc: str | None = None,
+    ) -> dict[str, Any] | None:
+        # Hard pre-fetch zero-lookahead guard: NEVER inspect/fetch any doc filed > cutoff
+        if cand.filing_date > cutoff:
+            raise RuntimeError(
+                f"PIT lookahead violation before SEC doc fetch for {tk}: "
+                f"{cand.accession} filed {cand.filing_date} > {cutoff_iso}"
+            )
+
+        doc_name = preselected_doc
+        section_label: str
+        max_bytes: int
+
+        if cand.form == "8-K":
+            max_bytes = _SEC_8K_MAX_BYTES
+            if not doc_name:
+                idx_json = _load_filing_index_json(
+                    cik_10, cand.accession, use_disk_cache=use_disk_cache, cache_dir=cache_dir
+                )
+                doc_name = _select_8k_exhibit_doc(idx_json, primary_doc=cand.primary_doc)
+            if doc_name:
+                section_label = "Exhibit 99.1 Earnings Release"
+            elif "2.02" in cand.items and cand.primary_doc:
+                doc_name = cand.primary_doc
+                section_label = "8-K Item 2.02 Earnings Release"
+            else:
+                return None
+        else:
+            max_bytes = _SEC_PERIODIC_MAX_BYTES
+            doc_name = cand.primary_doc
+            if not doc_name:
+                idx_json = _load_filing_index_json(
+                    cik_10, cand.accession, use_disk_cache=use_disk_cache, cache_dir=cache_dir
+                )
+                doc_name = _select_primary_doc_from_index(idx_json)
+            if not doc_name:
+                return None
+            section_label = f"{cand.form} Financial Commentary"
+
+        paras = _load_or_extract_doc_paragraphs(
+            cik_10,
+            cand.accession,
+            doc_name,
+            max_bytes=max_bytes,
+            use_disk_cache=use_disk_cache,
+            cache_dir=cache_dir,
+        )
+        # If 8-K exhibit produced no readable text (e.g. image-only PDF/stub), fall back to primary_doc for 2.02
+        if not paras and cand.form == "8-K" and "2.02" in cand.items and cand.primary_doc and doc_name != cand.primary_doc:
+            doc_name = cand.primary_doc
+            section_label = "8-K Item 2.02 Earnings Release"
+            paras = _load_or_extract_doc_paragraphs(
+                cik_10,
+                cand.accession,
+                doc_name,
+                max_bytes=max_bytes,
+                use_disk_cache=use_disk_cache,
+                cache_dir=cache_dir,
+            )
+
+        excerpt = _select_high_signal_excerpt(paras, char_cap)
+        if not excerpt:
+            return None
+
+        return {
+            "form": cand.form,
+            "filing_date": cand.filing_date.isoformat(),
+            "accession": cand.accession,
+            "items": list(cand.items),
+            "section": section_label,
+            "excerpt": excerpt,
+        }
+
+    results: list[dict[str, Any]] = []
+    used_accessions: set[str] = set()
+
+    # Pass 1: highest-signal Tier 1 (most recent 8-K Item 2.02 / earnings exhibit)
+    for cand, pre_doc in promoted_8k:
+        if len(results) >= 1 or len(results) >= max_n:
+            break
+        item = _extract_candidate(cand, preselected_doc=pre_doc)
+        if item is not None:
+            results.append(item)
+            used_accessions.add(cand.accession)
+
+    # Pass 2: most recent Tier 2 (10-Q / 10-K financial commentary) when max_filings >= 2 (or if no Tier 1 succeeded)
+    if len(results) < max_n:
+        for cand in tier2_periodic:
+            if cand.accession in used_accessions:
+                continue
+            item = _extract_candidate(cand)
+            if item is not None:
+                results.append(item)
+                used_accessions.add(cand.accession)
+                break
+
+    # Pass 3: fill any remaining slots by signal tier then recency
+    if len(results) < max_n:
+        for cand, pre_doc in promoted_8k:
+            if len(results) >= max_n:
+                break
+            if cand.accession in used_accessions:
+                continue
+            item = _extract_candidate(cand, preselected_doc=pre_doc)
+            if item is not None:
+                results.append(item)
+                used_accessions.add(cand.accession)
+
+    if len(results) < max_n:
+        for cand in tier2_periodic:
+            if len(results) >= max_n:
+                break
+            if cand.accession in used_accessions:
+                continue
+            item = _extract_candidate(cand)
+            if item is not None:
+                results.append(item)
+                used_accessions.add(cand.accession)
+
+    # Hard final zero-lookahead assertion on every returned excerpt
+    for item in results:
+        fd = _parse_strict_iso_date(item.get("filing_date"))
+        if fd is None or fd > cutoff:
+            raise RuntimeError(
+                f"PIT lookahead violation in returned SEC filing excerpt for {tk}: "
+                f"{item.get('filing_date')} > {cutoff_iso}"
+            )
+    return results
 
 
 # ── Prompt Formatters ─────────────────────────────────────────────

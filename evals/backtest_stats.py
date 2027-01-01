@@ -46,11 +46,15 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 from app.schemas.analysis import ChiefVerdictAnalystView, ChiefVerdictResponse  # noqa: E402
 from app.services.chief_strategist import (  # noqa: E402
+    DEFAULT_ALPHA_RISK_OVERLAY_POLICY,
     DEFAULT_QUORUM_POLICY,
+    AlphaRiskOverlayPolicy,
     QuorumPolicy,
     _clamp_conviction,
     _normalize_action,
     _rule_based_verdict,
+    alpha_risk_overlay_horizon_verdict,
+    alpha_risk_overlay_verdict,
     calibrated_horizon_verdict,
     calibrated_rule_based_verdict,
 )
@@ -102,7 +106,7 @@ DEFAULT_BOOTSTRAP_RESAMPLES = 5000
 DEFAULT_RNG_SEED = 42
 DEFAULT_BLOCK_LENGTH = 2
 DEFAULT_VERDICT_POLICY = "baseline"
-VALID_VERDICT_POLICIES = frozenset({"baseline", "quorum", "both"})
+VALID_VERDICT_POLICIES = frozenset({"baseline", "quorum", "both", "alpha_risk_overlay", "all"})
 DEFAULT_CONVICTION_THRESHOLDS: tuple[int, ...] = (2, 3, 4)
 DEFAULT_FRICTION_MULTIPLIERS: tuple[float, ...] = (0.0, 1.0, 2.0)
 VIX_HIGH_THRESHOLD = 20.0
@@ -289,6 +293,8 @@ def _merge_horizon_metadata(raw_text: str, base_horizons: dict[str, Any]) -> dic
             exp = _safe_float(midpoint_pct(item.get("expected_move")))
         if exp is not None:
             entry["expected_move_pct"] = round(exp, 4)
+        if item.get("veto_directional") is True:
+            entry["veto_directional"] = True
         if entry.get("stance") or entry.get("probability_up") is not None or entry.get("expected_move_pct") is not None:
             merged[key] = entry
     return merged
@@ -313,7 +319,7 @@ def _extract_vix_from_macro_obj(macro: Any) -> float | None:
             val = _safe_float(cand)
             if val is not None and val >= 0.0:
                 return val
-    for nested_key in ("_regime", "risk", "indicators", "series", "market_regime", "volatility", "indices"):
+    for nested_key in ("_regime", "risk", "indicators", "series", "market_regime", "volatility", "indices", "benchmarks"):
         nested = macro.get(nested_key)
         if isinstance(nested, dict):
             val = _extract_vix_from_macro_obj(nested)
@@ -331,11 +337,11 @@ def _extract_vix_level(cell: dict[str, Any], gt_rec: dict[str, Any] | None = Non
         sources.append(gt_rec)
 
     for src in sources:
-        for key in ("vix", "vix_level", "vix_spot"):
+        for key in ("vix", "vix_level", "vix_spot", "^VIX", "VIX"):
             val = _safe_float(src.get(key))
             if val is not None and val >= 0.0:
                 return val
-        for macro_key in ("macro", "pit_macro", "pit_macro_regime"):
+        for macro_key in ("macro", "pit_macro", "pit_macro_regime", "benchmarks"):
             val = _extract_vix_from_macro_obj(src.get(macro_key))
             if val is not None:
                 return val
@@ -343,6 +349,9 @@ def _extract_vix_level(cell: dict[str, Any], gt_rec: dict[str, Any] | None = Non
             snap = src.get(snap_key)
             if isinstance(snap, dict):
                 val = _extract_vix_from_macro_obj(snap.get("macro"))
+                if val is not None:
+                    return val
+                val = _extract_vix_from_macro_obj(snap.get("benchmarks"))
                 if val is not None:
                     return val
         actual = src.get("actual") or src.get("forward_return")
@@ -2533,6 +2542,215 @@ def quorum_medium_horizon_verdict(
     }
 
 
+def _build_alpha_overlay_payloads(
+    analyst_votes: Sequence[dict[str, Any]],
+    *,
+    apply_validation_weights: bool = True,
+) -> tuple[list[dict[str, Any]], dict[Any, float]]:
+    """Build deterministic specialist view dicts & weight map for the Institutional
+    Alpha-Desk + Risk-Overlay engine (row-order invariant across specialist votes)."""
+    ordered_votes = sorted(
+        (v for v in (analyst_votes or []) if isinstance(v, dict)),
+        key=lambda v: str(v.get("agent_name") or v.get("name") or ""),
+    )
+    payloads: list[dict[str, Any]] = []
+    weights: dict[Any, float] = {}
+
+    for idx, vote in enumerate(ordered_votes, start=1):
+        name = str(vote.get("agent_name") or vote.get("name") or f"Specialist_{idx}").strip() or f"Specialist_{idx}"
+        if vote.get("error"):
+            payloads.append({
+                "agent_id": idx,
+                "agent_name": name,
+                "name": name,
+                "error": str(vote["error"]),
+                "horizons": {},
+                "weight": 1.0,
+                "veto_directional": bool(vote.get("veto_directional", False)),
+            })
+            weights[idx] = 1.0
+            continue
+
+        w = _safe_float(vote.get("weight"))
+        if not apply_validation_weights:
+            w = 1.0
+        elif w is None or w <= 0.0:
+            w = 1.0
+            v_st = str(vote.get("validation_status") or "").upper()
+            q_st = str(vote.get("quality_status") or "").upper()
+            if "FAIL" in v_st or "WARN" in v_st:
+                w *= 0.5
+            if q_st == "FAILED":
+                w *= 0.5
+        weights[idx] = w
+
+        vote_dir = _to_analyst_signal(vote.get("direction") or vote.get("signal"))
+        conv = _clean_conviction(vote.get("conviction"))
+        if conv is None:
+            conv = 3 if vote_dir in {"BULLISH", "BEARISH", "NEUTRAL"} else 1
+
+        prob = None if (vote_dir is None or is_abstain(vote_dir)) else _clean_prob(vote.get("probability_up"))
+        exp = None if (vote_dir is None or is_abstain(vote_dir)) else _safe_float(vote.get("expected_move_pct"))
+        horizons = vote.get("horizons") if isinstance(vote.get("horizons"), dict) else {}
+
+        payloads.append({
+            "agent_id": idx,
+            "agent_name": name,
+            "name": name,
+            "signal": vote_dir or "NO_EDGE",
+            "direction": vote_dir or "NO_EDGE",
+            "conviction": conv,
+            "probability_up": prob,
+            "expected_move_pct": exp,
+            "weight": w,
+            "horizons": horizons,
+            "one_line": str(vote.get("one_line") or ""),
+            "veto_directional": bool(vote.get("veto_directional", False)),
+        })
+    return payloads, weights
+
+
+def alpha_overlay_rule_based_verdict(
+    ticker: str,
+    analyst_votes: Sequence[dict[str, Any]],
+    generated_at: str,
+    *,
+    apply_validation_weights: bool = True,
+    policy: AlphaRiskOverlayPolicy | None = None,
+    vix_level: float | None = None,
+    cost_bps: float | None = None,
+) -> ChiefVerdictResponse:
+    """Institutional Alpha-Desk + Risk-Overlay 5d primary House verdict delegating
+    directly to ``app.services.chief_strategist.alpha_risk_overlay_verdict``."""
+    payloads, weights = _build_alpha_overlay_payloads(
+        analyst_votes, apply_validation_weights=apply_validation_weights
+    )
+    eff_cost = _safe_float(cost_bps)
+    if eff_cost is None:
+        eff_cost = round_trip_cost_bps(market_of(ticker))
+    return alpha_risk_overlay_verdict(
+        ticker,
+        payloads,
+        generated_at=generated_at,
+        policy=policy or DEFAULT_ALPHA_RISK_OVERLAY_POLICY,
+        weights=weights if apply_validation_weights else None,
+        vix_level=_safe_float(vix_level),
+        round_trip_cost_bps=eff_cost,
+    )
+
+
+def alpha_overlay_medium_horizon_verdict(
+    ticker: str,
+    analyst_votes: Sequence[dict[str, Any]],
+    generated_at: str,
+    *,
+    apply_validation_weights: bool = True,
+    policy: AlphaRiskOverlayPolicy | None = None,
+    vix_level: float | None = None,
+    cost_bps: float | None = None,
+) -> dict[str, Any]:
+    """Institutional Alpha-Desk + Risk-Overlay 20d medium-horizon House verdict
+    delegating directly to ``app.services.chief_strategist.alpha_risk_overlay_horizon_verdict``."""
+    payloads, weights = _build_alpha_overlay_payloads(
+        analyst_votes, apply_validation_weights=apply_validation_weights
+    )
+    eff_cost = _safe_float(cost_bps)
+    if eff_cost is None:
+        eff_cost = round_trip_cost_bps(market_of(ticker))
+    return alpha_risk_overlay_horizon_verdict(
+        ticker,
+        payloads,
+        horizon_key="medium",
+        generated_at=generated_at,
+        policy=policy or DEFAULT_ALPHA_RISK_OVERLAY_POLICY,
+        weights=weights if apply_validation_weights else None,
+        vix_level=_safe_float(vix_level),
+        round_trip_cost_bps=eff_cost,
+    )
+
+
+def _summarize_overlay_gates(cells: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """Summarize Alpha-Desk + Risk-Overlay gate decisions across 5d & 20d cells.
+
+    Returns ``None`` when no cell carries ``overlay_metadata`` so non-overlay
+    cohorts remain 100% schema-identical to Wave 3.
+    """
+    norm = sorted(
+        (_normalize_cell(c) for c in cells),
+        key=lambda r: (r["cutoff"], r["ticker"], r["cell_id"]),
+    )
+
+    def _collect(hkey: str) -> dict[str, Any] | None:
+        metas: list[tuple[dict[str, Any], str | None]] = []
+        for c in norm:
+            if hkey == "5d":
+                hv = c.get("house_verdict")
+                meta = hv.get("overlay_metadata") if isinstance(hv, dict) else None
+                act = c.get("predicted_direction")
+            else:
+                hh = c.get("house_horizons")
+                med = hh.get("medium") if isinstance(hh, dict) else None
+                meta = med.get("overlay_metadata") if isinstance(med, dict) else None
+                act = c.get("predicted_direction_20d")
+            if isinstance(meta, dict):
+                metas.append((meta, act))
+        if not metas:
+            return None
+
+        passed = 0
+        gated = 0
+        reason_counts: dict[str, int] = {}
+        action_counts: dict[str, int] = {}
+        vix_values: list[float] = []
+        high_vix_cells = 0
+        cost_bps_counts: dict[str, int] = {}
+
+        for meta, act in metas:
+            act_lbl = str(act or "UNPARSED")
+            action_counts[act_lbl] = action_counts.get(act_lbl, 0) + 1
+            if meta.get("gating_passed"):
+                passed += 1
+            else:
+                gated += 1
+                reason = str(meta.get("risk_gate_reason") or "unspecified_gate")
+                reason_counts[reason] = reason_counts.get(reason, 0) + 1
+            vx = _safe_float(meta.get("vix_level"))
+            if vx is not None:
+                vix_values.append(vx)
+                if vx >= VIX_HIGH_THRESHOLD:
+                    high_vix_cells += 1
+            cb = _safe_float(meta.get("round_trip_cost_bps"))
+            if cb is not None:
+                ckey = f"{cb:.0f}_bps"
+                cost_bps_counts[ckey] = cost_bps_counts.get(ckey, 0) + 1
+
+        n_eval = len(metas)
+        return {
+            "total_cells": len(norm),
+            "evaluated_cells": n_eval,
+            "passed_count": passed,
+            "gated_count": gated,
+            "pass_rate": _safe_round(passed / n_eval, 4) if n_eval else None,
+            "gate_rate": _safe_round(gated / n_eval, 4) if n_eval else None,
+            "action_counts": {k: action_counts[k] for k in sorted(action_counts)},
+            "gate_reason_counts": {k: reason_counts[k] for k in sorted(reason_counts)},
+            "vix_non_null_cells": len(vix_values),
+            "high_vix_cells": high_vix_cells,
+            "vix_min": _safe_round(min(vix_values), 4) if vix_values else None,
+            "vix_max": _safe_round(max(vix_values), 4) if vix_values else None,
+            "cost_bps_counts": {k: cost_bps_counts[k] for k in sorted(cost_bps_counts)},
+        }
+
+    s5 = _collect("5d")
+    s20 = _collect("20d")
+    if s5 is None and s20 is None:
+        return None
+    return {
+        "5d": s5,
+        "20d": s20,
+    }
+
+
 def reapply_verdict_policy(
     cells: Sequence[dict[str, Any]],
     *,
@@ -2541,12 +2759,15 @@ def reapply_verdict_policy(
     min_active_quorum: int = QUORUM_MIN_ACTIVE_SPECIALISTS,
     min_avg_conviction: float = QUORUM_MIN_AVG_CONVICTION,
     max_opposition_ratio: float = QUORUM_MAX_OPPOSITION_RATIO,
+    overlay_policy: AlphaRiskOverlayPolicy | None = None,
 ) -> list[dict[str, Any]]:
-    """Re-synthesize House verdicts (5d & 20d) on full-desk cells under ``baseline``
-    or ``quorum`` verdict policy using recorded ``analyst_votes``."""
+    """Re-synthesize House verdicts (5d & 20d) on full-desk cells under ``baseline``,
+    ``quorum``, or ``alpha_risk_overlay`` verdict policy using recorded ``analyst_votes``."""
     pol = str(policy or DEFAULT_VERDICT_POLICY).strip().lower()
-    if pol not in {"baseline", "quorum"}:
-        raise ValueError(f"Unsupported verdict policy {policy!r}: expected 'baseline' or 'quorum'")
+    if pol not in {"baseline", "quorum", "alpha_risk_overlay"}:
+        raise ValueError(
+            f"Unsupported verdict policy {policy!r}: expected 'baseline', 'quorum', or 'alpha_risk_overlay'"
+        )
 
     out: list[dict[str, Any]] = []
     for raw in cells:
@@ -2620,7 +2841,49 @@ def reapply_verdict_policy(
 
         gen_ts = f"{c['cutoff']}T00:00:00+00:00"
         house_horizons = combine_horizon_stances(horizon_inputs)
-        if pol == "quorum":
+        overlay_meta_5d: dict[str, Any] | None = None
+
+        if pol == "alpha_risk_overlay":
+            vix_lvl = _extract_vix_level(raw if isinstance(raw, dict) else c)
+            if vix_lvl is None:
+                vix_lvl = _extract_vix_level(c)
+            eff_cost_bps = round_trip_cost_bps(c["market"] or market_of(c["ticker"]))
+            verdict = alpha_overlay_rule_based_verdict(
+                c["ticker"],
+                votes,
+                gen_ts,
+                apply_validation_weights=apply_validation_weights,
+                policy=overlay_policy,
+                vix_level=vix_lvl,
+                cost_bps=eff_cost_bps,
+            )
+            overlay_meta_5d = getattr(verdict, "overlay_metadata", None)
+            med_house = alpha_overlay_medium_horizon_verdict(
+                c["ticker"],
+                votes,
+                gen_ts,
+                apply_validation_weights=apply_validation_weights,
+                policy=overlay_policy,
+                vix_level=vix_lvl,
+                cost_bps=eff_cost_bps,
+            )
+            house_horizons["medium"] = {
+                **(house_horizons.get("medium") or {}),
+                **med_house,
+            }
+            dir_20d = _clean_direction(med_house.get("action") or med_house.get("stance"))
+            conv_20d = _clean_conviction(med_house.get("conviction"))
+            if dir_20d == "NO_EDGE":
+                prob_20d = None
+                exp_20d = None
+                house_horizons["medium"]["probability_up"] = None
+                house_horizons["medium"]["expected_move_pct"] = None
+                house_horizons["medium"].pop("expected_move", None)
+            else:
+                prob_20d = med_house.get("probability_up")
+                exp_20d = med_house.get("expected_move_pct")
+            synth_tag = "alpha_risk_overlay"
+        elif pol == "quorum":
             verdict = quorum_rule_based_verdict(
                 c["ticker"],
                 views,
@@ -2677,9 +2940,16 @@ def reapply_verdict_policy(
             synth_tag = "rule_based"
 
         house_action = _normalize_action(verdict.action)
-        if pol == "quorum" and house_action == "NO_EDGE":
-            house_prob: float | None = None
-            house_exp: float | None = None
+        if pol == "alpha_risk_overlay":
+            if house_action == "NO_EDGE":
+                house_prob: float | None = None
+                house_exp: float | None = None
+            else:
+                house_prob = getattr(verdict, "probability_up", None)
+                house_exp = getattr(verdict, "expected_move_pct", None)
+        elif pol == "quorum" and house_action == "NO_EDGE":
+            house_prob = None
+            house_exp = None
         else:
             house_prob = (
                 round(sum(x * w for x, w in short_probs) / sum(w for _, w in short_probs), 4)
@@ -2691,6 +2961,20 @@ def reapply_verdict_policy(
                 if short_exps and sum(w for _, w in short_exps) > 0
                 else c["expected_move_pct"]
             )
+
+        house_verdict_dict: dict[str, Any] = {
+            "action": house_action,
+            "conviction": int(verdict.conviction),
+            "agreement": verdict.agreement,
+            "deciding_reason": verdict.deciding_reason,
+            "summary": verdict.summary,
+            "synthesizer": synth_tag,
+            "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
+            "medium_horizon_stance": (house_horizons.get("medium") or {}).get("stance"),
+        }
+        if overlay_meta_5d is not None:
+            house_verdict_dict["overlay_metadata"] = overlay_meta_5d
+
         rebuilt = _normalize_cell({
             **c,
             "predicted_direction": house_action,
@@ -2701,16 +2985,7 @@ def reapply_verdict_policy(
             "conviction_20d": conv_20d,
             "probability_up_20d": prob_20d,
             "expected_move_pct_20d": exp_20d,
-            "house_verdict": {
-                "action": house_action,
-                "conviction": int(verdict.conviction),
-                "agreement": verdict.agreement,
-                "deciding_reason": verdict.deciding_reason,
-                "summary": verdict.summary,
-                "synthesizer": synth_tag,
-                "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
-                "medium_horizon_stance": (house_horizons.get("medium") or {}).get("stance"),
-            },
+            "house_verdict": house_verdict_dict,
             "house_horizons": house_horizons,
         })
         out.append(rebuilt)
@@ -2767,7 +3042,7 @@ def summarize_cohort(
         },
     )
 
-    return {
+    summary_out: dict[str, Any] = {
         "label": label,
         "itt": itt_5d,
         "bootstrap": boot_5d,
@@ -2782,6 +3057,10 @@ def summarize_cohort(
         "specialists": _summarize_specialists(norm),
         "by_market": by_market,
     }
+    overlay_gates = _summarize_overlay_gates(norm)
+    if overlay_gates is not None:
+        summary_out["overlay_gates"] = overlay_gates
+    return summary_out
 
 
 # ── 7. Deterministic Baselines + Paired Ablation & Blinding Diff Engine ──────
@@ -3131,6 +3410,26 @@ def run_ablation_and_blinding_diff(
                 seed=seed + idx * 10,
             )
 
+    overlay_pairs_to_run = (
+        ("alpha_overlay_vs_baseline", "unblinded_full_desk_alpha_overlay", "unblinded_full_desk", "Alpha-Risk-Overlay (Unblinded)", "Full-Desk Baseline (Unblinded)"),
+        ("alpha_overlay_vs_quorum", "unblinded_full_desk_alpha_overlay", "unblinded_full_desk_quorum", "Alpha-Risk-Overlay (Unblinded)", "Calibrated Quorum (Unblinded)"),
+        ("alpha_overlay_vs_single_llm", "unblinded_full_desk_alpha_overlay", "unblinded_single_llm", "Alpha-Risk-Overlay (Unblinded)", "Single-LLM (Unblinded)"),
+        ("alpha_overlay_vs_always_bullish", "unblinded_full_desk_alpha_overlay", "always_bullish", "Alpha-Risk-Overlay (Unblinded)", "Always-Bullish"),
+        ("alpha_overlay_vs_prior_1w_momentum", "unblinded_full_desk_alpha_overlay", "prior_1w_momentum", "Alpha-Risk-Overlay (Unblinded)", "Prior-1W Momentum"),
+        ("blinded_alpha_overlay_vs_blinded_single_llm", "blinded_full_desk_alpha_overlay", "blinded_single_llm", "Alpha-Risk-Overlay (Blinded)", "Single-LLM (Blinded)"),
+    )
+    for idx, (name, ka, kb, la, lb) in enumerate(overlay_pairs_to_run):
+        if ka in norm_cohorts and kb in norm_cohorts:
+            ablations[name] = compare_paired_cohorts(
+                norm_cohorts[ka],
+                norm_cohorts[kb],
+                label_a=la,
+                label_b=lb,
+                n_resamples=n_resamples,
+                block_length=block_length,
+                seed=seed + 300 + idx * 10,
+            )
+
     blinding_diff: dict[str, Any] = {}
     for idx, (name, ka, kb, la, lb) in enumerate((
         ("full_desk_unblinded_vs_blinded", "unblinded_full_desk", "blinded_full_desk", "Full-Desk (Unblinded)", "Full-Desk (Blinded)"),
@@ -3148,6 +3447,19 @@ def run_ablation_and_blinding_diff(
             )
             diff["memorization_assessment"] = _memorization_verdict(diff)
             blinding_diff[name] = diff
+
+    if "unblinded_full_desk_alpha_overlay" in norm_cohorts and "blinded_full_desk_alpha_overlay" in norm_cohorts:
+        ov_diff = compare_paired_cohorts(
+            norm_cohorts["unblinded_full_desk_alpha_overlay"],
+            norm_cohorts["blinded_full_desk_alpha_overlay"],
+            label_a="Alpha-Risk-Overlay (Unblinded)",
+            label_b="Alpha-Risk-Overlay (Blinded)",
+            n_resamples=n_resamples,
+            block_length=block_length,
+            seed=seed + 400,
+        )
+        ov_diff["memorization_assessment"] = _memorization_verdict(ov_diff)
+        blinding_diff["full_desk_alpha_overlay_unblinded_vs_blinded"] = ov_diff
 
     return {
         "ablations": ablations,
@@ -3426,6 +3738,8 @@ def _grade_single_text(
     ``Signal:``/``Action:``/``Verdict:`` header line; NEVER bare prose words) and
     run deterministic ``validate_numbers`` + ``check_output_quality``."""
     json_signal = _extract_json_signal(raw_text)
+    raw_json_obj = _extract_raw_json_dict(raw_text)
+    veto_directional = bool(raw_json_obj.get("veto_directional") is True) if isinstance(raw_json_obj, dict) else False
     structured = extract_structured_call(raw_text)
     base_horizons = structured.get("horizons") or extract_horizons(raw_text)
     horizons = _merge_horizon_metadata(raw_text, base_horizons)
@@ -3466,6 +3780,7 @@ def _grade_single_text(
         "quality_status": qual_rep.status,
         "quality_issues": [issue.code for issue in qual_rep.issues],
         "quality_has_hard_failure": qual_rep.has_hard_failure,
+        "veto_directional": veto_directional,
     }
 
 
@@ -3595,7 +3910,7 @@ def _grade_full_desk_group(
             if vote_dir and actual["change_pct"] is not None
             else None
         )
-        analyst_votes.append({
+        vote_record: dict[str, Any] = {
             "agent_name": spec_name,
             "direction": vote_dir,
             "unparsed": vote_dir is None,
@@ -3610,7 +3925,10 @@ def _grade_full_desk_group(
             "quality_status": q_status,
             "quality_issues": parsed["quality_issues"],
             "hit": vote_hit,
-        })
+        }
+        if parsed.get("veto_directional"):
+            vote_record["veto_directional"] = True
+        analyst_votes.append(vote_record)
 
         if vote_dir in {"BULLISH", "BEARISH", "NEUTRAL"}:
             analyst_views.append(
@@ -3717,8 +4035,48 @@ def _grade_full_desk_group(
         })
 
     gen_ts = f"{cutoff}T00:00:00+00:00"
-    use_quorum = str(verdict_policy or DEFAULT_VERDICT_POLICY).strip().lower() == "quorum"
-    if use_quorum:
+    norm_policy = str(verdict_policy or DEFAULT_VERDICT_POLICY).strip().lower()
+    use_alpha_overlay = norm_policy == "alpha_risk_overlay"
+    use_quorum = norm_policy == "quorum"
+    overlay_meta_5d: dict[str, Any] | None = None
+
+    if use_alpha_overlay:
+        cell_cost_bps = round_trip_cost_bps(market_of(ticker))
+        eff_vix = regime_meta["vix"]
+        rule_verdict = alpha_overlay_rule_based_verdict(
+            ticker,
+            analyst_votes,
+            gen_ts,
+            apply_validation_weights=apply_validation_weights,
+            vix_level=eff_vix,
+            cost_bps=cell_cost_bps,
+        )
+        overlay_meta_5d = getattr(rule_verdict, "overlay_metadata", None)
+        med_ov = alpha_overlay_medium_horizon_verdict(
+            ticker,
+            analyst_votes,
+            gen_ts,
+            apply_validation_weights=apply_validation_weights,
+            vix_level=eff_vix,
+            cost_bps=cell_cost_bps,
+        )
+        house_horizons["medium"] = {
+            **(house_horizons.get("medium") or {}),
+            **med_ov,
+        }
+        dir_20d = _clean_direction(med_ov.get("action") or med_ov.get("stance"))
+        conv_20d = _clean_conviction(med_ov.get("conviction"))
+        if dir_20d == "NO_EDGE":
+            prob_20d = None
+            exp_20d = None
+            house_horizons["medium"]["probability_up"] = None
+            house_horizons["medium"]["expected_move_pct"] = None
+            house_horizons["medium"].pop("expected_move", None)
+        else:
+            prob_20d = med_ov.get("probability_up")
+            exp_20d = med_ov.get("expected_move_pct")
+        synth_tag = "alpha_risk_overlay"
+    elif use_quorum:
         rule_verdict = quorum_rule_based_verdict(
             ticker,
             analyst_views,
@@ -3768,19 +4126,40 @@ def _grade_full_desk_group(
         house_horizons["medium"] = med_house
         synth_tag = "rule_based"
 
-    house_prob: float | None = None
-    if probs:
-        wsum = sum(w for _, w in probs)
-        house_prob = round(sum(v * w for v, w in probs) / wsum, 4) if wsum > 0 else None
-    house_exp: float | None = None
-    if exps:
-        wsum = sum(w for _, w in exps)
-        house_exp = round(sum(v * w for v, w in exps) / wsum, 4) if wsum > 0 else None
-
     house_action = _normalize_action(rule_verdict.action)
-    if use_quorum and house_action == "NO_EDGE":
+    if use_alpha_overlay:
+        if house_action == "NO_EDGE":
+            house_prob: float | None = None
+            house_exp: float | None = None
+        else:
+            house_prob = getattr(rule_verdict, "probability_up", None)
+            house_exp = getattr(rule_verdict, "expected_move_pct", None)
+    else:
         house_prob = None
+        if probs:
+            wsum = sum(w for _, w in probs)
+            house_prob = round(sum(v * w for v, w in probs) / wsum, 4) if wsum > 0 else None
         house_exp = None
+        if exps:
+            wsum = sum(w for _, w in exps)
+            house_exp = round(sum(v * w for v, w in exps) / wsum, 4) if wsum > 0 else None
+        if use_quorum and house_action == "NO_EDGE":
+            house_prob = None
+            house_exp = None
+
+    house_verdict_dict: dict[str, Any] = {
+        "action": house_action,
+        "conviction": rule_verdict.conviction,
+        "agreement": rule_verdict.agreement,
+        "deciding_reason": rule_verdict.deciding_reason,
+        "summary": rule_verdict.summary,
+        "synthesizer": synth_tag,
+        "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
+        "medium_horizon_stance": (house_horizons.get("medium") or {}).get("stance"),
+    }
+    if overlay_meta_5d is not None:
+        house_verdict_dict["overlay_metadata"] = overlay_meta_5d
+
     return _normalize_cell({
         "cell_id": str(gt_rec.get("cell_id") or f"{ticker}|{cutoff}"),
         "ticker": ticker,
@@ -3808,16 +4187,7 @@ def _grade_full_desk_group(
         "quality_status": agg_qual,
         "quality_issues": sorted(set(all_qual_issues)),
         "analyst_votes": analyst_votes,
-        "house_verdict": {
-            "action": house_action,
-            "conviction": rule_verdict.conviction,
-            "agreement": rule_verdict.agreement,
-            "deciding_reason": rule_verdict.deciding_reason,
-            "summary": rule_verdict.summary,
-            "synthesizer": synth_tag,
-            "short_horizon_stance": (house_horizons.get("short") or {}).get("stance"),
-            "medium_horizon_stance": (house_horizons.get("medium") or {}).get("stance"),
-        },
+        "house_verdict": house_verdict_dict,
         "house_horizons": house_horizons,
     })
 
@@ -3905,9 +4275,10 @@ def _compute_verdict_policy_ablation(
     n_resamples: int,
     block_length: int,
     seed: int,
+    alpha_overlay_cells: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compare baseline ``_rule_based_verdict`` vs calibrated ``quorum_rule_based_verdict``
-    on identical full-desk cells (exact abstention & quorum ablation)."""
+    (and optional Institutional ``alpha_risk_overlay``) on identical full-desk cells."""
     if active_policy == "quorum":
         quorum_cells = list(desk_cells)
         baseline_cells = reapply_verdict_policy(
@@ -3959,7 +4330,7 @@ def _compute_verdict_policy_ablation(
         block_length=block_length,
         seed=seed,
     )
-    return {
+    out: dict[str, Any] = {
         "track": track_label,
         "baseline": base_sum,
         "quorum": quor_sum,
@@ -3993,6 +4364,58 @@ def _compute_verdict_policy_ablation(
         },
         "paired_quorum_vs_baseline": paired,
     }
+    if alpha_overlay_cells is not None:
+        ov_list = list(alpha_overlay_cells)
+        ov_sum = _side_summary(ov_list)
+        out["alpha_risk_overlay"] = ov_sum
+        out["overlay_gates"] = _summarize_overlay_gates(ov_list)
+        out["delta_alpha_overlay_minus_baseline"] = {
+            "abstain_rate_delta": _safe_diff(
+                ov_sum["itt"]["abstain_rate"], base_sum["itt"]["abstain_rate"]
+            ),
+            "active_coverage_delta": _safe_diff(
+                ov_sum["itt"]["active_coverage"], base_sum["itt"]["active_coverage"]
+            ),
+            "directional_hit_rate_delta": _safe_diff(
+                ov_sum["itt"]["directional_hit_rate"], base_sum["itt"]["directional_hit_rate"]
+            ),
+            "avg_net_excess_delta_pct": _safe_diff(
+                ov_sum["itt"]["avg_net_excess_return_pct"],
+                base_sum["itt"]["avg_net_excess_return_pct"],
+            ),
+            "lo_compounded_delta_pct": _safe_diff(
+                ov_sum["portfolio"]["long_only"]["compounded_return_pct"],
+                base_sum["portfolio"]["long_only"]["compounded_return_pct"],
+            ),
+            "ls_compounded_delta_pct": _safe_diff(
+                ov_sum["portfolio"]["long_short"]["compounded_return_pct"],
+                base_sum["portfolio"]["long_short"]["compounded_return_pct"],
+            ),
+            "ls_max_drawdown_delta_pct": _safe_diff(
+                ov_sum["portfolio"]["long_short"]["max_drawdown_pct"],
+                base_sum["portfolio"]["long_short"]["max_drawdown_pct"],
+                digits=2,
+            ),
+        }
+        out["paired_alpha_overlay_vs_baseline"] = compare_paired_cohorts(
+            ov_list,
+            baseline_cells,
+            label_a=f"{track_label} (Alpha-Risk-Overlay)",
+            label_b=f"{track_label} (Baseline)",
+            n_resamples=n_resamples,
+            block_length=block_length,
+            seed=seed + 10,
+        )
+        out["paired_alpha_overlay_vs_quorum"] = compare_paired_cohorts(
+            ov_list,
+            quorum_cells,
+            label_a=f"{track_label} (Alpha-Risk-Overlay)",
+            label_b=f"{track_label} (Quorum)",
+            n_resamples=n_resamples,
+            block_length=block_length,
+            seed=seed + 20,
+        )
+    return out
 
 
 def grade_backtest_outputs(
@@ -4130,9 +4553,14 @@ def grade_backtest_outputs(
         "blinded_full_desk": [],
         "blinded_single_llm": [],
     }
-    if policy == "both":
+    include_quorum_cohort = policy in {"both", "all"}
+    include_alpha_overlay_cohort = policy in {"alpha_risk_overlay", "all"}
+    if include_quorum_cohort:
         graded_cohorts["unblinded_full_desk_quorum"] = []
         graded_cohorts["blinded_full_desk_quorum"] = []
+    if include_alpha_overlay_cohort:
+        graded_cohorts["unblinded_full_desk_alpha_overlay"] = []
+        graded_cohorts["blinded_full_desk_alpha_overlay"] = []
 
     primary_desk_policy = "quorum" if policy == "quorum" else "baseline"
     for key in sorted(
@@ -4157,7 +4585,7 @@ def grade_backtest_outputs(
         cohort_key = "blinded_full_desk" if anonymize else "unblinded_full_desk"
         graded_cohorts[cohort_key].append(graded)
 
-        if policy == "both":
+        if include_quorum_cohort:
             graded_q = _grade_full_desk_group(
                 ticker=ticker,
                 cutoff=cutoff,
@@ -4170,6 +4598,20 @@ def grade_backtest_outputs(
             )
             q_key = "blinded_full_desk_quorum" if anonymize else "unblinded_full_desk_quorum"
             graded_cohorts[q_key].append(graded_q)
+
+        if include_alpha_overlay_cohort:
+            graded_ov = _grade_full_desk_group(
+                ticker=ticker,
+                cutoff=cutoff,
+                anonymize=anonymize,
+                model=model,
+                specialist_entries=desk_groups[key],
+                gt_rec=gt_rec,
+                apply_validation_weights=apply_validation_weights,
+                verdict_policy="alpha_risk_overlay",
+            )
+            ov_key = "blinded_full_desk_alpha_overlay" if anonymize else "unblinded_full_desk_alpha_overlay"
+            graded_cohorts[ov_key].append(graded_ov)
 
     for key in sorted(
         single_entries.keys(), key=lambda k: (k[2], k[1], k[0], k[3])
@@ -4212,6 +4654,8 @@ def grade_backtest_outputs(
         "prior_1w_momentum": "Prior-1W Momentum Baseline",
         "unblinded_full_desk_quorum": "Full-Desk (Track 1B Unblinded, Quorum-Gated)",
         "blinded_full_desk_quorum": "Full-Desk (Track 1A Blinded --anonymize, Quorum-Gated)",
+        "unblinded_full_desk_alpha_overlay": "Full-Desk (Track 1B Unblinded, Alpha-Risk-Overlay)",
+        "blinded_full_desk_alpha_overlay": "Full-Desk (Track 1A Blinded --anonymize, Alpha-Risk-Overlay)",
     }
 
     cohort_summaries: dict[str, Any] = {}
@@ -4234,9 +4678,9 @@ def grade_backtest_outputs(
     )
 
     verdict_policy_ablation: dict[str, Any] = {}
-    for idx, (track_key, ckey, track_label) in enumerate((
-        ("unblinded_full_desk", "unblinded_full_desk", "Full-Desk (Track 1B Unblinded)"),
-        ("blinded_full_desk", "blinded_full_desk", "Full-Desk (Track 1A Blinded)"),
+    for idx, (track_key, ckey, ov_ckey, track_label) in enumerate((
+        ("unblinded_full_desk", "unblinded_full_desk", "unblinded_full_desk_alpha_overlay", "Full-Desk (Track 1B Unblinded)"),
+        ("blinded_full_desk", "blinded_full_desk", "blinded_full_desk_alpha_overlay", "Full-Desk (Track 1A Blinded)"),
     )):
         if graded_cohorts.get(ckey):
             verdict_policy_ablation[track_key] = _compute_verdict_policy_ablation(
@@ -4247,6 +4691,7 @@ def grade_backtest_outputs(
                 n_resamples=n_resamples,
                 block_length=block_length,
                 seed=seed + 2000 + idx * 50,
+                alpha_overlay_cells=graded_cohorts.get(ov_ckey) if include_alpha_overlay_cohort else None,
             )
 
     all_tickers = sorted({c["ticker"] for clist in graded_cohorts.values() for c in clist if c["ticker"]})
@@ -4302,6 +4747,14 @@ def grade_backtest_outputs(
         "verdict_policy_ablation": verdict_policy_ablation,
         "graded_cells": {k: v for k, v in graded_cohorts.items() if v},
     }
+    if include_alpha_overlay_cohort:
+        ov_diag: dict[str, Any] = {}
+        for ov_k in ("unblinded_full_desk_alpha_overlay", "blinded_full_desk_alpha_overlay"):
+            ov_sum = cohort_summaries.get(ov_k)
+            if isinstance(ov_sum, dict) and ov_sum.get("overlay_gates"):
+                ov_diag[ov_k] = ov_sum["overlay_gates"]
+        if ov_diag:
+            result["overlay_gate_diagnostics"] = ov_diag
 
     md_text = render_markdown_report(result)
     if report_md_path is not None:
@@ -4659,17 +5112,26 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                     f"{_fmt_num(hic['icir'], signed=True, digits=3)} | {b_txt} | {lo_txt} | {ls_txt} |"
                 )
 
-    # ── Section 11: Verdict Policy Sensitivity (Baseline vs Calibrated Quorum) ──
+    # ── Section 11: Verdict Policy Sensitivity (Baseline vs Calibrated Quorum [vs Alpha-Risk-Overlay]) ──
     vpa = result.get("verdict_policy_ablation") or {}
     if vpa:
-        A("\n## 11. Verdict Policy Sensitivity (Baseline vs Calibrated Quorum Gating)\n")
+        has_ov_vpa = any("alpha_risk_overlay" in item for item in vpa.values())
+        sec11_title = (
+            "## 11. Verdict Policy Sensitivity (Baseline vs Calibrated Quorum vs Alpha-Risk-Overlay)"
+            if has_ov_vpa
+            else "## 11. Verdict Policy Sensitivity (Baseline vs Calibrated Quorum Gating)"
+        )
+        A(f"\n{sec11_title}\n")
         A(
             "| Track | Policy | NO_EDGE % | Active Cov | Dir. Graded | Dir. Hit Rate | "
             "Avg Net Ex (1x) | Avg Net Ex (2x) | L/O Comp (Sharpe) | L/S Comp (Sharpe) | L/S Max DD |"
         )
         A("|---|---|---|---|---|---|---|---|---|---|---|")
         for item in vpa.values():
-            for pkey, plabel in (("baseline", "Baseline"), ("quorum", "Calibrated Quorum")):
+            pol_rows = [("baseline", "Baseline"), ("quorum", "Calibrated Quorum")]
+            if "alpha_risk_overlay" in item:
+                pol_rows.append(("alpha_risk_overlay", "Alpha-Risk-Overlay"))
+            for pkey, plabel in pol_rows:
                 ps = item[pkey]
                 pitt = ps["itt"]
                 ppf = ps["portfolio"]
@@ -4744,6 +5206,47 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                     f"{drag_txt} |"
                 )
 
+    # ── Section 14: Alpha-Desk + Risk-Overlay Gate Diagnostics (conditional) ──
+    ov_cohorts = [
+        (ckey, cdata)
+        for ckey, cdata in cohorts.items()
+        if isinstance(cdata.get("overlay_gates"), dict)
+    ]
+    if ov_cohorts:
+        A("\n## 14. Alpha-Desk + Risk-Overlay Gate Diagnostics (5d & 20d)\n")
+        A(
+            "| Cohort | Horizon | Eval | Passed (%) | Gated (%) | VIX>=20 | "
+            "high_vix_gate | risk_officer_veto | cost_hurdle_gate | insufficient_alpha_quorum | "
+            "alpha_opposition | low_alpha_conviction | Other Gates |"
+        )
+        A("|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|")
+        key_reasons = (
+            "high_vix_gate",
+            "risk_officer_veto",
+            "cost_hurdle_gate",
+            "insufficient_alpha_quorum",
+            "alpha_opposition",
+            "low_alpha_conviction",
+        )
+        for _ckey, cdata in ov_cohorts:
+            og = cdata["overlay_gates"]
+            for hkey, hlabel in (("5d", "5d Short"), ("20d", "20d Medium")):
+                hs = og.get(hkey)
+                if not isinstance(hs, dict):
+                    continue
+                rc = hs.get("gate_reason_counts") or {}
+                other_parts = [f"{k}:{v}" for k, v in sorted(rc.items()) if k not in key_reasons]
+                other_txt = ", ".join(other_parts) or "none"
+                A(
+                    f"| {cdata['label']} | {hlabel} | {hs['evaluated_cells']} | "
+                    f"{hs['passed_count']} ({_fmt_pct(hs['pass_rate'])}) | "
+                    f"{hs['gated_count']} ({_fmt_pct(hs['gate_rate'])}) | "
+                    f"{hs['high_vix_cells']} | "
+                    f"{rc.get('high_vix_gate', 0)} | {rc.get('risk_officer_veto', 0)} | "
+                    f"{rc.get('cost_hurdle_gate', 0)} | {rc.get('insufficient_alpha_quorum', 0)} | "
+                    f"{rc.get('alpha_opposition', 0)} | {rc.get('low_alpha_conviction', 0)} | {other_txt} |"
+                )
+
     return "\n".join(lines) + "\n"
 
 
@@ -4776,6 +5279,20 @@ def _extract_wave_row(
             cdata = summarize_cohort(
                 recomputed_cells,
                 label=f"{label} (Quorum-Gated)",
+                n_resamples=200,
+                seed=DEFAULT_RNG_SEED,
+            )
+    if cdata is None and resolved_cohort_key.endswith("_alpha_overlay"):
+        base_key = resolved_cohort_key[: -len("_alpha_overlay")]
+        base_cells = graded_cells_map.get(base_key)
+        if isinstance(base_cells, list) and base_cells:
+            apply_w = bool(prov.get("apply_validation_weights", True))
+            recomputed_cells = reapply_verdict_policy(
+                base_cells, policy="alpha_risk_overlay", apply_validation_weights=apply_w
+            )
+            cdata = summarize_cohort(
+                recomputed_cells,
+                label=f"{label} (Alpha-Risk-Overlay)",
                 n_resamples=200,
                 seed=DEFAULT_RNG_SEED,
             )
@@ -4821,9 +5338,11 @@ def _extract_wave_row(
     ls = pf.get("long_short") or {}
 
     raw_policy = str(prov.get("verdict_policy") or "baseline").strip().lower()
-    if resolved_cohort_key.endswith("_quorum"):
+    if resolved_cohort_key.endswith("_alpha_overlay"):
+        eff_policy = "alpha_risk_overlay"
+    elif resolved_cohort_key.endswith("_quorum"):
         eff_policy = "quorum"
-    elif raw_policy == "both":
+    elif raw_policy in {"both", "all", "alpha_risk_overlay"}:
         eff_policy = "baseline"
     else:
         eff_policy = raw_policy

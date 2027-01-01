@@ -694,6 +694,62 @@ def format_pit_filings_section(
     return "\n".join(lines).rstrip() + "\n"
 
 
+def format_pit_filing_excerpts_section(
+    filing_excerpts: list[dict] | None,
+    *,
+    ticker: str | None = None,
+    blinded: bool = False,
+) -> str:
+    """Format point-in-time SEC filing text excerpts (8-K Item 2.02 / 10-Q / 10-K).
+
+    Accepts items carrying ``form``, ``filing_date``, ``section``, and ``excerpt``
+    (plus optional ``ticker`` and ``items``). When ``blinded=True``, returns an
+    empty string cleanly so raw company/brand/executive prose NEVER leaks into
+    blinded evaluations.
+    """
+    if blinded or not isinstance(filing_excerpts, list) or not filing_excerpts:
+        return ""
+
+    default_ticker = str(ticker or "").strip().upper()
+    lines = ["## POINT-IN-TIME SEC FILING EXCERPTS", ""]
+    rendered = 0
+    for item in filing_excerpts:
+        if not isinstance(item, dict):
+            continue
+        excerpt = " ".join(str(item.get("excerpt") or "").split())
+        if not excerpt:
+            continue
+        item_ticker = str(item.get("ticker") or default_ticker).strip().upper()
+        form = str(item.get("form") or item.get("type") or "Filing").strip()
+        fdate = str(item.get("filing_date") or item.get("date") or "").strip()
+        section = " ".join(str(item.get("section") or "").split())
+        items_list = item.get("items")
+        items_str = (
+            ", ".join(str(x).strip() for x in items_list if str(x).strip())
+            if isinstance(items_list, list)
+            else ""
+        )
+
+        meta_bits: list[str] = []
+        if fdate:
+            meta_bits.append(f"filed {fdate}")
+        if items_str:
+            meta_bits.append(f"Items {items_str}")
+        meta_part = f" ({', '.join(meta_bits)})" if meta_bits else ""
+        section_part = f" — {section}" if section else ""
+        src_target = f"{item_ticker} {form}".strip() if item_ticker else form
+        heading_prefix = f"{item_ticker}: {form}" if item_ticker else form
+
+        lines.append(f"### {heading_prefix}{meta_part}{section_part} [SOURCE: SEC {src_target}]")
+        lines.append(excerpt)
+        lines.append("")
+        rendered += 1
+
+    if rendered == 0:
+        return ""
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def build_analysis_prompt(
     sector: dict,
     news: list[dict],
@@ -702,6 +758,7 @@ def build_analysis_prompt(
     technicals: list[dict] | None = None,
     macro: dict | None = None,
     fundamentals: list[dict] | None = None,
+    filing_excerpts: list[dict] | None = None,
     *,
     blinded: bool = False,
 ) -> str:
@@ -895,6 +952,12 @@ def build_analysis_prompt(
             for row in list(prices or []) + list(technicals or [])
             if isinstance(row, dict) and str(row.get("ticker") or "").strip()
         ))
+    default_excerpt_ticker = resolved_tickers[0] if len(resolved_tickers) == 1 else None
+    excerpts_text = format_pit_filing_excerpts_section(
+        filing_excerpts,
+        ticker=default_excerpt_ticker,
+        blinded=blinded,
+    )
     single_ticker_line = (
         f"\n- SINGLE-TICKER AUDITABILITY: Name {resolved_tickers[0]} explicitly in key "
         f"price and technical bullets (spot price, 1W/1M change, RSI, SMA20/SMA50, "
@@ -935,7 +998,7 @@ def build_analysis_prompt(
 {chain_text}
 ---
 {filings_text}
----
+{("---\n" + excerpts_text + "\n") if excerpts_text else ""}---
 
 Using ALL the data above ({header_data_note}), produce a 
 comprehensive weekly analysis report following the exact format specified in your instructions.
@@ -950,6 +1013,81 @@ Remember:
 - Be honest about what you DON'T know{single_ticker_line}{hk_guardrail_line}
 """
     return prompt
+
+
+def format_market_data_for_prompt(
+    pit_snapshot: dict | None,
+    *,
+    sector: dict | None = None,
+    blinded: bool = False,
+) -> str:
+    """Render a point-in-time market snapshot dict into the analysis prompt.
+
+    Supports ``prices``, ``technicals``, ``news``, ``filings``, ``macro``,
+    ``fundamentals``, and optional ``filing_excerpts`` (list of dicts with
+    ``form``, ``filing_date``, ``section``, ``excerpt``). When ``blinded=True``,
+    omits raw ``filing_excerpts`` completely so zero company/brand clues leak.
+    """
+    if not isinstance(pit_snapshot, dict) or not pit_snapshot:
+        return ""
+
+    prices = list(pit_snapshot.get("prices") or [])
+    technicals = list(pit_snapshot.get("technicals") or [])
+    news = list(pit_snapshot.get("news") or [])
+    filings = list(pit_snapshot.get("filings") or [])
+    macro = pit_snapshot.get("macro") if isinstance(pit_snapshot.get("macro"), dict) else None
+    fundamentals = (
+        list(pit_snapshot.get("fundamentals") or [])
+        if isinstance(pit_snapshot.get("fundamentals"), list)
+        else None
+    )
+    filing_excerpts = (
+        list(pit_snapshot.get("filing_excerpts") or [])
+        if isinstance(pit_snapshot.get("filing_excerpts"), list)
+        else None
+    )
+
+    resolved_sector = sector if isinstance(sector, dict) else (
+        pit_snapshot.get("sector") if isinstance(pit_snapshot.get("sector"), dict) else None
+    )
+    if not resolved_sector:
+        inferred_tickers = list(dict.fromkeys(
+            str(row.get("ticker")).strip()
+            for row in prices + technicals
+            if isinstance(row, dict) and str(row.get("ticker") or "").strip()
+        ))
+        if not inferred_tickers and pit_snapshot.get("ticker"):
+            inferred_tickers = [str(pit_snapshot["ticker"]).strip()]
+        if blinded and not inferred_tickers:
+            inferred_tickers = ["ASSET_01"]
+        name_label = (
+            inferred_tickers[0]
+            if len(inferred_tickers) == 1
+            else (", ".join(inferred_tickers) if inferred_tickers else ("ASSET_01" if blinded else "Equity Snapshot"))
+        )
+        desc_label = (
+            "Blinded point-in-time market snapshot."
+            if blinded
+            else f"Point-in-time market snapshot for {name_label}."
+        )
+        resolved_sector = {
+            "name": name_label,
+            "description": desc_label,
+            "tickers": inferred_tickers,
+            "supply_chain_map": {},
+        }
+
+    return build_analysis_prompt(
+        resolved_sector,
+        news,
+        prices,
+        filings,
+        technicals,
+        macro=macro,
+        fundamentals=fundamentals,
+        filing_excerpts=filing_excerpts,
+        blinded=blinded,
+    )
 
 
 SYSTEM_PROMPT_VALIDATOR = """You are a senior financial analysis reviewer. Your job is to evaluate

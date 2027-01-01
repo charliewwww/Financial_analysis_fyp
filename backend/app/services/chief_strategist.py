@@ -19,8 +19,9 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
+from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 _REPO_ROOT = str(Path(__file__).resolve().parents[3])
@@ -968,6 +969,1020 @@ def calibrated_rule_based_verdict(
         quorum_policy=policy or DEFAULT_QUORUM_POLICY,
         total_bench_size=total_bench_size,
     )
+
+
+# ── Institutional Alpha-Desk + Risk-Overlay Verdict Engine ──────────
+
+
+@dataclass(frozen=True)
+class AlphaRiskOverlayPolicy:
+    """Institutional Alpha-Desk + Risk-Overlay verdict policy.
+
+    Separates directional alpha generation (Alpha Panel: Supply Chain, Value,
+    Momentum, and any non-Risk specialists) from capital-preservation risk
+    governance (Risk Officer, High-VIX volatility gate, and market-microstructure
+    round-trip cost-hurdle gate).
+
+    Risk Overlay gates NEVER flip trade direction — they only abstain to NO_EDGE.
+    """
+
+    min_alpha_agree: int = 2
+    max_alpha_oppose: int = 0
+    min_alpha_weighted_share: float = 0.66
+    min_alpha_conviction: float = 3.0
+    high_vix_threshold: float = 20.0
+    high_vix_min_alpha_agree: int = 3
+    risk_veto_conviction: int = 4
+    unanimous_alpha_override: int = 3
+    cost_hurdle_multiplier: float = 2.5
+
+
+DEFAULT_ALPHA_RISK_OVERLAY_POLICY = AlphaRiskOverlayPolicy()
+
+
+class AlphaRiskOverlayVerdictResponse(ChiefVerdictResponse):
+    """ChiefVerdictResponse carrying structured Alpha-Desk / Risk-Overlay audit metadata."""
+
+    overlay_metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _NormalizedOverlayView:
+    agent_id: Any
+    agent_name: str
+    raw_signal: str
+    signal_class: str
+    conviction: int
+    weight: float
+    one_line: str
+    invalidated_if: str
+    probability_up: float | None
+    expected_move_pct: float | None
+    veto_directional: bool
+    is_risk_overlay: bool
+    has_error: bool
+
+
+def _is_risk_overlay_specialist(name: Any) -> bool:
+    """Return True iff the specialist belongs to the Risk Overlay rather than the Alpha Panel."""
+    return "risk" in str(name or "").strip().lower()
+
+
+def _parse_overlay_probability(raw_prob: Any) -> float | None:
+    parsed = _optional_float(raw_prob)
+    if parsed is None:
+        return None
+    if 1.0 < parsed <= 100.0:
+        parsed = parsed / 100.0
+    if 0.0 <= parsed <= 1.0:
+        return parsed
+    return None
+
+
+def _resolve_overlay_weight(
+    *,
+    agent_id: Any,
+    agent_name: str,
+    item_weight: Any,
+    weights: dict[Any, float] | None,
+) -> float:
+    raw_mult: Any = 1.0
+    if weights:
+        if agent_id is not None and agent_id in weights:
+            raw_mult = weights[agent_id]
+        elif agent_name in weights:
+            raw_mult = weights[agent_name]
+        elif item_weight is not None:
+            raw_mult = item_weight
+    elif item_weight is not None:
+        raw_mult = item_weight
+    return _safe_positive_mult(raw_mult, default=1.0)
+
+
+def _apply_horizon_hit_rate_multiplier(
+    base_mult: float,
+    item: dict[str, Any],
+    horizon_days: int,
+) -> float:
+    rates = item.get("hit_rates") or {}
+    raw_rate = rates.get(horizon_days) if isinstance(rates, dict) else None
+    if raw_rate is None and isinstance(rates, dict):
+        raw_rate = rates.get(str(horizon_days))
+    rate_n: Any = None
+    if isinstance(raw_rate, dict):
+        rate_n = raw_rate.get("n")
+        hit_rate = raw_rate.get("hit_rate")
+    else:
+        hit_rate = raw_rate
+    if hit_rate is None:
+        raw_overall = item.get("hit_rate")
+        if isinstance(raw_overall, dict):
+            rate_n = raw_overall.get("n")
+            hit_rate = raw_overall.get("hit_rate")
+        else:
+            hit_rate = raw_overall
+            rate_n = item.get("hit_rate_n")
+    enough_samples = True
+    if rate_n is not None:
+        try:
+            enough_samples = not isinstance(rate_n, bool) and int(rate_n) >= 5
+        except (TypeError, ValueError):
+            enough_samples = False
+    if (
+        enough_samples
+        and isinstance(hit_rate, (int, float))
+        and not isinstance(hit_rate, bool)
+        and math.isfinite(float(hit_rate))
+    ):
+        return base_mult * max(0.1, 0.5 + float(hit_rate))
+    return base_mult
+
+
+def _normalize_overlay_views_for_verdict(
+    views: Sequence[ChiefVerdictAnalystView | dict[str, Any]] | None,
+    weights: dict[Any, float] | None,
+) -> list[_NormalizedOverlayView]:
+    normalized: list[_NormalizedOverlayView] = []
+    for idx, item in enumerate(views or [], start=1):
+        if isinstance(item, dict):
+            agent_id = item.get("agent_id")
+            name = str(item.get("agent_name") or item.get("name") or f"Analyst_{idx}").strip() or f"Analyst_{idx}"
+            has_error = bool(item.get("error"))
+            raw_sig = "" if has_error else str(
+                item.get("signal") or item.get("stance") or item.get("direction") or ""
+            ).strip().upper()
+            sig_cls = "NO_EDGE" if has_error else _classify_signal(raw_sig)
+            conv = 1 if (has_error or sig_cls == "NO_EDGE") else _clamp_conviction(item.get("conviction"), default=3)
+            mult = _resolve_overlay_weight(
+                agent_id=agent_id,
+                agent_name=name,
+                item_weight=item.get("weight"),
+                weights=weights,
+            )
+            one_line = _sanitize_verdict_text(item.get("one_line") or item.get("why"), limit=400)
+            inv = _sanitize_verdict_text(item.get("invalidated_if"), limit=240)
+            prob = None if has_error else _parse_overlay_probability(item.get("probability_up"))
+            exp = None if has_error else _optional_float(item.get("expected_move_pct"))
+            veto = bool(item.get("veto_directional"))
+        else:
+            agent_id = getattr(item, "agent_id", None)
+            name = str(getattr(item, "agent_name", None) or getattr(item, "name", None) or f"Analyst_{idx}").strip() or f"Analyst_{idx}"
+            has_error = bool(getattr(item, "error", False))
+            raw_sig = "" if has_error else str(
+                getattr(item, "signal", None)
+                or getattr(item, "stance", None)
+                or getattr(item, "direction", None)
+                or ""
+            ).strip().upper()
+            sig_cls = "NO_EDGE" if has_error else _classify_signal(raw_sig)
+            conv = 1 if (has_error or sig_cls == "NO_EDGE") else _clamp_conviction(getattr(item, "conviction", None), default=3)
+            mult = _resolve_overlay_weight(
+                agent_id=agent_id,
+                agent_name=name,
+                item_weight=getattr(item, "weight", None),
+                weights=weights,
+            )
+            one_line = _sanitize_verdict_text(
+                getattr(item, "one_line", None) or getattr(item, "why", None),
+                limit=400,
+            )
+            inv = _sanitize_verdict_text(getattr(item, "invalidated_if", None), limit=240)
+            prob = None if has_error else _parse_overlay_probability(getattr(item, "probability_up", None))
+            exp = None if has_error else _optional_float(getattr(item, "expected_move_pct", None))
+            veto = bool(getattr(item, "veto_directional", False))
+
+        normalized.append(
+            _NormalizedOverlayView(
+                agent_id=agent_id,
+                agent_name=name,
+                raw_signal=raw_sig or "NO_EDGE",
+                signal_class=sig_cls,
+                conviction=conv,
+                weight=mult,
+                one_line=one_line,
+                invalidated_if=inv,
+                probability_up=prob,
+                expected_move_pct=exp,
+                veto_directional=veto,
+                is_risk_overlay=_is_risk_overlay_specialist(name),
+                has_error=has_error,
+            )
+        )
+    return normalized
+
+
+def _normalize_overlay_views_for_horizon(
+    horizon_views: Sequence[dict[str, Any] | ChiefVerdictAnalystView] | None,
+    horizon_key: str,
+    horizon_days: int,
+    weights: dict[Any, float] | None,
+) -> list[_NormalizedOverlayView]:
+    normalized: list[_NormalizedOverlayView] = []
+    for idx, item in enumerate(horizon_views or [], start=1):
+        if isinstance(item, dict):
+            agent_id = item.get("agent_id")
+            name = str(item.get("name") or item.get("agent_name") or f"Analyst_{idx}").strip() or f"Analyst_{idx}"
+            has_error = bool(item.get("error"))
+            mult = _resolve_overlay_weight(
+                agent_id=agent_id,
+                agent_name=name,
+                item_weight=item.get("weight"),
+                weights=weights,
+            )
+            mult = _apply_horizon_hit_rate_multiplier(mult, item, horizon_days)
+
+            if has_error:
+                raw_sig = "NO_EDGE"
+                sig_cls = "NO_EDGE"
+                conv = 1
+                one_line = ""
+                inv = ""
+                prob = None
+                exp = None
+                veto = bool(item.get("veto_directional"))
+            elif "horizons" in item and isinstance(item.get("horizons"), dict):
+                block = item["horizons"].get(horizon_key)
+                if not isinstance(block, dict):
+                    raw_sig = "NO_EDGE"
+                    sig_cls = "NO_EDGE"
+                    conv = 1
+                    one_line = ""
+                    inv = ""
+                    prob = None
+                    exp = None
+                    veto = bool(item.get("veto_directional"))
+                else:
+                    raw_sig = str(
+                        block.get("stance") or block.get("signal") or block.get("direction") or ""
+                    ).strip().upper()
+                    sig_cls = _classify_signal(raw_sig)
+                    conv = 1 if sig_cls == "NO_EDGE" else _clamp_conviction(block.get("conviction"), default=1)
+                    one_line = _sanitize_verdict_text(block.get("why") or block.get("one_line"), limit=300)
+                    inv = _sanitize_verdict_text(block.get("invalidated_if"), limit=240)
+                    raw_prob = block.get("probability_up")
+                    if raw_prob is None and horizon_key == "short":
+                        raw_prob = item.get("probability_up")
+                    prob = _parse_overlay_probability(raw_prob)
+                    raw_exp = block.get("expected_move_pct")
+                    if raw_exp is None and horizon_key == "short":
+                        raw_exp = item.get("expected_move_pct")
+                    exp = _optional_float(raw_exp)
+                    veto = bool(block.get("veto_directional")) or bool(item.get("veto_directional"))
+            else:
+                raw_sig = str(
+                    item.get("stance") or item.get("signal") or item.get("direction") or ""
+                ).strip().upper()
+                sig_cls = _classify_signal(raw_sig)
+                conv = 1 if sig_cls == "NO_EDGE" else _clamp_conviction(item.get("conviction"), default=1)
+                one_line = _sanitize_verdict_text(item.get("why") or item.get("one_line"), limit=300)
+                inv = _sanitize_verdict_text(item.get("invalidated_if"), limit=240)
+                prob = _parse_overlay_probability(item.get("probability_up"))
+                exp = _optional_float(item.get("expected_move_pct"))
+                veto = bool(item.get("veto_directional"))
+        else:
+            agent_id = getattr(item, "agent_id", None)
+            name = str(getattr(item, "agent_name", None) or getattr(item, "name", None) or f"Analyst_{idx}").strip() or f"Analyst_{idx}"
+            has_error = bool(getattr(item, "error", False))
+            raw_sig = "" if has_error else str(
+                getattr(item, "stance", None)
+                or getattr(item, "signal", None)
+                or getattr(item, "direction", None)
+                or ""
+            ).strip().upper()
+            sig_cls = "NO_EDGE" if has_error else _classify_signal(raw_sig)
+            conv = 1 if (has_error or sig_cls == "NO_EDGE") else _clamp_conviction(getattr(item, "conviction", None), default=1)
+            mult = _resolve_overlay_weight(
+                agent_id=agent_id,
+                agent_name=name,
+                item_weight=getattr(item, "weight", None),
+                weights=weights,
+            )
+            one_line = _sanitize_verdict_text(
+                getattr(item, "why", None) or getattr(item, "one_line", None),
+                limit=300,
+            )
+            inv = _sanitize_verdict_text(getattr(item, "invalidated_if", None), limit=240)
+            prob = None if has_error else _parse_overlay_probability(getattr(item, "probability_up", None))
+            exp = None if has_error else _optional_float(getattr(item, "expected_move_pct", None))
+            veto = bool(getattr(item, "veto_directional", False))
+
+        normalized.append(
+            _NormalizedOverlayView(
+                agent_id=agent_id,
+                agent_name=name,
+                raw_signal=raw_sig or "NO_EDGE",
+                signal_class=sig_cls,
+                conviction=conv,
+                weight=mult,
+                one_line=one_line,
+                invalidated_if=inv,
+                probability_up=prob,
+                expected_move_pct=exp,
+                veto_directional=veto,
+                is_risk_overlay=_is_risk_overlay_specialist(name),
+                has_error=has_error,
+            )
+        )
+    return normalized
+
+
+def _signal_class_to_action(sig_cls: str) -> str:
+    if sig_cls == "BULLISH":
+        return "BUY"
+    if sig_cls == "BEARISH":
+        return "SELL"
+    if sig_cls == "NEUTRAL":
+        return "HOLD"
+    return "NO_EDGE"
+
+
+def _evaluate_alpha_risk_overlay(
+    views: list[_NormalizedOverlayView],
+    *,
+    policy: AlphaRiskOverlayPolicy,
+    vix_level: float | None = None,
+    round_trip_cost_bps: float | None = None,
+    expected_move_pct: float | None = None,
+) -> dict[str, Any]:
+    """Core single-source-of-truth evaluator for Alpha-Desk + Risk-Overlay gating."""
+    min_alpha_agree = (
+        max(1, int(policy.min_alpha_agree))
+        if isinstance(policy.min_alpha_agree, int) and not isinstance(policy.min_alpha_agree, bool)
+        else 2
+    )
+    max_alpha_oppose = (
+        max(0, int(policy.max_alpha_oppose))
+        if isinstance(policy.max_alpha_oppose, int) and not isinstance(policy.max_alpha_oppose, bool)
+        else 0
+    )
+    raw_min_share = _optional_float(policy.min_alpha_weighted_share)
+    min_alpha_weighted_share = (
+        max(0.0, min(1.0, raw_min_share)) if raw_min_share is not None else 0.66
+    )
+    raw_min_conv = _optional_float(policy.min_alpha_conviction)
+    min_alpha_conviction = (
+        max(1.0, min(5.0, raw_min_conv)) if raw_min_conv is not None else 3.0
+    )
+    raw_high_vix = _optional_float(policy.high_vix_threshold)
+    high_vix_threshold = raw_high_vix if (raw_high_vix is not None and raw_high_vix > 0) else 20.0
+    high_vix_min_agree = (
+        max(1, int(policy.high_vix_min_alpha_agree))
+        if isinstance(policy.high_vix_min_alpha_agree, int)
+        and not isinstance(policy.high_vix_min_alpha_agree, bool)
+        else 3
+    )
+    risk_veto_conv = (
+        max(1, min(5, int(policy.risk_veto_conviction)))
+        if isinstance(policy.risk_veto_conviction, int)
+        and not isinstance(policy.risk_veto_conviction, bool)
+        else 4
+    )
+    unanimous_override = (
+        max(1, int(policy.unanimous_alpha_override))
+        if isinstance(policy.unanimous_alpha_override, int)
+        and not isinstance(policy.unanimous_alpha_override, bool)
+        else 3
+    )
+    raw_cost_mult = _optional_float(policy.cost_hurdle_multiplier)
+    cost_hurdle_mult = raw_cost_mult if (raw_cost_mult is not None and raw_cost_mult >= 0.0) else 2.5
+
+    parsed_vix = _optional_float(vix_level)
+    parsed_cost_bps = _optional_float(round_trip_cost_bps)
+    if parsed_cost_bps is not None and parsed_cost_bps < 0.0:
+        parsed_cost_bps = None
+    cost_hurdle_pct: float | None = (
+        round(cost_hurdle_mult * (parsed_cost_bps / 100.0), 6)
+        if parsed_cost_bps is not None
+        else None
+    )
+    explicit_exp_move = _optional_float(expected_move_pct)
+
+    alpha_views = [v for v in views if not v.is_risk_overlay]
+    risk_views = [v for v in views if v.is_risk_overlay and not v.has_error]
+    active_alpha = [v for v in alpha_views if not v.has_error]
+
+    # Summarize primary Risk Officer view (prioritize explicit veto, then bearish, then conviction)
+    primary_risk: _NormalizedOverlayView | None = None
+    if risk_views:
+        primary_risk = max(
+            risk_views,
+            key=lambda rv: (
+                1 if rv.veto_directional else 0,
+                1 if rv.signal_class == "BEARISH" else 0,
+                rv.conviction,
+            ),
+        )
+    risk_overlay_action: str | None = (
+        _signal_class_to_action(primary_risk.signal_class) if primary_risk is not None else None
+    )
+    risk_overlay_conv: int | None = primary_risk.conviction if primary_risk is not None else None
+    risk_veto_flag = any(rv.veto_directional for rv in risk_views)
+
+    alpha_bull = [v for v in active_alpha if v.signal_class == "BULLISH"]
+    alpha_bear = [v for v in active_alpha if v.signal_class == "BEARISH"]
+    alpha_neutral = [v for v in active_alpha if v.signal_class == "NEUTRAL"]
+    alpha_abstain = [v for v in active_alpha if v.signal_class == "NO_EDGE"]
+
+    bull_conv_weight = sum(v.conviction * v.weight for v in alpha_bull)
+    bear_conv_weight = sum(v.conviction * v.weight for v in alpha_bear)
+    total_alpha_weight = sum(v.weight for v in active_alpha)
+
+    def _build_result(
+        *,
+        action: str,
+        conviction: int,
+        gating_passed: bool,
+        risk_gate_reason: str | None,
+        deciding_reason: str,
+        risk_assessment: str,
+        dissent: str,
+        agreement: str,
+        alpha_agree: int,
+        alpha_oppose: int,
+        alpha_weighted_share: float | None,
+        alpha_mean_conviction: float | None,
+        alpha_candidate_action: str | None,
+        agg_prob: float | None,
+        eff_exp_move: float | None,
+        agreeing_views: list[_NormalizedOverlayView],
+    ) -> dict[str, Any]:
+        # Clean NO_EDGE hygiene: always clear directional probability & expected move
+        final_conv = min(2, _clamp_conviction(conviction, default=1)) if action == "NO_EDGE" else _clamp_conviction(conviction, default=3)
+        final_prob = None if action == "NO_EDGE" else agg_prob
+        final_exp = None if action == "NO_EDGE" else (round(eff_exp_move, 4) if eff_exp_move is not None else None)
+        audit_meta: dict[str, Any] = {
+            "alpha_agree": alpha_agree,
+            "alpha_oppose": alpha_oppose,
+            "alpha_neutral": len(alpha_neutral),
+            "alpha_abstained": len(alpha_abstain),
+            "alpha_panel_size": len(active_alpha),
+            "alpha_weighted_share": round(alpha_weighted_share, 4) if alpha_weighted_share is not None else None,
+            "alpha_mean_conviction": round(alpha_mean_conviction, 4) if alpha_mean_conviction is not None else None,
+            "alpha_candidate_action": alpha_candidate_action,
+            "risk_overlay_present": primary_risk is not None,
+            "risk_overlay_action": risk_overlay_action,
+            "risk_overlay_conviction": risk_overlay_conv,
+            "risk_veto_flag": risk_veto_flag,
+            "risk_gate_reason": risk_gate_reason,
+            "vix_level": round(parsed_vix, 4) if parsed_vix is not None else None,
+            "round_trip_cost_bps": round(parsed_cost_bps, 4) if parsed_cost_bps is not None else None,
+            "cost_hurdle_pct": cost_hurdle_pct,
+            "raw_expected_move_pct": round(eff_exp_move, 4) if eff_exp_move is not None else None,
+            "gating_passed": gating_passed,
+        }
+        return {
+            "action": action,
+            "stance": "AVOID" if action == "SELL" else action,
+            "conviction": final_conv,
+            "probability_up": final_prob,
+            "expected_move_pct": final_exp,
+            "agreement": agreement,
+            "deciding_reason": deciding_reason,
+            "risk_assessment": risk_assessment,
+            "dissent": dissent,
+            "quorum_met": gating_passed,
+            "agreeing_views": agreeing_views,
+            "overlay_metadata": audit_meta,
+        }
+
+    # Case 0: No Alpha Panel specialists present (e.g., empty or Risk-only input)
+    if not active_alpha:
+        return _build_result(
+            action="NO_EDGE",
+            conviction=1,
+            gating_passed=False,
+            risk_gate_reason="no_alpha_panel",
+            deciding_reason=(
+                "No directional Alpha Panel specialists were available (Risk Overlay never "
+                "initiates standalone directional trades), so the desk abstains with NO_EDGE."
+            ),
+            risk_assessment=(
+                f"Risk Overlay stance: {risk_overlay_action or 'absent'}; no Alpha Panel signals to gate."
+            ),
+            dissent="",
+            agreement="mixed",
+            alpha_agree=0,
+            alpha_oppose=0,
+            alpha_weighted_share=0.0,
+            alpha_mean_conviction=None,
+            alpha_candidate_action=None,
+            agg_prob=None,
+            eff_exp_move=explicit_exp_move,
+            agreeing_views=[],
+        )
+
+    # Case 1: Zero directional Alpha Panel votes
+    if bull_conv_weight == 0.0 and bear_conv_weight == 0.0:
+        return _build_result(
+            action="NO_EDGE",
+            conviction=1,
+            gating_passed=False,
+            risk_gate_reason="no_alpha_directional_votes",
+            deciding_reason=(
+                f"Alpha Panel has no directional consensus ({len(alpha_neutral)} neutral, "
+                f"{len(alpha_abstain)} abstained), so the desk abstains with NO_EDGE."
+            ),
+            risk_assessment=(
+                f"Risk Overlay stance: {risk_overlay_action or 'absent'}; no active directional trade."
+            ),
+            dissent="",
+            agreement="aligned" if len(alpha_neutral) > 1 else "mixed",
+            alpha_agree=0,
+            alpha_oppose=0,
+            alpha_weighted_share=0.0,
+            alpha_mean_conviction=None,
+            alpha_candidate_action=None,
+            agg_prob=None,
+            eff_exp_move=explicit_exp_move,
+            agreeing_views=[],
+        )
+
+    # Case 2: Deadlocked directional tie on Alpha Panel
+    if abs(bull_conv_weight - bear_conv_weight) <= 1e-12:
+        return _build_result(
+            action="NO_EDGE",
+            conviction=1,
+            gating_passed=False,
+            risk_gate_reason="alpha_tie",
+            deciding_reason=(
+                f"Alpha Panel is deadlocked ({len(alpha_bull)} bullish vs {len(alpha_bear)} bearish), "
+                "so the desk abstains with NO_EDGE."
+            ),
+            risk_assessment=(
+                f"Risk Overlay stance: {risk_overlay_action or 'absent'}; trade gated by Alpha Panel deadlock."
+            ),
+            dissent="Alpha Panel is evenly split between bullish and bearish specialists.",
+            agreement="split",
+            alpha_agree=max(len(alpha_bull), len(alpha_bear)),
+            alpha_oppose=min(len(alpha_bull), len(alpha_bear)),
+            alpha_weighted_share=0.5,
+            alpha_mean_conviction=None,
+            alpha_candidate_action=None,
+            agg_prob=None,
+            eff_exp_move=explicit_exp_move,
+            agreeing_views=[],
+        )
+
+    if bull_conv_weight > bear_conv_weight:
+        candidate = "BUY"
+        agreeing_views = alpha_bull
+        opposing_views = alpha_bear
+        win_conv_weight = bull_conv_weight
+        opp_conv_weight = bear_conv_weight
+    else:
+        candidate = "SELL"
+        agreeing_views = alpha_bear
+        opposing_views = alpha_bull
+        win_conv_weight = bear_conv_weight
+        opp_conv_weight = bull_conv_weight
+
+    agree_count = len(agreeing_views)
+    oppose_count = len(opposing_views)
+    win_mult_sum = sum(v.weight for v in agreeing_views)
+    dir_conv_total = win_conv_weight + opp_conv_weight
+
+    # Weighted directional share across active alpha panel (HOLD/NO_EDGE contribute 0 to numerator)
+    panel_weight_share = (win_mult_sum / total_alpha_weight) if total_alpha_weight > 0 else 0.0
+    directional_conv_share = (win_conv_weight / dir_conv_total) if dir_conv_total > 0 else 0.0
+    weighted_share = min(panel_weight_share, directional_conv_share)
+
+    # Mean conviction of agreeing alpha specialists (bounded against 0.5x penalty / >1.0x boost gaming)
+    weighted_avg_conv = (win_conv_weight / win_mult_sum) if win_mult_sum > 0 else 0.0
+    effective_avg_conv = (win_conv_weight / agree_count) if agree_count > 0 else 0.0
+    gating_conv = min(weighted_avg_conv, effective_avg_conv)
+
+    # Aggregate quantitative forecasts strictly over agreeing Alpha Panel specialists
+    prob_pairs = [(v.probability_up, v.weight) for v in agreeing_views if v.probability_up is not None]
+    agg_prob: float | None = None
+    if prob_pairs:
+        wsum = sum(w for _, w in prob_pairs)
+        if wsum > 0:
+            agg_prob = round(_clamp_confidence(sum(p * w for p, w in prob_pairs) / wsum), 4)
+
+    eff_exp_move: float | None = explicit_exp_move
+    if eff_exp_move is None:
+        exp_pairs = [(v.expected_move_pct, v.weight) for v in agreeing_views if v.expected_move_pct is not None]
+        if exp_pairs:
+            wsum = sum(w for _, w in exp_pairs)
+            if wsum > 0:
+                eff_exp_move = sum(e * w for e, w in exp_pairs) / wsum
+
+    agreement = (
+        "split"
+        if oppose_count > 0
+        else ("aligned" if agree_count > 1 else "mixed")
+    )
+    dissent_notes: list[str] = []
+    if opposing_views:
+        opp_names = ", ".join(v.agent_name for v in opposing_views)
+        dissent_notes.append(f"Opposing alpha view(s): {opp_names}.")
+    if primary_risk is not None and (
+        (candidate == "BUY" and primary_risk.signal_class == "BEARISH")
+        or (candidate == "SELL" and primary_risk.signal_class == "BULLISH")
+    ):
+        dissent_notes.append(
+            f"Risk Overlay ({primary_risk.agent_name}) leaned {risk_overlay_action} "
+            f"(conviction {primary_risk.conviction}/5)."
+        )
+    dissent_text = " ".join(dissent_notes)
+
+    risk_notes: list[str] = []
+    if parsed_vix is not None:
+        vix_tag = "high-volatility" if parsed_vix >= high_vix_threshold else "calm"
+        risk_notes.append(f"VIX {parsed_vix:.2f} ({vix_tag} regime)")
+    if primary_risk is not None:
+        risk_notes.append(
+            f"{primary_risk.agent_name}: {risk_overlay_action} (conviction {primary_risk.conviction}/5"
+            + (", explicit veto" if primary_risk.veto_directional else "")
+            + ")"
+        )
+    if cost_hurdle_pct is not None:
+        risk_notes.append(f"cost hurdle {cost_hurdle_pct:.3f}% ({parsed_cost_bps:.0f} bps)")
+    risk_summary = "; ".join(risk_notes) + "." if risk_notes else "No Risk Overlay constraints triggered."
+
+    # ── Alpha Panel Directional Consensus Gates ──
+    if agree_count < min_alpha_agree:
+        return _build_result(
+            action="NO_EDGE",
+            conviction=1,
+            gating_passed=False,
+            risk_gate_reason="insufficient_alpha_quorum",
+            deciding_reason=(
+                f"Alpha Panel quorum not met ({agree_count} agreeing {candidate}, "
+                f"requires >= {min_alpha_agree}), so the desk abstains with NO_EDGE."
+            ),
+            risk_assessment=risk_summary,
+            dissent=dissent_text,
+            agreement=agreement,
+            alpha_agree=agree_count,
+            alpha_oppose=oppose_count,
+            alpha_weighted_share=weighted_share,
+            alpha_mean_conviction=gating_conv,
+            alpha_candidate_action=candidate,
+            agg_prob=agg_prob,
+            eff_exp_move=eff_exp_move,
+            agreeing_views=agreeing_views,
+        )
+
+    if oppose_count > max_alpha_oppose:
+        return _build_result(
+            action="NO_EDGE",
+            conviction=1,
+            gating_passed=False,
+            risk_gate_reason="alpha_opposition",
+            deciding_reason=(
+                f"Alpha Panel has {oppose_count} opposing directional specialist(s) "
+                f"(max allowed {max_alpha_oppose}), so the desk abstains with NO_EDGE."
+            ),
+            risk_assessment=risk_summary,
+            dissent=dissent_text,
+            agreement=agreement,
+            alpha_agree=agree_count,
+            alpha_oppose=oppose_count,
+            alpha_weighted_share=weighted_share,
+            alpha_mean_conviction=gating_conv,
+            alpha_candidate_action=candidate,
+            agg_prob=agg_prob,
+            eff_exp_move=eff_exp_move,
+            agreeing_views=agreeing_views,
+        )
+
+    if weighted_share + 1e-9 < min_alpha_weighted_share:
+        return _build_result(
+            action="NO_EDGE",
+            conviction=1,
+            gating_passed=False,
+            risk_gate_reason="insufficient_alpha_weighted_share",
+            deciding_reason=(
+                f"Alpha Panel weighted directional share {weighted_share:.2%} is below the "
+                f"{min_alpha_weighted_share:.0%} threshold, so the desk abstains with NO_EDGE."
+            ),
+            risk_assessment=risk_summary,
+            dissent=dissent_text,
+            agreement=agreement,
+            alpha_agree=agree_count,
+            alpha_oppose=oppose_count,
+            alpha_weighted_share=weighted_share,
+            alpha_mean_conviction=gating_conv,
+            alpha_candidate_action=candidate,
+            agg_prob=agg_prob,
+            eff_exp_move=eff_exp_move,
+            agreeing_views=agreeing_views,
+        )
+
+    if gating_conv + 1e-9 < min_alpha_conviction:
+        return _build_result(
+            action="NO_EDGE",
+            conviction=1,
+            gating_passed=False,
+            risk_gate_reason="low_alpha_conviction",
+            deciding_reason=(
+                f"Alpha Panel agreeing conviction {gating_conv:.2f}/5 is below the "
+                f"{min_alpha_conviction:.1f}/5 threshold, so the desk abstains with NO_EDGE."
+            ),
+            risk_assessment=risk_summary,
+            dissent=dissent_text,
+            agreement=agreement,
+            alpha_agree=agree_count,
+            alpha_oppose=oppose_count,
+            alpha_weighted_share=weighted_share,
+            alpha_mean_conviction=gating_conv,
+            alpha_candidate_action=candidate,
+            agg_prob=agg_prob,
+            eff_exp_move=eff_exp_move,
+            agreeing_views=agreeing_views,
+        )
+
+    # ── Risk Overlay Gate 1: High-VIX Volatility Gate ──
+    if parsed_vix is not None and parsed_vix >= high_vix_threshold:
+        if agree_count < high_vix_min_agree or oppose_count > 0:
+            return _build_result(
+                action="NO_EDGE",
+                conviction=1,
+                gating_passed=False,
+                risk_gate_reason="high_vix_gate",
+                deciding_reason=(
+                    f"High-VIX risk gate (VIX {parsed_vix:.2f} >= {high_vix_threshold:.1f}): "
+                    f"requires >= {high_vix_min_agree} unanimous agreeing alpha specialists with "
+                    f"0 opposing ({agree_count} agree, {oppose_count} oppose), so the desk abstains with NO_EDGE."
+                ),
+                risk_assessment=risk_summary,
+                dissent=dissent_text,
+                agreement=agreement,
+                alpha_agree=agree_count,
+                alpha_oppose=oppose_count,
+                alpha_weighted_share=weighted_share,
+                alpha_mean_conviction=gating_conv,
+                alpha_candidate_action=candidate,
+                agg_prob=agg_prob,
+                eff_exp_move=eff_exp_move,
+                agreeing_views=agreeing_views,
+            )
+
+    # ── Risk Overlay Gate 2: Risk Officer Tail-Risk Veto ──
+    if risk_views:
+        explicit_veto_view = next((rv for rv in risk_views if rv.veto_directional), None)
+        tail_veto_view = next(
+            (
+                rv
+                for rv in risk_views
+                if candidate == "BUY"
+                and rv.signal_class == "BEARISH"
+                and rv.conviction >= risk_veto_conv
+                and agree_count < unanimous_override
+            ),
+            None,
+        )
+        veto_source = explicit_veto_view or tail_veto_view
+        if veto_source is not None:
+            if explicit_veto_view is not None:
+                veto_detail = f"{veto_source.agent_name} flagged veto_directional=True"
+            else:
+                veto_detail = (
+                    f"{veto_source.agent_name} issued high-conviction bearish warning "
+                    f"({veto_source.conviction}/5 >= {risk_veto_conv}/5) against non-unanimous "
+                    f"{agree_count}-analyst BUY consensus"
+                )
+            return _build_result(
+                action="NO_EDGE",
+                conviction=1,
+                gating_passed=False,
+                risk_gate_reason="risk_officer_veto",
+                deciding_reason=(
+                    f"Risk Officer tail-risk veto: {veto_detail}; desk abstains with NO_EDGE."
+                ),
+                risk_assessment=risk_summary,
+                dissent=dissent_text,
+                agreement=agreement,
+                alpha_agree=agree_count,
+                alpha_oppose=oppose_count,
+                alpha_weighted_share=weighted_share,
+                alpha_mean_conviction=gating_conv,
+                alpha_candidate_action=candidate,
+                agg_prob=agg_prob,
+                eff_exp_move=eff_exp_move,
+                agreeing_views=agreeing_views,
+            )
+
+    # ── Risk Overlay Gate 3: Market-Microstructure Cost-Hurdle Gate ──
+    if cost_hurdle_pct is not None and eff_exp_move is not None:
+        if abs(eff_exp_move) + 1e-12 < cost_hurdle_pct:
+            return _build_result(
+                action="NO_EDGE",
+                conviction=1,
+                gating_passed=False,
+                risk_gate_reason="cost_hurdle_gate",
+                deciding_reason=(
+                    f"Cost-hurdle gate: |expected move| {abs(eff_exp_move):.2f}% is below the "
+                    f"{cost_hurdle_pct:.3f}% hurdle ({cost_hurdle_mult:.1f}x {parsed_cost_bps:.0f} bps "
+                    "round-trip cost), so the desk abstains with NO_EDGE."
+                ),
+                risk_assessment=risk_summary,
+                dissent=dissent_text,
+                agreement=agreement,
+                alpha_agree=agree_count,
+                alpha_oppose=oppose_count,
+                alpha_weighted_share=weighted_share,
+                alpha_mean_conviction=gating_conv,
+                alpha_candidate_action=candidate,
+                agg_prob=agg_prob,
+                eff_exp_move=eff_exp_move,
+                agreeing_views=agreeing_views,
+            )
+
+    # ── All Alpha Panel & Risk Overlay Gates Passed ──
+    opp_ratio = (opp_conv_weight / win_conv_weight) if win_conv_weight > 0 else 0.0
+    final_conv = _clamp_conviction(gating_conv * (1.0 - 0.25 * opp_ratio))
+    lean = "bullish" if candidate == "BUY" else "bearish"
+    deciding_reason = (
+        f"Alpha Panel consensus ({agree_count}/{len(active_alpha)} {lean}, "
+        f"{gating_conv:.1f}/5 conviction, {weighted_share:.0%} weighted share) "
+        f"cleared all Risk Overlay gates for {candidate}."
+    )
+    return _build_result(
+        action=candidate,
+        conviction=final_conv,
+        gating_passed=True,
+        risk_gate_reason=None,
+        deciding_reason=deciding_reason,
+        risk_assessment=risk_summary,
+        dissent=dissent_text,
+        agreement=agreement,
+        alpha_agree=agree_count,
+        alpha_oppose=oppose_count,
+        alpha_weighted_share=weighted_share,
+        alpha_mean_conviction=gating_conv,
+        alpha_candidate_action=candidate,
+        agg_prob=agg_prob,
+        eff_exp_move=eff_exp_move,
+        agreeing_views=agreeing_views,
+    )
+
+
+def alpha_risk_overlay_verdict(
+    ticker: str,
+    views: Sequence[ChiefVerdictAnalystView | dict[str, Any]],
+    *,
+    generated_at: str | None = None,
+    policy: AlphaRiskOverlayPolicy | None = None,
+    weights: dict[Any, float] | None = None,
+    vix_level: float | None = None,
+    round_trip_cost_bps: float | None = None,
+    expected_move_pct: float | None = None,
+) -> AlphaRiskOverlayVerdictResponse:
+    """Institutional Alpha-Desk + Risk-Overlay House verdict (5-day primary horizon).
+
+    Separates directional Alpha Panel votes from Risk Overlay governance
+    (High-VIX volatility gate, Risk Officer tail-risk veto, and round-trip
+    cost-hurdle gate). Returns an ``AlphaRiskOverlayVerdictResponse``
+    (subclass of ``ChiefVerdictResponse``) carrying structured ``overlay_metadata``.
+    """
+    canonical_symbol = _canonicalize_ticker(ticker) or str(ticker or "").strip().upper()
+    ts = generated_at or datetime.now(timezone.utc).isoformat()
+    active_policy = policy or DEFAULT_ALPHA_RISK_OVERLAY_POLICY
+
+    normalized = _normalize_overlay_views_for_verdict(views, weights)
+    ev = _evaluate_alpha_risk_overlay(
+        normalized,
+        policy=active_policy,
+        vix_level=vix_level,
+        round_trip_cost_bps=round_trip_cost_bps,
+        expected_move_pct=expected_move_pct,
+    )
+
+    cleaned_analysts = [
+        ChiefVerdictAnalystView(
+            agent_id=v.agent_id if isinstance(v.agent_id, int) and not isinstance(v.agent_id, bool) else None,
+            agent_name=v.agent_name,
+            signal=v.raw_signal,
+            conviction=v.conviction,
+            one_line=v.one_line,
+        )
+        for v in normalized
+    ]
+    meta = ev["overlay_metadata"]
+    summary = (
+        f"Alpha Panel ({meta['alpha_panel_size']} active specialists: "
+        f"{meta['alpha_agree']} agree, {meta['alpha_oppose']} oppose) "
+        f"with Risk Overlay ({meta['risk_overlay_action'] or 'none'}): "
+        f"house verdict is {ev['action']}."
+    )
+    return AlphaRiskOverlayVerdictResponse(
+        ticker=canonical_symbol,
+        action=ev["action"],  # type: ignore[arg-type]
+        conviction=ev["conviction"],
+        probability_up=ev["probability_up"],
+        expected_move_pct=ev["expected_move_pct"],
+        horizon_days=HORIZON_TRADING_DAYS,
+        deciding_reason=_sanitize_verdict_text(ev["deciding_reason"], limit=400) or ev["deciding_reason"],
+        summary=_sanitize_verdict_text(summary, limit=900) or summary,
+        agreement=ev["agreement"],  # type: ignore[arg-type]
+        dissent=_sanitize_verdict_text(ev["dissent"], limit=400),
+        risk_assessment=_sanitize_verdict_text(ev["risk_assessment"], limit=700),
+        analysts=cleaned_analysts,
+        generated_at=ts,
+        overlay_metadata=meta,
+    )
+
+
+def alpha_risk_overlay_horizon_verdict(
+    ticker: str,
+    horizon_views: Sequence[dict[str, Any] | ChiefVerdictAnalystView],
+    *,
+    horizon_key: str = "medium",
+    generated_at: str | None = None,
+    policy: AlphaRiskOverlayPolicy | None = None,
+    weights: dict[Any, float] | None = None,
+    vix_level: float | None = None,
+    round_trip_cost_bps: float | None = None,
+    expected_move_pct: float | None = None,
+) -> dict[str, Any]:
+    """Institutional Alpha-Desk + Risk-Overlay House verdict for a horizon window.
+
+    Accepts either nested-``horizons`` analyst payloads (same shape as
+    ``calibrated_horizon_verdict``) or flat per-horizon view dicts /
+    ``ChiefVerdictAnalystView`` objects. Defaults to ``horizon_key="medium"``
+    (20 trading days). Whenever gated to ``NO_EDGE``, guarantees
+    ``probability_up=None`` and ``expected_move_pct=None`` cleanly and attaches
+    full ``overlay_metadata`` audit fields.
+    """
+    canonical_symbol = _canonicalize_ticker(ticker) or str(ticker or "").strip().upper()
+    ts = generated_at or datetime.now(timezone.utc).isoformat()
+    active_policy = policy or DEFAULT_ALPHA_RISK_OVERLAY_POLICY
+
+    key = str(horizon_key or "medium").strip().lower()
+    if key not in CALIBRATED_HORIZON_DAYS:
+        key = "medium"
+    horizon_days = CALIBRATED_HORIZON_DAYS[key]
+    window_label = CALIBRATED_HORIZON_WINDOWS[key]
+
+    normalized = _normalize_overlay_views_for_horizon(
+        horizon_views,
+        key,
+        horizon_days,
+        weights,
+    )
+    ev = _evaluate_alpha_risk_overlay(
+        normalized,
+        policy=active_policy,
+        vix_level=vix_level,
+        round_trip_cost_bps=round_trip_cost_bps,
+        expected_move_pct=expected_move_pct,
+    )
+
+    agreeing_views: list[_NormalizedOverlayView] = ev["agreeing_views"]
+    sorted_agreeing = sorted(
+        agreeing_views,
+        key=lambda v: v.conviction * v.weight,
+        reverse=True,
+    )
+    why_parts = [f"{v.agent_name}: {v.one_line}" for v in sorted_agreeing if v.one_line][:2]
+    inv_parts = [v.invalidated_if for v in sorted_agreeing if v.invalidated_if][:1]
+
+    action = ev["action"]
+    stance = ev["stance"]
+    if action == "NO_EDGE":
+        why_text = ev["deciding_reason"]
+        inv_text = ""
+    else:
+        why_text = (
+            " ".join(why_parts)
+            if why_parts
+            else ev["deciding_reason"]
+        )
+        inv_text = (
+            inv_parts[0]
+            if inv_parts
+            else "The structural drivers cited by the agreeing Alpha Panel specialists stop holding."
+        )
+
+    meta = ev["overlay_metadata"]
+    return {
+        "ticker": canonical_symbol,
+        "stance": stance,
+        "action": action,
+        "conviction": ev["conviction"],
+        "horizon_days": horizon_days,
+        "window": window_label,
+        "probability_up": ev["probability_up"],
+        "expected_move_pct": ev["expected_move_pct"],
+        "why": why_text,
+        "deciding_reason": ev["deciding_reason"],
+        "invalidated_if": inv_text,
+        "risk_assessment": ev["risk_assessment"],
+        "dissent": ev["dissent"],
+        "agreement": ev["agreement"],
+        "generated_at": ts,
+        "quorum_met": ev["quorum_met"],
+        # Top-level audit convenience fields + structured overlay_metadata dict
+        "alpha_agree": meta["alpha_agree"],
+        "alpha_oppose": meta["alpha_oppose"],
+        "risk_overlay_action": meta["risk_overlay_action"],
+        "risk_gate_reason": meta["risk_gate_reason"],
+        "vix_level": meta["vix_level"],
+        "cost_hurdle_pct": meta["cost_hurdle_pct"],
+        "overlay_metadata": meta,
+    }
 
 
 

@@ -955,3 +955,451 @@ def test_week1_immutable_prospective_ledger_verify_integrity_passes() -> None:
     assert ver["snapshots_checked"] >= 1
     assert ver["predictions_checked"] >= 16
     assert ver["errors"] == []
+
+
+# ── 11. Wave 4A Institutional Alpha-Desk + Risk-Overlay Grading Invariants ───
+
+
+def _overlay_spec_resp(
+    sig5: str,
+    conv5: int,
+    prob5: float | None,
+    exp5: float | None,
+    sig20: str,
+    conv20: int,
+    prob20: float | None,
+    exp20: float | None,
+    *,
+    veto_directional: bool = False,
+) -> str:
+    payload: dict[str, Any] = {
+        "signal": sig5,
+        "conviction": conv5,
+        "probability_up": prob5,
+        "expected_move_pct": exp5,
+        "catalyst": "Structured institutional test thesis",
+        "risk": "Macro volatility",
+        "horizons": {
+            "short": {
+                "stance": "AVOID" if sig5 == "BEARISH" else ("BUY" if sig5 == "BULLISH" else sig5),
+                "conviction": conv5,
+                "probability_up": prob5,
+                "expected_move_pct": exp5,
+                "why": "Short-term catalyst setup",
+                "invalidated_if": "Break below key support",
+            },
+            "medium": {
+                "stance": "AVOID" if sig20 == "BEARISH" else ("BUY" if sig20 == "BULLISH" else sig20),
+                "conviction": conv20,
+                "probability_up": prob20,
+                "expected_move_pct": exp20,
+                "why": "Medium-term fundamental trend",
+                "invalidated_if": "Margin contraction",
+            },
+        },
+    }
+    if veto_directional:
+        payload["veto_directional"] = True
+    return f"## SIGNAL CARD\n```json\n{json.dumps(payload)}\n```\n"
+
+
+def _build_overlay_test_fixtures() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Construct rich multi-date US + HKEX unblinded & blinded fixtures exercising
+    every Alpha-Desk + Risk-Overlay gate across 5d & 20d."""
+    gt_cells: list[dict[str, Any]] = []
+    raw_entries: list[dict[str, Any]] = []
+
+    def _add_cell(
+        cell_id: str,
+        ticker: str,
+        cutoff: str,
+        anonymize: bool,
+        macro_obj: dict[str, Any],
+        chg5: float,
+        bench5: float,
+        chg20: float,
+        bench20: float,
+        spec_map: dict[str, str],
+        single_resp: str,
+    ) -> None:
+        is_us = not ticker.endswith(".HK")
+        gt_cells.append({
+            "cell_id": cell_id,
+            "ticker": ticker,
+            "company": ticker,
+            "sector": "Tech" if is_us else "Internet",
+            "cutoff": cutoff,
+            "anonymize": anonymize,
+            "forward_return": {
+                "change_pct": chg5,
+                "benchmark_return_pct": bench5,
+                "benchmark_ticker": "SPY" if is_us else "2800.HK",
+                "neutral_band_pct": 2.0,
+                "prior_1w_change_pct": 1.2 if chg5 >= 0 else -1.2,
+            },
+            "forward_return_20d": {
+                "change_pct": chg20,
+                "benchmark_return_pct": bench20,
+                "benchmark_ticker": "SPY" if is_us else "2800.HK",
+                "neutral_band_pct": 4.0,
+                "horizon_days": 20,
+            },
+            "pit_snapshot_raw": {
+                "prices": [{"ticker": ticker, "price": 100.0, "change_1w_pct": 1.2 if chg5 >= 0 else -1.2}],
+                "technicals": [],
+                "macro": macro_obj,
+                "fundamentals": {"revenue_ttm": 50_000_000_000} if is_us else {},
+            },
+        })
+        raw_entries.append({
+            "cell_id": cell_id,
+            "ticker": "ASSET_01" if anonymize else ticker,
+            "cutoff": "2035-01-01" if anonymize else cutoff,
+            "anonymize": anonymize,
+            "model": "test-overlay-model",
+            "full_desk": {k: {"raw_response": v} for k, v in spec_map.items()},
+            "single_llm": {"raw_response": single_resp},
+        })
+
+    # 1. US Calm VIX (via macro["vix"]): 2/3 alpha BUY (+0.80% >= 0.375% US hurdle) + Risk SELL conv 3 -> PASS on 5d & 20d
+    s_pass_us = {
+        "Supply Chain Analyst": _overlay_spec_resp("BULLISH", 4, 0.65, 0.80, "BULLISH", 4, 0.68, 4.5),
+        "Momentum Analyst": _overlay_spec_resp("BULLISH", 3, 0.60, 0.80, "BULLISH", 3, 0.62, 3.5),
+        "Value Analyst": _overlay_spec_resp("NO_EDGE", 1, None, None, "NO_EDGE", 1, None, None),
+        "Risk Analyst": _overlay_spec_resp("BEARISH", 3, 0.40, -1.5, "BEARISH", 3, 0.40, -3.0),
+    }
+    _add_cell("c1_us_pass", "NVDA", "2025-02-07", False, {"vix": 16.5}, 3.5, 0.5, 8.0, 2.0, s_pass_us,
+              _overlay_spec_resp("BULLISH", 3, 0.60, 2.0, "BULLISH", 3, 0.62, 5.0))
+    _add_cell("c1_us_pass_b", "NVDA", "2025-02-07", True, {"vix": 16.5}, 3.5, 0.5, 8.0, 2.0, s_pass_us,
+              _overlay_spec_resp("BULLISH", 3, 0.60, 2.0, "BULLISH", 3, 0.62, 5.0))
+
+    # 2. HKEX Calm VIX (via macro["^VIX"]): IDENTICAL 2/3 alpha BUY with +0.80% 5d exp move -> GATED on 5d (< 1.00% HKEX hurdle!), PASS on 20d (+4.0% >= 1.00%)
+    _add_cell("c2_hk_cost", "0700.HK", "2025-02-07", False, {"^VIX": {"close": 17.2}}, 2.5, 0.3, 6.0, 1.5, s_pass_us,
+              _overlay_spec_resp("BULLISH", 3, 0.58, 2.0, "BULLISH", 3, 0.60, 4.0))
+    _add_cell("c2_hk_cost_b", "0700.HK", "2025-02-07", True, {"^VIX": {"close": 17.2}}, 2.5, 0.3, 6.0, 1.5, s_pass_us,
+              _overlay_spec_resp("BULLISH", 3, 0.58, 2.0, "BULLISH", 3, 0.60, 4.0))
+
+    # 3. US High VIX (via macro["benchmarks"]["^VIX"] = 23.5 >= 20): 2/3 BUY -> GATED high_vix_gate on 5d; 3/3 unanimous BUY on 20d -> PASS!
+    s_high_vix = {
+        "Supply Chain Analyst": _overlay_spec_resp("BULLISH", 4, 0.64, 2.5, "BULLISH", 4, 0.66, 5.0),
+        "Momentum Analyst": _overlay_spec_resp("BULLISH", 4, 0.62, 2.0, "BULLISH", 4, 0.64, 4.5),
+        "Value Analyst": _overlay_spec_resp("NEUTRAL", 2, 0.50, 0.0, "BULLISH", 3, 0.60, 4.0),
+        "Risk Analyst": _overlay_spec_resp("BEARISH", 3, 0.42, -1.5, "BEARISH", 3, 0.42, -3.0),
+    }
+    _add_cell("c3_hvix", "MSFT", "2025-03-14", False, {"benchmarks": {"^VIX": {"spot": 23.5}}}, -2.0, -0.5, 6.5, 1.0, s_high_vix,
+              _overlay_spec_resp("BULLISH", 3, 0.58, 1.8, "BULLISH", 3, 0.60, 4.0))
+    _add_cell("c3_hvix_b", "MSFT", "2025-03-14", True, {"benchmarks": {"^VIX": {"spot": 23.5}}}, -2.0, -0.5, 6.5, 1.0, s_high_vix,
+              _overlay_spec_resp("BULLISH", 3, 0.58, 1.8, "BULLISH", 3, 0.60, 4.0))
+
+    # 4. US Calm VIX: 2/3 BUY + Risk Officer SELL conv=4 -> GATED risk_officer_veto on 5d & 20d
+    s_risk_veto = {
+        "Supply Chain Analyst": _overlay_spec_resp("BULLISH", 4, 0.65, 2.5, "BULLISH", 4, 0.65, 5.0),
+        "Momentum Analyst": _overlay_spec_resp("BULLISH", 4, 0.63, 2.2, "BULLISH", 4, 0.63, 4.5),
+        "Value Analyst": _overlay_spec_resp("NO_EDGE", 1, None, None, "NO_EDGE", 1, None, None),
+        "Risk Analyst": _overlay_spec_resp("BEARISH", 4, 0.35, -3.5, "BEARISH", 4, 0.35, -6.0),
+    }
+    _add_cell("c4_rveto", "AAPL", "2025-03-14", False, {"vix": 15.0}, -3.0, 0.2, -5.0, 0.5, s_risk_veto,
+              _overlay_spec_resp("BEARISH", 3, 0.42, -2.0, "BEARISH", 3, 0.40, -4.0))
+
+    # 5. HKEX Calm VIX: Explicit veto_directional=True from Risk Analyst blocks 3/3 unanimous BUY -> GATED risk_officer_veto on 5d & 20d
+    s_expl_veto = {
+        "Supply Chain Analyst": _overlay_spec_resp("BULLISH", 4, 0.65, 3.0, "BULLISH", 4, 0.65, 6.0),
+        "Momentum Analyst": _overlay_spec_resp("BULLISH", 4, 0.65, 3.0, "BULLISH", 4, 0.65, 6.0),
+        "Value Analyst": _overlay_spec_resp("BULLISH", 4, 0.65, 3.0, "BULLISH", 4, 0.65, 6.0),
+        "Risk Analyst": _overlay_spec_resp("BEARISH", 3, 0.38, -2.0, "BEARISH", 3, 0.38, -4.0, veto_directional=True),
+    }
+    _add_cell("c5_eveto", "9988.HK", "2025-04-18", False, {"vix": 14.5}, -4.0, -0.5, -6.0, -1.0, s_expl_veto,
+              _overlay_spec_resp("BULLISH", 3, 0.55, 2.0, "BULLISH", 3, 0.55, 4.0))
+
+    # 6. US Calm VIX: Alpha opposition (2 BUY vs 1 SELL) -> GATED alpha_opposition on 5d; 2/3 SELL (0 opp) on 20d -> PASS SELL
+    s_alpha_opp = {
+        "Supply Chain Analyst": _overlay_spec_resp("BULLISH", 4, 0.64, 2.5, "BEARISH", 4, 0.36, -5.0),
+        "Momentum Analyst": _overlay_spec_resp("BULLISH", 4, 0.62, 2.0, "BEARISH", 3, 0.40, -4.0),
+        "Value Analyst": _overlay_spec_resp("BEARISH", 3, 0.40, -2.0, "NO_EDGE", 1, None, None),
+        "Risk Analyst": _overlay_spec_resp("BEARISH", 3, 0.42, -1.5, "BEARISH", 4, 0.35, -5.5),
+    }
+    _add_cell("c6_opp", "TSLA", "2025-04-18", False, {"vix": 16.0}, 1.5, 0.4, -7.5, -0.5, s_alpha_opp,
+              _overlay_spec_resp("BEARISH", 3, 0.42, -2.0, "BEARISH", 3, 0.38, -5.0))
+
+    return raw_entries, {"cells": gt_cells}
+
+
+def test_alpha_risk_overlay_vix_extraction_and_cost_bps_propagation() -> None:
+    """Verify vix / ^VIX / benchmarks['^VIX'] extraction and exact 15/40 bps cost hurdles."""
+    raw_entries, gt_payload = _build_overlay_test_fixtures()
+    res = bs.grade_backtest_outputs(
+        raw_entries, gt_payload, verdict_policy="alpha_risk_overlay", n_resamples=200, seed=42
+    )
+    ov_cells = {c["cell_id"]: c for c in res["graded_cells"]["unblinded_full_desk_alpha_overlay"]}
+
+    # 1. US macro["vix"] = 16.5, 15 bps -> 0.375% hurdle -> +0.80% PASSES!
+    c1 = ov_cells["c1_us_pass"]
+    m1_5 = c1["house_verdict"]["overlay_metadata"]
+    assert c1["predicted_direction"] == "BUY"
+    assert m1_5["vix_level"] == pytest.approx(16.5)
+    assert m1_5["round_trip_cost_bps"] == pytest.approx(15.0)
+    assert m1_5["cost_hurdle_pct"] == pytest.approx(0.375)
+    assert m1_5["gating_passed"] is True
+
+    # 2. HKEX macro["^VIX"]["close"] = 17.2, 40 bps -> 1.00% hurdle -> identical +0.80% GATED on 5d, PASSES on 20d (+4.0%)!
+    c2 = ov_cells["c2_hk_cost"]
+    m2_5 = c2["house_verdict"]["overlay_metadata"]
+    m2_20 = c2["house_horizons"]["medium"]["overlay_metadata"]
+    assert c2["predicted_direction"] == "NO_EDGE"
+    assert m2_5["vix_level"] == pytest.approx(17.2)
+    assert m2_5["round_trip_cost_bps"] == pytest.approx(40.0)
+    assert m2_5["cost_hurdle_pct"] == pytest.approx(1.0)
+    assert m2_5["risk_gate_reason"] == "cost_hurdle_gate"
+    assert c2["predicted_direction_20d"] == "BUY"
+    assert m2_20["gating_passed"] is True
+
+    # 3. US macro["benchmarks"]["^VIX"]["spot"] = 23.5 >= 20 -> 2/3 GATED high_vix_gate on 5d, 3/3 PASSES on 20d!
+    c3 = ov_cells["c3_hvix"]
+    m3_5 = c3["house_verdict"]["overlay_metadata"]
+    m3_20 = c3["house_horizons"]["medium"]["overlay_metadata"]
+    assert m3_5["vix_level"] == pytest.approx(23.5)
+    assert c3["predicted_direction"] == "NO_EDGE"
+    assert m3_5["risk_gate_reason"] == "high_vix_gate"
+    assert c3["predicted_direction_20d"] == "BUY"
+    assert m3_20["gating_passed"] is True
+
+
+def test_alpha_risk_overlay_all_gates_and_no_edge_null_clearing_5d_and_20d() -> None:
+    """Every gated NO_EDGE cell must clear probability_up & expected_move_pct on BOTH 5d & 20d,
+    and gate diagnostics must accurately tally every risk_gate_reason."""
+    raw_entries, gt_payload = _build_overlay_test_fixtures()
+    res = bs.grade_backtest_outputs(
+        raw_entries, gt_payload, verdict_policy="all", n_resamples=200, seed=42
+    )
+    ov_cells = res["graded_cells"]["unblinded_full_desk_alpha_overlay"]
+    by_id = {c["cell_id"]: c for c in ov_cells}
+
+    assert by_id["c4_rveto"]["predicted_direction"] == "NO_EDGE"
+    assert by_id["c4_rveto"]["house_verdict"]["overlay_metadata"]["risk_gate_reason"] == "risk_officer_veto"
+    assert by_id["c4_rveto"]["predicted_direction_20d"] == "NO_EDGE"
+    assert by_id["c4_rveto"]["house_horizons"]["medium"]["overlay_metadata"]["risk_gate_reason"] == "risk_officer_veto"
+
+    assert by_id["c5_eveto"]["predicted_direction"] == "NO_EDGE"
+    assert by_id["c5_eveto"]["house_verdict"]["overlay_metadata"]["risk_gate_reason"] == "risk_officer_veto"
+    assert by_id["c5_eveto"]["predicted_direction_20d"] == "NO_EDGE"
+
+    assert by_id["c6_opp"]["predicted_direction"] == "NO_EDGE"
+    assert by_id["c6_opp"]["house_verdict"]["overlay_metadata"]["risk_gate_reason"] == "alpha_opposition"
+    assert by_id["c6_opp"]["predicted_direction_20d"] == "SELL"
+
+    # Zero stale probability/expected_move on NO_EDGE across 5d & 20d!
+    bad5 = [c for c in ov_cells if c["predicted_direction"] == "NO_EDGE" and (c["probability_up"] is not None or c["expected_move_pct"] is not None)]
+    bad20 = [c for c in ov_cells if c["predicted_direction_20d"] == "NO_EDGE" and (c["probability_up_20d"] is not None or c["expected_move_pct_20d"] is not None)]
+    assert bad5 == []
+    assert bad20 == []
+
+    # Exact gate diagnostic summary
+    og5 = res["cohorts"]["unblinded_full_desk_alpha_overlay"]["overlay_gates"]["5d"]
+    og20 = res["cohorts"]["unblinded_full_desk_alpha_overlay"]["overlay_gates"]["20d"]
+    assert og5["evaluated_cells"] == 6
+    assert og5["passed_count"] == 1
+    assert og5["gated_count"] == 5
+    assert og5["gate_reason_counts"] == {
+        "alpha_opposition": 1,
+        "cost_hurdle_gate": 1,
+        "high_vix_gate": 1,
+        "risk_officer_veto": 2,
+    }
+    assert og20["passed_count"] == 4
+    assert og20["gated_count"] == 2
+    assert og20["gate_reason_counts"] == {"risk_officer_veto": 2}
+    assert "unblinded_full_desk_alpha_overlay" in res["overlay_gate_diagnostics"]
+
+
+def test_verdict_policy_all_full_cohorts_paired_ablations_and_markdown() -> None:
+    """verdict_policy='all' must emit all cohorts, paired ablations, blinding diff, and Section 14 Markdown."""
+    raw_entries, gt_payload = _build_overlay_test_fixtures()
+    res = bs.grade_backtest_outputs(
+        raw_entries, gt_payload, verdict_policy="all", n_resamples=200, seed=42
+    )
+    expected_cohorts = {
+        "unblinded_full_desk",
+        "unblinded_full_desk_quorum",
+        "unblinded_full_desk_alpha_overlay",
+        "blinded_full_desk",
+        "blinded_full_desk_quorum",
+        "blinded_full_desk_alpha_overlay",
+        "unblinded_single_llm",
+        "blinded_single_llm",
+        "always_bullish",
+        "prior_1w_momentum",
+    }
+    assert set(res["cohorts"].keys()) == expected_cohorts
+
+    abl = res["paired_analysis"]["ablations"]
+    for req_pair in (
+        "alpha_overlay_vs_baseline",
+        "alpha_overlay_vs_quorum",
+        "alpha_overlay_vs_single_llm",
+        "alpha_overlay_vs_always_bullish",
+        "alpha_overlay_vs_prior_1w_momentum",
+        "blinded_alpha_overlay_vs_blinded_single_llm",
+    ):
+        assert req_pair in abl, f"Missing paired ablation {req_pair}"
+        assert abl[req_pair]["matched_cells"] > 0
+
+    bdiff = res["paired_analysis"]["blinding_diff"]
+    assert "full_desk_alpha_overlay_unblinded_vs_blinded" in bdiff
+    assert bdiff["full_desk_alpha_overlay_unblinded_vs_blinded"]["matched_cells"] == 3
+    assert "memorization_assessment" in bdiff["full_desk_alpha_overlay_unblinded_vs_blinded"]
+
+    md = bs.render_markdown_report(res)
+    assert "## 11. Verdict Policy Sensitivity (Baseline vs Calibrated Quorum vs Alpha-Risk-Overlay)" in md
+    assert "| Full-Desk (Track 1B Unblinded) | Alpha-Risk-Overlay |" in md
+    assert "## 14. Alpha-Desk + Risk-Overlay Gate Diagnostics (5d & 20d)" in md
+    assert "high_vix_gate" in md and "risk_officer_veto" in md and "cost_hurdle_gate" in md
+    _assert_all_floats_finite(res)
+    json.dumps(res, allow_nan=False)
+
+
+def test_verdict_policy_both_100pct_backward_compatible_with_wave3() -> None:
+    """verdict_policy='both' must remain 100% schema- and value-identical to Wave 3
+    (no overlay keys leaked), and shared cohorts under 'all' must match 'both' bit-for-bit."""
+    raw_entries, gt_payload = _build_overlay_test_fixtures()
+    res_both = bs.grade_backtest_outputs(
+        raw_entries, gt_payload, verdict_policy="both", n_resamples=200, seed=42
+    )
+    res_all = bs.grade_backtest_outputs(
+        raw_entries, gt_payload, verdict_policy="all", n_resamples=200, seed=42
+    )
+
+    assert "unblinded_full_desk_alpha_overlay" not in res_both["cohorts"]
+    assert "blinded_full_desk_alpha_overlay" not in res_both["cohorts"]
+    assert "overlay_gate_diagnostics" not in res_both
+    for cdata in res_both["cohorts"].values():
+        assert "overlay_gates" not in cdata
+    for item in res_both["verdict_policy_ablation"].values():
+        assert "alpha_risk_overlay" not in item
+    for k in res_both["paired_analysis"]["ablations"]:
+        assert "alpha_overlay" not in k
+    assert "full_desk_alpha_overlay_unblinded_vs_blinded" not in res_both["paired_analysis"]["blinding_diff"]
+
+    md_both = bs.render_markdown_report(res_both)
+    assert "## 14." not in md_both
+    assert "Alpha-Risk-Overlay" not in md_both
+
+    # Every Wave 3 cohort summary in 'all' must match 'both' bit-for-bit!
+    for shared_key in res_both["cohorts"]:
+        assert res_all["cohorts"][shared_key] == res_both["cohorts"][shared_key], f"Drift in {shared_key}"
+    for shared_pair in res_both["paired_analysis"]["ablations"]:
+        assert res_all["paired_analysis"]["ablations"][shared_pair] == res_both["paired_analysis"]["ablations"][shared_pair]
+    for shared_bl in res_both["paired_analysis"]["blinding_diff"]:
+        assert res_all["paired_analysis"]["blinding_diff"][shared_bl] == res_both["paired_analysis"]["blinding_diff"][shared_bl]
+
+
+def test_alpha_risk_overlay_reapply_zero_drift_against_raw_grading() -> None:
+    """reapply_verdict_policy(..., policy='alpha_risk_overlay') must produce 0 drift vs
+    grading raw shards directly under alpha_risk_overlay."""
+    raw_entries, gt_payload = _build_overlay_test_fixtures()
+    res_all = bs.grade_backtest_outputs(
+        raw_entries, gt_payload, verdict_policy="all", n_resamples=200, seed=42
+    )
+    direct = res_all["graded_cells"]["unblinded_full_desk_alpha_overlay"]
+    reapplied = bs.reapply_verdict_policy(
+        res_all["graded_cells"]["unblinded_full_desk"],
+        policy="alpha_risk_overlay",
+        apply_validation_weights=True,
+    )
+    assert len(direct) == len(reapplied)
+    for d, r in zip(direct, reapplied):
+        for field in (
+            "predicted_direction",
+            "conviction",
+            "probability_up",
+            "expected_move_pct",
+            "predicted_direction_20d",
+            "conviction_20d",
+            "probability_up_20d",
+            "expected_move_pct_20d",
+            "hit",
+            "hit_20d",
+            "net_excess_return_pct",
+            "net_excess_return_20d_pct",
+        ):
+            assert d[field] == r[field], f"Drift on {d['cell_id']}.{field}: {d[field]} != {r[field]}"
+        assert d["house_verdict"]["overlay_metadata"] == r["house_verdict"]["overlay_metadata"]
+        assert d["house_horizons"]["medium"]["overlay_metadata"] == r["house_horizons"]["medium"]["overlay_metadata"]
+
+
+def test_alpha_risk_overlay_deterministic_reproducibility_and_permutation_invariance() -> None:
+    """Fixed seed=42 must be bit-identical across runs AND invariant to raw shard & specialist permutation."""
+    raw_entries, gt_payload = _build_overlay_test_fixtures()
+
+    def _strip_ts(payload: dict[str, Any]) -> dict[str, Any]:
+        clone = json.loads(json.dumps(payload, allow_nan=False))
+        clone["provenance"].pop("generated_at_utc", None)
+        return clone
+
+    r1 = _strip_ts(bs.grade_backtest_outputs(raw_entries, gt_payload, verdict_policy="all", n_resamples=250, block_length=2, seed=42))
+    r2 = _strip_ts(bs.grade_backtest_outputs(raw_entries, gt_payload, verdict_policy="all", n_resamples=250, block_length=2, seed=42))
+    assert r1 == r2
+
+    rng = random.Random(2027)
+    for _ in range(3):
+        shuffled = []
+        for item in raw_entries:
+            cloned = json.loads(json.dumps(item))
+            spec_items = list(cloned["full_desk"].items())
+            rng.shuffle(spec_items)
+            cloned["full_desk"] = dict(spec_items)
+            shuffled.append(cloned)
+        rng.shuffle(shuffled)
+        gt_shuf = {"cells": list(gt_payload["cells"])}
+        rng.shuffle(gt_shuf["cells"])
+        rp = _strip_ts(bs.grade_backtest_outputs(shuffled, gt_shuf, verdict_policy="all", n_resamples=250, block_length=2, seed=42))
+        assert rp == r1
+
+
+def test_alpha_risk_overlay_cli_and_cross_wave_comparison(tmp_path: Path) -> None:
+    """CLI --verdict-policy all & alpha_risk_overlay and compare_backtest_runs on overlay cohort."""
+    raw_entries, gt_payload = _build_overlay_test_fixtures()
+    shard_p = tmp_path / "shards.json"
+    gt_p = tmp_path / "gt.json"
+    md_p = tmp_path / "report_all.md"
+    json_all_p = tmp_path / "res_all.json"
+    json_ov_p = tmp_path / "res_ov.json"
+    shard_p.write_text(json.dumps(raw_entries), encoding="utf-8")
+    gt_p.write_text(json.dumps(gt_payload), encoding="utf-8")
+
+    rc_all = bs.main([
+        "--shards", str(shard_p),
+        "--ground-truth", str(gt_p),
+        "--verdict-policy", "all",
+        "--bootstrap-b", "200",
+        "--seed", "42",
+        "--report-md", str(md_p),
+        "--output-json", str(json_all_p),
+    ])
+    assert rc_all == 0
+    assert md_p.exists() and "## 14." in md_p.read_text(encoding="utf-8")
+
+    rc_ov = bs.main([
+        "--shards", str(shard_p),
+        "--ground-truth", str(gt_p),
+        "--verdict-policy", "alpha_risk_overlay",
+        "--bootstrap-b", "200",
+        "--seed", "42",
+        "--output-json", str(json_ov_p),
+    ])
+    assert rc_ov == 0
+    ov_data = json.loads(json_ov_p.read_text(encoding="utf-8"))
+    assert "unblinded_full_desk_alpha_overlay" in ov_data["cohorts"]
+    assert "unblinded_full_desk_quorum" not in ov_data["cohorts"]
+
+    # Cross-wave comparison with _alpha_overlay fallback on a Wave 3 'both' JSON
+    res_both = bs.grade_backtest_outputs(raw_entries, gt_payload, verdict_policy="both", n_resamples=200, seed=42)
+    cmp_md = bs.compare_backtest_runs(
+        res_both,
+        json_all_p,
+        labels=["Wave 3 Both (Fallback Overlay)", "Wave 4 All (Native Overlay)"],
+        cohort_key="unblinded_full_desk_alpha_overlay",
+    )
+    assert "Wave 3 Both (Fallback Overlay)" in cmp_md
+    assert "Wave 4 All (Native Overlay)" in cmp_md
+    assert "alpha_risk_overlay" in cmp_md
+

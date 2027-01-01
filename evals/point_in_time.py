@@ -328,18 +328,20 @@ def fetch_point_in_time(
     include_macro: bool = False,
     include_fundamentals: bool = False,
     include_filings: bool = False,
+    include_filing_excerpts: bool = False,
 ) -> dict:
     """Assemble the `results` dict fetch_node expects, frozen strictly to <= cutoff.
 
-    Defaults (``include_macro=False, include_fundamentals=False, include_filings=False``)
-    preserve the exact 6-key backward-compatible contract. Opt-in flags attach
-    strictly zero-lookahead PIT cross-asset macro, SEC XBRL / lagged HKEX
-    fundamentals, and SEC filing metadata.
+    Defaults (``include_macro=False, include_fundamentals=False, include_filings=False,
+    include_filing_excerpts=False``) preserve the exact 6-key backward-compatible contract.
+    Opt-in flags attach strictly zero-lookahead PIT cross-asset macro, SEC XBRL / lagged
+    HKEX fundamentals, SEC filing metadata, and SEC filing text excerpts.
     """
     cutoff = _parse_cutoff_date(as_of_date)  # Raises ValueError on blank/malformed cutoff
     macro_data: dict = {}
     filings: list[dict] = []
     fundamentals: list[dict] = []
+    filing_excerpts: list[dict] = []
 
     with pit_mode(as_of_date):
         prices = [get_stock_snapshot(t, as_of_date=as_of_date) for t in tickers]
@@ -429,9 +431,41 @@ def fetch_point_in_time(
             )
             filings = all_filings
 
+        if include_filing_excerpts:
+            from data_sources.pit_fundamentals import fetch_pit_sec_filing_excerpts
+
+            all_excerpts: list[dict] = []
+            for t in tickers:
+                try:
+                    ex_rows = fetch_pit_sec_filing_excerpts(t, as_of_date)
+                except RuntimeError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "PIT SEC filing excerpts failed for %s @ %s: %s",
+                        t,
+                        as_of_date,
+                        exc,
+                    )
+                    ex_rows = []
+                for row in ex_rows or []:
+                    if not isinstance(row, dict):
+                        continue
+                    fd_str = str(row.get("filing_date") or "").strip()
+                    if not fd_str or not _ISO_DATE_RE.match(fd_str):
+                        raise RuntimeError(
+                            f"PIT undated/malformed filing excerpt violation in fetch_point_in_time: {fd_str!r}"
+                        )
+                    if date.fromisoformat(fd_str) > cutoff:
+                        raise RuntimeError(
+                            f"PIT lookahead violation in fetch_point_in_time filing_excerpts: {fd_str} > {cutoff}"
+                        )
+                    all_excerpts.append(row)
+            filing_excerpts = all_excerpts
+
     logger.info(
         "Point-in-time @ %s: %d priced, %d technicals, %d archived articles, "
-        "macro=%d, fundamentals=%d, filings=%d",
+        "macro=%d, fundamentals=%d, filings=%d, filing_excerpts=%d",
         as_of_date,
         len([p for p in prices if not p.get("error")]),
         len([t for t in technicals if not t.get("error")]),
@@ -439,6 +473,7 @@ def fetch_point_in_time(
         int((macro_data.get("_meta") or {}).get("indicators_fetched", 0)) if isinstance(macro_data, dict) else 0,
         len([f for f in fundamentals if isinstance(f, dict) and f.get("availability") == "ok"]),
         len(filings),
+        len(filing_excerpts),
     )
 
     payload: dict = {
@@ -451,7 +486,49 @@ def fetch_point_in_time(
     }
     if include_fundamentals:
         payload["fundamentals"] = fundamentals
+    if include_filing_excerpts:
+        payload["filing_excerpts"] = filing_excerpts
     return payload
+
+
+def get_pit_snapshot(
+    ticker: str,
+    as_of_date: str,
+    *,
+    sector_dict: dict | None = None,
+    include_macro: bool = False,
+    include_fundamentals: bool = False,
+    include_filings: bool = False,
+    include_filing_excerpts: bool = False,
+) -> dict:
+    """Build a single-ticker point-in-time snapshot strictly <= ``as_of_date``.
+
+    Propagates all PIT flags through ``fetch_point_in_time`` and guarantees
+    ``snapshot["filing_excerpts"]`` is always present as a list (``[]`` when
+    ``include_filing_excerpts=False``, for non-US/HKEX tickers, or on error).
+    """
+    tk = str(ticker or "").strip().upper()
+    sector = (
+        sector_dict
+        if isinstance(sector_dict, dict)
+        else {
+            "name": tk,
+            "description": tk,
+            "tickers": [tk] if tk else [],
+            "keywords": [tk] if tk else [],
+        }
+    )
+    snapshot = fetch_point_in_time(
+        [tk] if tk else [],
+        sector,
+        as_of_date,
+        include_macro=include_macro,
+        include_fundamentals=include_fundamentals,
+        include_filings=include_filings,
+        include_filing_excerpts=include_filing_excerpts,
+    )
+    snapshot.setdefault("filing_excerpts", [])
+    return snapshot
 
 
 def _extract_bench_price_map(bhist, bench_col: str) -> dict[date, float]:
